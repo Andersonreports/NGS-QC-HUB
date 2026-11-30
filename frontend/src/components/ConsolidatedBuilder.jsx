@@ -223,9 +223,14 @@ export function RawStep({ run, onDone, uploadForm }) {
         <span className="font-semibold">Raw Excel received from {status.source === "wetlab" ? "Wet Lab" : "you"}</span>
         <span className="text-slate-500">· {status.filename} · {status.sample_count} samples</span>
       </p>
-      <button className="btn-primary w-full sm:w-auto" onClick={accept} disabled={busy}>
-        {busy ? <Spinner /> : <Icon name="check" size={15} strokeWidth={2.4} />} Continue to consolidated Excel
-      </button>
+      <div className="flex flex-wrap gap-2">
+        <button className="btn-primary w-full sm:w-auto" onClick={accept} disabled={busy}>
+          {busy ? <Spinner /> : <Icon name="check" size={15} strokeWidth={2.4} />} Continue to consolidated Excel
+        </button>
+        <button className="btn-ghost w-full sm:w-auto" onClick={() => downloadStandardAl(run.run_number, status.filename)}>
+          <Icon name="download" size={15} /> Download raw Excel
+        </button>
+      </div>
       <details className="text-sm">
         <summary className="cursor-pointer select-none text-slate-500">Upload a different raw CSV / Excel instead</summary>
         <div className="mt-3">{uploadForm}</div>
@@ -313,6 +318,11 @@ export function ConsolidatedBuilder({ runNumber, onClose, onSubmitted }) {
           <h2 className="text-lg font-bold text-slate-900">Build consolidated Excel <span className="font-mono text-brand-800">· {runNumber}</span></h2>
           {state && <p className="text-xs text-slate-500 truncate">{state.standard_al.filename} · {state.standard_al.sample_count} samples · progress is saved automatically</p>}
         </div>
+        {state && (
+          <button className="btn-ghost py-1.5 px-3 text-xs shrink-0" onClick={() => downloadStandardAl(runNumber, state.standard_al.filename)}>
+            <Icon name="download" size={13} /> Download Wet Lab Excel
+          </button>
+        )}
       </header>
 
       {loadError && <div className="p-4"><Alert kind="error">{loadError}</Alert></div>}

@@ -1,5 +1,5 @@
 import { useContext, useEffect, useState } from "react";
-import { api } from "../api";
+import { api, downloadStandardAl } from "../api";
 import { STAGE_BY_ID, isAwaiting, wasSentBack, wetlabCanReview } from "../workflow";
 import RunActionForm from "./RunActionForm";
 import { BuildNavContext } from "../buildNav";
@@ -92,6 +92,11 @@ export default function PendingRuns({ runs, user, onChanged, onViewRun, title })
                   <button className="btn-primary py-1.5 px-3.5 text-xs" onClick={() => onViewRun(run.run_number)}>Review</button>
                 ) : (
                   <>
+                    {user.role === "primary_team" && run.standard_al_received && (
+                      <button className="btn-ghost py-1.5 px-3 text-xs" onClick={() => downloadStandardAl(run.run_number, `${run.run_number}-Standard-AL.xlsx`)}>
+                        <Icon name="download" size={13} /> Download Wet Lab Excel
+                      </button>
+                    )}
                     {canBuild && !isOpen && (
                       <button className="btn-primary py-1.5 px-3.5 text-xs" onClick={() => goBuild(run.run_number)}>
                         <Icon name="layers" size={13} /> {rejected ? "Rebuild in website" : "Build in website"}
