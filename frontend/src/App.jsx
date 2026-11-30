@@ -7,6 +7,8 @@ import Dashboard from "./components/Dashboard";
 import ApprovalStatus from "./components/ApprovalStatus";
 import MonthlyReport from "./components/MonthlyReport";
 import Overview from "./components/Overview";
+import BuildExcel from "./components/BuildExcel";
+import { BuildNavContext } from "./buildNav";
 import QCReport from "./components/QCReport";
 import PendingRuns from "./components/PendingRuns";
 import RunHistory from "./components/RunHistory";
@@ -98,6 +100,13 @@ export default function App() {
     return () => window.removeEventListener("popstate", onPop);
   }, []);
   const [viewingRun, setViewingRun] = useState(null);
+  // Run whose consolidated-Excel builder should open as soon as the Build Excel tab shows.
+  const [buildRun, setBuildRun] = useState(null);
+  const goBuild = useCallback((runNumber) => {
+    setBuildRun(runNumber);
+    setViewingRun(null);
+    setTab("build");
+  }, [setTab]);
   const [loadError, setLoadError] = useState(null);
   const [refreshKey, setRefreshKey] = useState(0);
 
@@ -245,6 +254,7 @@ export default function App() {
   const tabs = [
     ...(OVERVIEW_ROLES.includes(effUser.role) ? [{ id: "overview", label: "Dashboard", icon: "flask" }] : []),
     { id: "work", label: "My work", badge: pendingCount, icon: "clock" },
+    ...(effUser.role === "primary_team" ? [{ id: "build", label: "Build Excel", icon: "layers" }] : []),
     ...(effUser.role !== "wetlab"
       ? [
           { id: "analysis", label: "Histogram", icon: "flask" },
@@ -255,6 +265,7 @@ export default function App() {
     ...(canManageUsers(user) ? [{ id: "admin", label: "User Management", icon: "users" }] : []),
   ];
   return (
+    <BuildNavContext.Provider value={goBuild}>
     <div className="min-h-screen">
       <TopBar
         user={effUser}
@@ -306,6 +317,8 @@ export default function App() {
             onChanged={afterChange}
             pushToast={pushToast}
           />
+        ) : tab === "build" && effUser.role === "primary_team" ? (
+          <BuildExcel refreshKey={refreshKey} autoOpenRun={buildRun} onAutoOpened={() => setBuildRun(null)} onSubmitted={() => afterChange("Consolidated Excel submitted for review.")} />
         ) : tab === "analysis" && effUser.role !== "wetlab" ? (
           <Analysis />
         ) : tab === "monthly" && effUser.role !== "wetlab" ? (
@@ -330,6 +343,7 @@ export default function App() {
         }}
       />
     </div>
+    </BuildNavContext.Provider>
   );
 }
 

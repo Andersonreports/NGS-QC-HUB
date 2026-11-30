@@ -151,6 +151,12 @@ def list_runs(db: Session = Depends(get_db), user: models.User = Depends(get_cur
         .all()
     }
 
+    # Which runs already have a Standard AL Excel uploaded in the website — only the two
+    # roles that handle it get the flag.
+    standard_al_run_ids = set()
+    if user.role in ("wetlab", "primary_team"):
+        standard_al_run_ids = {rid for (rid,) in db.query(models.ConsolidatedDraft.run_id).all()}
+
     out = []
     for run in runs:
         full_history = history_by_run.get(run.id, [])
@@ -158,6 +164,7 @@ def list_runs(db: Session = Depends(get_db), user: models.User = Depends(get_cur
         extra = _send_back_state(full_history, run.status)  # send-back state uses the true history
         extra["file_count"] = sum(len(h.attachments) for h in visible)
         extra["has_resequencing"] = run.id in resequencing_run_ids
+        extra["standard_al_received"] = run.id in standard_al_run_ids
         out.append(schemas.RunOut.model_validate(run).model_copy(update=extra))
     return out
 
@@ -255,6 +262,7 @@ def delete_run(
     ]
 
     db.query(models.Notification).filter(models.Notification.run_id == run.id).delete()
+    db.query(models.ConsolidatedDraft).filter(models.ConsolidatedDraft.run_id == run.id).delete()
 
     sheet = db.query(models.Sheet).filter(models.Sheet.run_id == run.id).first()
     if sheet:

@@ -9,7 +9,7 @@ from fastapi.responses import FileResponse
 from .database import Base, engines
 from .tenancy import ORG_IDS, DEFAULT_ORG, current_org, normalize_org
 from .migrations import run_migrations
-from .routers import auth, runs, notifications, admin, sheets, reports, dashboard, qc_report, vswarehouse
+from .routers import auth, runs, notifications, admin, sheets, reports, dashboard, qc_report, vswarehouse, consolidated
 from . import vswarehouse_service
 from .seed import seed_default_accounts, sync_seed_display_names, ensure_admin_account, migrate_cmc_logins
 from .database import SessionLocal
@@ -71,6 +71,8 @@ app.add_middleware(
 
 app.include_router(auth.router)
 app.include_router(runs.router)
+app.include_router(consolidated.router)
+app.include_router(consolidated.overview_router)
 app.include_router(notifications.router)
 app.include_router(admin.router)
 app.include_router(sheets.router)

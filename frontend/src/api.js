@@ -130,14 +130,22 @@ async function request(path, { method = "GET", json, form, auth = true } = {}) {
 
   if (!res.ok) {
     let detail = `Request failed (${res.status})`;
+    let details = [];
     try {
       const data = await res.json();
       if (typeof data.detail === "string") detail = data.detail;
       else if (Array.isArray(data.detail)) detail = data.detail.map((d) => d.msg).join(", ");
+      else if (data.detail && typeof data.detail === "object") {
+        // { message, details: [...] } — used by the consolidated Excel builder's validation
+        detail = data.detail.message || detail;
+        details = data.detail.details || [];
+      }
     } catch {
       /* keep default message */
     }
-    throw new Error(detail);
+    const err = new Error(detail);
+    err.details = details;
+    throw err;
   }
 
   if (res.status === 204) return null;
@@ -185,6 +193,32 @@ export const api = {
     `${BASE}/api/runs/${encodeURIComponent(runNumber)}/files/${attachmentId}`,
   deleteFile: (runNumber, attachmentId) =>
     request(`/api/runs/${encodeURIComponent(runNumber)}/files/${attachmentId}`, { method: "DELETE" }),
+
+  // ---- Stage-by-stage consolidated Excel (Workflow 2) ----
+  standardAlStatus: (run) => request(`/api/runs/${encodeURIComponent(run)}/consolidated/standard-al`),
+  uploadStandardAl: (run, file) => {
+    const form = new FormData();
+    form.append("file", file);
+    return request(`/api/runs/${encodeURIComponent(run)}/consolidated/standard-al`, { method: "POST", form });
+  },
+  consolidatedRuns: () => request("/api/consolidated/runs"),
+  consolidated: {
+    base: (run) => `/api/runs/${encodeURIComponent(run)}/consolidated`,
+    get(run) { return request(this.base(run)); },
+    save(run, stage, rows) { return request(`${this.base(run)}/stages/${stage}`, { method: "PUT", json: { rows } }); },
+    upload(run, stage, files) {
+      const form = new FormData();
+      [].concat(files).forEach((f) => form.append(stage === "sample_info" ? "file" : "files", f));
+      return request(`${this.base(run)}/stages/${stage}/upload`, { method: "POST", form });
+    },
+    complete(run, stage) { return request(`${this.base(run)}/stages/${stage}/complete`, { method: "POST" }); },
+    reopen(run, stage) { return request(`${this.base(run)}/stages/${stage}/reopen`, { method: "POST" }); },
+    clear(run, stage) { return request(`${this.base(run)}/stages/${stage}/data`, { method: "DELETE" }); },
+    preview(run) { return request(`${this.base(run)}/preview`); },
+    reopenRun(run) { return request(`${this.base(run)}/reopen`, { method: "POST" }); },
+    acceptRaw(run) { return request(`${this.base(run)}/accept-raw`, { method: "POST" }); },
+    submit(run) { return request(`${this.base(run)}/submit`, { method: "POST" }); },
+  },
 
   listFiles: (runNumber) =>
     request(`/api/runs/files/all${runNumber ? `?run_number=${encodeURIComponent(runNumber)}` : ""}`),
@@ -388,6 +422,40 @@ async function downloadOneQCReport(runNumber, columns) {
   const a = document.createElement("a");
   a.href = url;
   a.download = `QC_Report_${String(runNumber).replace(/[^\w.-]+/g, "_")}_${new Date().toISOString().slice(0, 10)}.pdf`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
+
+/** Download the generated consolidated workbook (stage-by-stage workflow). */
+export async function downloadGeneratedConsolidated(runNumber) {
+  const res = await fetch(`${BASE}/api/runs/${encodeURIComponent(runNumber)}/consolidated/download`, { headers: authHeaders() });
+  if (!res.ok) {
+    let msg = "Could not generate the workbook.";
+    try { const d = await res.json(); if (typeof d.detail === "string") msg = d.detail; } catch { /* ignore */ }
+    throw new Error(msg);
+  }
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `${runNumber}_consolidated.xlsx`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
+
+/** Download the Standard AL workbook that was uploaded for a run. */
+export async function downloadStandardAl(runNumber, filename) {
+  const res = await fetch(`${BASE}/api/runs/${encodeURIComponent(runNumber)}/consolidated/standard-al/file`, { headers: authHeaders() });
+  if (!res.ok) throw new Error("Could not download the Standard AL file.");
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename || `${runNumber}_standard_AL.xlsx`;
   document.body.appendChild(a);
   a.click();
   a.remove();

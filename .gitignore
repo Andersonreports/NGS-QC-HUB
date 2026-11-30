@@ -20,3 +20,6 @@ photo_*.jpg
 photo_*.png
 .~lock.*
 backend/vswarehouse.log
+
+# Blank layout used to generate the stage-by-stage consolidated Excel
+!backend/app/assets/consolidated_template.xlsx

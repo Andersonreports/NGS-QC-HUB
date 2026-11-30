@@ -1,0 +1,735 @@
+"""Stage-by-stage creation of the consolidated Excel (Standard AL, Sample-Info, Fastp,
+HS-Metrices, Checklist).
+
+The mapping below was reverse-engineered from the reference workbook (Run111.xlsx) — see
+docs/consolidated-excel-mapping.md. Nothing here invents a scientific rule: every
+derived value either copies a cell or reproduces a formula that is in the reference
+workbook.
+"""
+import io
+import json
+import re
+import zipfile
+from copy import copy
+from datetime import date, datetime
+from decimal import Decimal, ROUND_HALF_UP
+from pathlib import Path
+
+import openpyxl
+
+from .sheet_ingest import _name_key, read_sample_metrics
+
+TEMPLATE_PATH = Path(__file__).resolve().parent / "assets" / "consolidated_template.xlsx"
+
+STAGE_IDS = ["sample_info", "fastp", "checklist", "hs_metrics"]
+STAGE_TITLES = {
+    "sample_info": "Sample Info",
+    "fastp": "Primary QC (Fastp)",
+    "checklist": "Gender Checklist",
+    "hs_metrics": "HS Metrics",
+}
+
+# Sample-Info columns that are NOT in Standard AL (key, header, required)
+SAMPLE_INFO_FIELDS = [
+    ("gen_id", "Gen_ID", True),
+    ("test", "Test", True),
+    ("client", "Client", False),
+    ("gender_trf", "Gender_TRF", False),
+    ("gender_igv", "Gender_IGV", False),
+    ("itdose_status", "ITDose status", False),
+    ("repeat_results", "Repeat Expansion - Results", False),
+    ("repeat_invalid", "Repeat Expansion - Invalid Genotype", False),
+    ("date", "Date", False),
+]
+FIELD_KEYS = [f[0] for f in SAMPLE_INFO_FIELDS]
+# header aliases accepted when matching an uploaded Sample-Info table
+FIELD_ALIASES = {
+    "gen_id": ["genid"], "test": ["test"], "client": ["client"],
+    "gender_trf": ["gendertrf"], "gender_igv": ["genderigv"],
+    "itdose_status": ["itdosestatus", "itdose"],
+    "repeat_results": ["repeatexpansionresults", "results", "repeatexpansion"],
+    "repeat_invalid": ["invalidgenotype", "repeatexpansioninvalidgenotype"],
+    "date": ["date"],
+}
+
+FASTP_PARTS = ("reads", "size", "q30")
+RE_READS = re.compile(r"^\d+\.\d{6} M$")
+RE_SIZE = re.compile(r"^\d+bp$")
+RE_Q30 = re.compile(r"^\(\d+(\.\d+)?%\)$")
+
+SHEET_NAMES = ["Standard AL", "Sample-Info", "Fastp", "HS-Metrices", "Checklist"]
+
+
+class StageError(Exception):
+    """A user-facing validation problem (file unreadable, wrong format, ...)."""
+
+    def __init__(self, message: str, details: list | None = None):
+        super().__init__(message)
+        self.message = message
+        self.details = details or []
+
+
+# --------------------------------------------------------------------------- helpers
+
+def _clean(v):
+    if v is None:
+        return None
+    if isinstance(v, (datetime, date)):
+        return v.date().isoformat() if isinstance(v, datetime) else v.isoformat()
+    if isinstance(v, float) and v.is_integer():
+        return str(int(v))
+    s = str(v).strip()
+    return s or None
+
+
+def gen_number(gen_id: str):
+    """Numeric sort key of a Gen_ID: its last run of digits (…spik_5318AF -> 5318)."""
+    nums = re.findall(r"\d+", gen_id or "")
+    return int(nums[-1]) if nums else None
+
+
+def total_gb(reads: str, size: str) -> str:
+    """The Fastp sheet's 'Total data generated' formula, exactly:
+    ROUND(VALUE(SUBSTITUTE(SUBSTITUTE(reads," M",""),".","")) * VALUE(SUBSTITUTE(size,"bp","")) / 10^9, 2) & " GB"
+    """
+    r = int(reads.replace(" M", "").replace(".", ""))
+    s = int(size.replace("bp", ""))
+    d = (Decimal(r * s) / Decimal(10 ** 9)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    return f"{d.normalize():f} GB"
+
+
+def match_sample(filename: str, candidates: list[str]) -> str | None:
+    """Which candidate id (Sample_ID or Gen_ID) a filename belongs to — the longest id the
+    name contains, not glued to more digits/letters-in-the-id on the left or more digits on the right."""
+    stem = Path(filename).name
+    best = None
+    for c in candidates:
+        if not c:
+            continue
+        if re.search(r"(?<![A-Za-z0-9])" + re.escape(c) + r"(?!\d)", stem, re.IGNORECASE):
+            if best is None or len(c) > len(best):
+                best = c
+    return best
+
+
+# --------------------------------------------------------------------------- Standard AL
+
+def parse_standard_al(path: str) -> dict:
+    """Reads the Wet Lab's Standard AL workbook. Returns
+    {samples: [{sample_id, sample_name, anderson_id, note}], run_date, platform}."""
+    try:
+        wb = openpyxl.load_workbook(path, data_only=True)
+    except Exception:
+        raise StageError("This file could not be read as an Excel workbook (.xlsx).")
+    names = {_name_key(n) for n in wb.sheetnames}
+    if names & {"fastp", "hsmetrices", "hsmetrics", "checklist", "sampleinfo"}:
+        raise StageError(
+            "This looks like a completed consolidated Excel (it has Sample-Info / Fastp / HS-Metrices / "
+            "Checklist sheets), not the original Standard AL file. Use 'Upload consolidated XLSX' for that."
+        )
+    ws = next((wb[n] for n in wb.sheetnames if _name_key(n) == "standardal"), None)
+    header_row = None
+    candidates = [ws] if ws is not None else list(wb.worksheets)
+    for cand in candidates:
+        for row in cand.iter_rows(min_row=1, max_row=min(cand.max_row, 40)):
+            keys = [_name_key(c.value) if c.value is not None else "" for c in row]
+            if "sampleidgs" in keys and "andersonid" in keys:
+                ws, header_row = cand, row[0].row
+                cols = {k: i for i, k in enumerate(keys) if k}
+                break
+        if header_row:
+            break
+    if not header_row:
+        raise StageError(
+            "No Standard AL table found. Expected a header row containing 'Sample ID', 'Sample ID-GS' and 'Anderson ID'."
+        )
+    c_name, c_id, c_and = cols.get("sampleid"), cols["sampleidgs"], cols["andersonid"]
+    c_note = next((i for k, i in cols.items() if i > c_and and k not in ("",)), None)
+    samples, seen, problems = [], {}, []
+    for row in ws.iter_rows(min_row=header_row + 1, values_only=True):
+        if not any(v is not None and str(v).strip() for v in row):
+            continue
+        get = lambda i: _clean(row[i]) if i is not None and i < len(row) else None
+        sid = get(c_id)
+        if not sid:
+            problems.append(f"Row {len(samples) + len(problems) + header_row + 1}: Sample ID-GS is empty")
+            continue
+        if sid in seen:
+            problems.append(f"Duplicate Sample ID-GS '{sid}'")
+            continue
+        seen[sid] = True
+        note = _clean(row[8]) if len(row) > 8 else None  # column I: free-text note
+        samples.append({"sample_id": sid, "sample_name": get(c_name), "anderson_id": get(c_and), "note": note})
+    if problems:
+        raise StageError("The Standard AL table has problems.", problems)
+    if not samples:
+        raise StageError("The Standard AL table has no samples.")
+
+    text = " ".join(str(c.value) for r in ws.iter_rows(min_row=1, max_row=header_row, max_col=12)
+                    for c in r if c.value is not None)
+    m_label = re.search(r"Run[\s-]*([A-Za-z0-9]+)", text)
+    m_plat = re.search(r"Platform[-\s]*([A-Za-z]+)", text)
+    return {
+        "samples": samples,
+        "run_label": m_label.group(1) if m_label else None,
+        "platform": m_plat.group(1) if m_plat else None,
+    }
+
+
+# --------------------------------------------------------------------------- Stage 1
+
+def _read_table(path: str, filename: str):
+    """First usable table of an xlsx/csv upload as (header_keys, rows)."""
+    ext = Path(filename).suffix.lower()
+    if ext == ".csv":
+        import csv
+        with open(path, newline="", encoding="utf-8-sig", errors="replace") as fh:
+            rows = [list(r) for r in csv.reader(fh)]
+    elif ext in (".xlsx", ".xlsm"):
+        wb = openpyxl.load_workbook(path, data_only=True, read_only=True)
+        ws = next((wb[n] for n in wb.sheetnames if _name_key(n) == "sampleinfo"), wb.worksheets[0])
+        rows = [list(r) for r in ws.iter_rows(values_only=True)]
+        wb.close()
+    else:
+        raise StageError("Upload an .xlsx or .csv file.")
+    for i, r in enumerate(rows):
+        keys = [_name_key(c) if c is not None else "" for c in r]
+        if "sampleid" in keys or "andersonid" in keys or "description" in keys:
+            return keys, rows[i + 1:]
+    raise StageError("No header row found. The first column row must include 'Sample_ID' (or 'Anderson ID').")
+
+
+def parse_sample_info_upload(path: str, filename: str, samples: list[dict]) -> tuple[dict, list[str]]:
+    """Match rows of an uploaded table to the Standard AL samples by Sample_ID (falling back
+    to Anderson ID). Returns ({sample_id: {field: value}}, [notes])."""
+    keys, rows = _read_table(path, filename)
+    by_sid = {s["sample_id"].lower(): s["sample_id"] for s in samples}
+    by_and = {(s["anderson_id"] or "").lower(): s["sample_id"] for s in samples if s["anderson_id"]}
+    id_col = keys.index("sampleid") if "sampleid" in keys else None
+    and_col = next((keys.index(k) for k in ("andersonid", "description") if k in keys), None)
+    # In a consolidated Sample-Info sheet 'Sample_ID' is the library id; in a plain
+    # "Sample ID" column of Standard AL it is the patient name — only match the former.
+    fcols = {}
+    for fk in FIELD_KEYS:
+        for alias in FIELD_ALIASES[fk]:
+            if alias in keys and fk not in fcols:
+                fcols[fk] = keys.index(alias)
+    if not fcols:
+        raise StageError("None of the Sample-Info columns (Gen_ID, Test, Client, Gender_TRF, ...) were found in this file.")
+    out, notes = {}, []
+    for r in rows:
+        sid = None
+        if id_col is not None and id_col < len(r) and r[id_col] is not None:
+            sid = by_sid.get(str(r[id_col]).strip().lower())
+        if sid is None and and_col is not None and and_col < len(r) and r[and_col] is not None:
+            sid = by_and.get(str(r[and_col]).strip().lower())
+        if sid is None:
+            if any(v is not None and str(v).strip() for v in r):
+                notes.append(f"Row ignored — no matching Sample_ID/Anderson ID: {_clean(r[id_col if id_col is not None else 0])}")
+            continue
+        vals = {fk: _clean(r[i]) if i < len(r) else None for fk, i in fcols.items()}
+        out[sid] = vals
+    if not out:
+        raise StageError("No rows in this file matched the samples of the uploaded Standard AL.", notes[:20])
+    return out, notes[:50]
+
+
+def validate_sample_info(samples: list[dict], info: dict) -> tuple[list[str], list[str]]:
+    errors, warnings = [], []
+    gens = {}
+    for s in samples:
+        v = info.get(s["sample_id"], {})
+        for key, header, required in SAMPLE_INFO_FIELDS:
+            if required and not v.get(key):
+                errors.append(f"{s['sample_id']}: {header} is required")
+        g = v.get("gen_id")
+        if g:
+            if gen_number(g) is None:
+                errors.append(f"{s['sample_id']}: Gen_ID '{g}' has no number to order samples by")
+            if g in gens:
+                errors.append(f"Duplicate Gen_ID '{g}' ({gens[g]} and {s['sample_id']})")
+            gens[g] = s["sample_id"]
+        d = v.get("date")
+        if d and not _parse_date(d):
+            errors.append(f"{s['sample_id']}: Date '{d}' is not a valid date (use YYYY-MM-DD or DD-MM-YYYY)")
+        if not v.get("gender_igv") and not v.get("gender_trf"):
+            warnings.append(f"{s['sample_id']}: no gender recorded (left blank)")
+    return errors, warnings[:30]
+
+
+def _parse_date(s):
+    if isinstance(s, (datetime, date)):
+        return s if isinstance(s, datetime) else datetime(s.year, s.month, s.day)
+    for fmt in ("%Y-%m-%d", "%d-%m-%Y", "%d/%m/%Y", "%Y-%m-%d %H:%M:%S"):
+        try:
+            return datetime.strptime(str(s).strip(), fmt)
+        except ValueError:
+            pass
+    return None
+
+
+def ordered_samples(samples: list[dict], info: dict) -> list[dict]:
+    """Samples in Sample-Info order: ascending numeric Gen_ID (as in the reference workbook);
+    samples without a usable Gen_ID keep Standard AL order after the others."""
+    def key(item):
+        i, s = item
+        n = gen_number(info.get(s["sample_id"], {}).get("gen_id"))
+        return (n is None, n if n is not None else 0, i)
+    return [s for _, s in sorted(enumerate(samples), key=key)]
+
+
+# --------------------------------------------------------------------------- Stage 2 (Fastp)
+
+def _fastp_json_part(x: dict) -> dict:
+    r = int(x["total_reads"])
+    return {
+        "reads": f"{r // 10**6}.{r % 10**6:06d} M",
+        "size": f"{int(round(x['read1_mean_length']))}bp",
+        "q30": f"({x['q30_rate'] * 100:.6f}%)",
+    }
+
+
+def parse_fastp_files(files: list[tuple[str, str, bytes]], samples: list[dict], info: dict):
+    """files: [(display name, local path or '', bytes)]. fastp JSON reports (one per sample,
+    matched to a sample by Gen_ID or Sample_ID in the file name) and/or a workbook with a
+    Fastp sheet (matched by Sample_ID). Returns ({sample_id: {before, after}}, notes)."""
+    sids = [s["sample_id"] for s in samples]
+    gens = {info.get(s["sample_id"], {}).get("gen_id"): s["sample_id"] for s in samples if info.get(s["sample_id"], {}).get("gen_id")}
+    result, notes = {}, []
+    for name, raw in files:
+        ext = Path(name).suffix.lower()
+        if ext == ".json":
+            try:
+                d = json.loads(raw.decode("utf-8", errors="replace"))
+                s = d["summary"]
+                part = {"before": _fastp_json_part(s["before_filtering"]), "after": _fastp_json_part(s["after_filtering"])}
+            except Exception:
+                notes.append(f"{name}: not a fastp JSON report (needs summary.before_filtering / after_filtering)")
+                continue
+            sid = gens.get(match_sample(name, list(gens))) or match_sample(name, sids)
+            if not sid:
+                notes.append(f"{name}: file name does not contain a Gen_ID or Sample_ID of this run")
+                continue
+            if sid in result:
+                notes.append(f"{name}: more than one fastp file for {sid} — last one used")
+            result[sid] = part
+        elif ext in (".xlsx", ".xlsm"):
+            import tempfile, os
+            fd, tmp = tempfile.mkstemp(suffix=ext)
+            try:
+                with os.fdopen(fd, "wb") as fh:
+                    fh.write(raw)
+                fp = read_sample_metrics(tmp)["fastp"]
+            except Exception:
+                notes.append(f"{name}: could not be read as a workbook")
+                continue
+            finally:
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
+            if not fp:
+                notes.append(f"{name}: no Fastp sheet (with BEFORE/AFTER FASTP columns) found")
+                continue
+            for sid, e in fp.items():
+                if sid in sids:
+                    result[sid] = {k: {p: (None if e.get(k, {}).get(p) is None else str(e[k][p])) for p in FASTP_PARTS}
+                                   for k in ("before", "after")}
+                else:
+                    notes.append(f"{name}: sample {sid} is not part of this run — ignored")
+        else:
+            notes.append(f"{name}: unsupported file type (use fastp .json or a workbook with a Fastp sheet)")
+    return result, notes[:60]
+
+
+def validate_fastp(samples: list[dict], fastp: dict) -> tuple[list[str], list[str]]:
+    errors = []
+    for s in samples:
+        e = fastp.get(s["sample_id"])
+        if not e:
+            errors.append(f"{s['sample_id']}: no Fastp data")
+            continue
+        for part in ("before", "after"):
+            p = e.get(part) or {}
+            for field, rx, example in (("reads", RE_READS, "103.797322 M"), ("size", RE_SIZE, "150bp"),
+                                       ("q30", RE_Q30, "(96.632291%)")):
+                v = p.get(field)
+                if not v:
+                    errors.append(f"{s['sample_id']}: {part} {field} is missing")
+                elif not rx.match(str(v)):
+                    errors.append(f"{s['sample_id']}: {part} {field} '{v}' must look like '{example}'")
+    return errors[:200], []
+
+
+# --------------------------------------------------------------------------- Stage 4 (HS)
+
+_template_cache: dict = {}
+
+
+def hs_metric_labels() -> list[str]:
+    """Metric names in HS-Metrices rows 5-54, in order (from the reference template)."""
+    if "labels" not in _template_cache:
+        ws = openpyxl.load_workbook(TEMPLATE_PATH)["HS-Metrices"]
+        _template_cache["labels"] = [ws.cell(r, 1).value for r in range(5, 55)]
+    return _template_cache["labels"]
+
+
+HS_FORMULA_METRIC = "PCT_TARGET_BASES_0X"  # =100-(X38*100) in the workbook — never supplied
+
+
+def _num(s):
+    if s is None:
+        return None
+    if isinstance(s, (int, float)):
+        return s
+    s = str(s).strip()
+    if s in ("", "?", "NA", "N/A"):
+        return None
+    if re.fullmatch(r"-?\d+", s):
+        return int(s)
+    try:
+        return float(s)
+    except ValueError:
+        return s
+
+
+def parse_picard_hs(text: str) -> dict:
+    lines = text.splitlines()
+    for i, ln in enumerate(lines):
+        if ln.startswith("## METRICS CLASS") and "HsMetrics" in ln:
+            if i + 2 < len(lines):
+                head, vals = lines[i + 1].split("\t"), lines[i + 2].split("\t")
+                return {h: _num(vals[j]) if j < len(vals) else None for j, h in enumerate(head)}
+    raise ValueError("no HsMetrics block")
+
+
+def parse_hs_files(files: list[tuple[str, bytes]], samples: list[dict]):
+    sids = [s["sample_id"] for s in samples]
+    result, notes = {}, []
+    for name, raw in files:
+        ext = Path(name).suffix.lower()
+        if ext in (".xlsx", ".xlsm"):
+            import tempfile, os
+            fd, tmp = tempfile.mkstemp(suffix=ext)
+            try:
+                with os.fdopen(fd, "wb") as fh:
+                    fh.write(raw)
+                hs = read_sample_metrics(tmp)["hs"]
+            except Exception:
+                notes.append(f"{name}: could not be read as a workbook")
+                continue
+            finally:
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
+            if not hs:
+                notes.append(f"{name}: no HS-Metrices sheet (metrics down column A, one column per Sample_ID) found")
+                continue
+            for sid, m in hs.items():
+                if sid in sids:
+                    result[sid] = {k: _num(v) for k, v in m.items()}
+                else:
+                    notes.append(f"{name}: sample {sid} is not part of this run — ignored")
+        else:  # Picard CollectHsMetrics output (.txt / .metrics / .tsv ...)
+            try:
+                m = parse_picard_hs(raw.decode("utf-8", errors="replace"))
+            except ValueError:
+                notes.append(f"{name}: no Picard '## METRICS CLASS … HsMetrics' block found")
+                continue
+            sid = match_sample(name, sids)
+            if not sid:
+                notes.append(f"{name}: file name does not contain a Sample_ID of this run")
+                continue
+            if sid in result:
+                notes.append(f"{name}: more than one HS-metrics file for {sid} — last one used")
+            result[sid] = m
+    return result, notes[:60]
+
+
+def validate_hs(samples: list[dict], hs: dict, fastp: dict) -> tuple[list[str], list[str]]:
+    errors, warnings = [], []
+    labels = [l for l in hs_metric_labels() if l != HS_FORMULA_METRIC]
+    for s in samples:
+        m = hs.get(s["sample_id"])
+        if not m:
+            errors.append(f"{s['sample_id']}: no HS metrics")
+            continue
+        missing = [l for l in labels if m.get(l) is None]
+        bad = [l for l in labels if m.get(l) is not None and not isinstance(m[l], (int, float))]
+        if missing:
+            errors.append(f"{s['sample_id']}: missing metrics: {', '.join(missing[:6])}{' …' if len(missing) > 6 else ''}")
+        if bad:
+            errors.append(f"{s['sample_id']}: non-numeric metrics: {', '.join(bad[:6])}")
+        f = (fastp.get(s["sample_id"]) or {}).get("after", {}).get("reads")
+        tr = m.get("TOTAL_READS")
+        if f and tr is not None and RE_READS.match(f) and int(f.replace(" M", "").replace(".", "")) != tr:
+            warnings.append(f"{s['sample_id']}: HS TOTAL_READS ({tr}) differs from Fastp AFTER reads ({f})")
+    return errors[:200], warnings[:40]
+
+
+# --------------------------------------------------------------------------- Checklist rows
+
+def checklist_rows(ordered: list[dict], info: dict, fastp: dict, hs: dict, tat: dict) -> list[list]:
+    """Checklist values per sample (no formulas in the reference; every value is a copy)."""
+    rows = []
+    for i, s in enumerate(ordered, 1):
+        sid = s["sample_id"]
+        v, fp, m = info.get(sid, {}), fastp.get(sid) or {}, hs.get(sid) or {}
+        b, a = fp.get("before") or {}, fp.get("after") or {}
+        before = total_gb(b["reads"], b["size"]) if b.get("reads") and b.get("size") else None
+        # Reproduces the reference workbook: After data = AFTER reads x BEFORE read size.
+        after = total_gb(a["reads"], b["size"]) if a.get("reads") and b.get("size") else None
+        rows.append([
+            i, s["anderson_id"], s["sample_name"], v.get("test"), tat.get(sid) or None, v.get("gen_id"),
+            v.get("gender_trf"), v.get("gender_igv"), before, after, a.get("q30"),
+            m.get("PCT_TARGET_BASES_1X"), m.get("PCT_TARGET_BASES_20X"), v.get("itdose_status"), v.get("repeat_results"),
+        ])
+    return rows
+
+
+# --------------------------------------------------------------------------- Workbook generation
+
+def _copy_style(src, dst, plain_fill=False):
+    """Copies a cell's formatting. `plain_fill` drops the reference workbook's yellow
+    highlight: in Run111 it is hand-highlighting on a few sample rows, not a column rule,
+    so it must not be repeated on every generated data row."""
+    if src.has_style:
+        dst.font = copy(src.font)
+        dst.fill = copy(src.fill)
+        dst.border = copy(src.border)
+        dst.alignment = copy(src.alignment)
+        dst.number_format = src.number_format
+        dst.protection = copy(src.protection)
+        if plain_fill and src.fill and src.fill.fgColor and src.fill.fgColor.rgb == "FFFFFF00":
+            from openpyxl.styles import PatternFill
+            dst.fill = PatternFill(fill_type=None)
+
+
+def _copy_sheet_skeleton(src, dst, header_rows: int, data_style_row: int, ncols: int):
+    """Copies header rows (values + styles), column widths and row heights."""
+    for r in range(1, header_rows + 1):
+        for c in range(1, ncols + 1):
+            s = src.cell(r, c)
+            d = dst.cell(r, c, s.value)
+            _copy_style(s, d)
+        if src.row_dimensions[r].height:
+            dst.row_dimensions[r].height = src.row_dimensions[r].height
+    for key, dim in src.column_dimensions.items():
+        dst.column_dimensions[key].width = dim.width
+        dst.column_dimensions[key].hidden = dim.hidden
+    dst.sheet_format.defaultColWidth = src.sheet_format.defaultColWidth
+    dst.sheet_format.defaultRowHeight = src.sheet_format.defaultRowHeight
+
+
+def _cell_range(rng):
+    return rng.min_col, rng.min_row, rng.max_col, rng.max_row
+
+
+def build_workbook(standard_al_path: str, ordered: list[dict], info: dict, fastp: dict, hs: dict,
+                   tat: dict, run_label: str | None, platform: str | None, run_number: str):
+    """Returns (xlsx bytes, preview dict, formula_values dict)."""
+    wb = openpyxl.load_workbook(standard_al_path)  # Standard AL stays exactly as uploaded
+    al_name = next((n for n in wb.sheetnames if _name_key(n) == "standardal"), None)
+    if al_name is None:  # the table lives on some other tab name
+        al_name = wb.sheetnames[0]
+    for n in list(wb.sheetnames):
+        if n != al_name:
+            del wb[n]
+    wb[al_name].title = "Standard AL"
+    al = wb["Standard AL"]
+    # the Standard AL sheet's own formulas (if any) keep working; nothing else is touched
+
+    tpl = openpyxl.load_workbook(TEMPLATE_PATH)
+    N = len(ordered)
+    label = run_label or run_number
+    plat = (platform + " ") if platform else ""
+    formula_values: dict = {}  # (sheet, coord) -> displayed value of a formula cell
+
+    # ---- Sample-Info
+    t = tpl["Sample-Info"]
+    ws = wb.create_sheet("Sample-Info")
+    _copy_sheet_skeleton(t, ws, 2, 3, 13)
+    for rng in t.merged_cells.ranges:
+        ws.merge_cells(str(rng))
+    for i, s in enumerate(ordered, 1):
+        r = 2 + i
+        v = info.get(s["sample_id"], {})
+        d = _parse_date(v["date"]) if v.get("date") else None
+        vals = [i, s["sample_id"], s["sample_name"], s["anderson_id"], v.get("gen_id"), v.get("test"), v.get("client"),
+                v.get("gender_trf"), v.get("gender_igv"), v.get("itdose_status"), v.get("repeat_results"),
+                v.get("repeat_invalid"), d]
+        for c, val in enumerate(vals, 1):
+            cell = ws.cell(r, c, val)
+            _copy_style(t.cell(3, c), cell, plain_fill=True)
+
+    # ---- Fastp
+    t = tpl["Fastp"]
+    ws = wb.create_sheet("Fastp")
+    _copy_sheet_skeleton(t, ws, 3, 4, 12)
+    for rng in t.merged_cells.ranges:
+        ws.merge_cells(str(rng))
+    ws["A1"] = f"{plat}Run-{label} FASTP comparison "
+    for i, s in enumerate(ordered, 1):
+        r = 3 + i
+        fp = fastp[s["sample_id"]]
+        b, a = fp["before"], fp["after"]
+        row = [i, s["sample_id"], s["sample_name"], info[s["sample_id"]]["gen_id"],
+               b["reads"], b["size"], b["q30"],
+               f'=ROUND(VALUE(SUBSTITUTE(SUBSTITUTE(E{r}, " M", ""), ".", "")) * VALUE(SUBSTITUTE(F{r}, "bp", "")) / 10^9,2) & " GB"',
+               a["reads"], a["size"], a["q30"],
+               # Same as the reference workbook: multiplies by F (BEFORE read size), not J.
+               f'=ROUND(VALUE(SUBSTITUTE(SUBSTITUTE(I{r}, " M", ""), ".", "")) * VALUE(SUBSTITUTE(F{r}, "bp", "")) / 10^9,2) & " GB"']
+        for c, val in enumerate(row, 1):
+            cell = ws.cell(r, c, val)
+            _copy_style(t.cell(4, c), cell, plain_fill=True)
+        formula_values[("Fastp", f"H{r}")] = total_gb(b["reads"], b["size"])
+        formula_values[("Fastp", f"L{r}")] = total_gb(a["reads"], b["size"])
+
+    # ---- HS-Metrices (metrics down, one column per sample)
+    t = tpl["HS-Metrices"]
+    ws = wb.create_sheet("HS-Metrices")
+    labels = hs_metric_labels()
+    last_col = N + 1
+    for r in range(1, 56):
+        s0 = t.cell(r, 1)
+        d0 = ws.cell(r, 1, s0.value)
+        _copy_style(s0, d0)
+        if t.row_dimensions[r].height:
+            ws.row_dimensions[r].height = t.row_dimensions[r].height
+    ws.column_dimensions["A"].width = t.column_dimensions["A"].width
+    ws.sheet_format.defaultColWidth = t.sheet_format.defaultColWidth
+    ws.sheet_format.defaultRowHeight = t.sheet_format.defaultRowHeight
+    hs_ids = [s["sample_id"] for s in ordered]
+    # reference workbook order: Picard output order is not recoverable, so samples follow
+    # the same Gen_ID order as the other sheets; matching is always by Sample_ID.
+    for j, sid in enumerate(hs_ids):
+        c = 2 + j
+        col = openpyxl.utils.get_column_letter(c)
+        m = hs[sid]
+        for r in range(1, 56):
+            s0 = t.cell(r, 2)
+            cell = ws.cell(r, c)
+            _copy_style(s0, cell)
+        ws.cell(1, c, t["B1"].value)
+        ws.cell(2, c, t["B2"].value)
+        ws.cell(3, c, f"HS_metrics_{plat}Run {label}")
+        ws.cell(4, c, sid)
+        for k, name in enumerate(labels):
+            r = 5 + k
+            if name == HS_FORMULA_METRIC:
+                ws.cell(r, c, f"=100-({col}38*100)")
+                formula_values[("HS-Metrices", f"{col}{r}")] = 100 - (m["PCT_TARGET_BASES_1X"] * 100)
+            else:
+                ws.cell(r, c, m[name])
+        f = fastp[sid]
+        ws.cell(55, c, total_gb(f["after"]["reads"], f["before"]["size"]))
+        ws.column_dimensions[col].width = (t.column_dimensions["B"].width or 15)
+    for rng in t.merged_cells.ranges:
+        c1, r1, c2, r2 = _cell_range(rng)
+        if c2 <= last_col:
+            ws.merge_cells(start_row=r1, start_column=c1, end_row=r2, end_column=c2)
+    assert t.cell(55, 1).value is not None
+
+    # ---- Checklist
+    t = tpl["Checklist"]
+    ws = wb.create_sheet("Checklist")
+    _copy_sheet_skeleton(t, ws, 1, 2, 15)
+    for r_i, row in enumerate(checklist_rows(ordered, info, fastp, hs, tat), 2):
+        for c, val in enumerate(row, 1):
+            cell = ws.cell(r_i, c, val)
+            _copy_style(t.cell(2, c), cell, plain_fill=True)
+
+    # ---- preview (before saving) — formula cells show their calculated value
+    preview = {"sheets": []}
+    for name in SHEET_NAMES:
+        sh = wb[name]
+        max_c = 12 if name == "Standard AL" else sh.max_column
+        rows = []
+        for r in range(1, sh.max_row + 1):
+            row = []
+            for c in range(1, max_c + 1):
+                v = sh.cell(r, c).value
+                if isinstance(v, str) and v.startswith("="):
+                    v = formula_values.get((name, sh.cell(r, c).coordinate))
+                if isinstance(v, (datetime, date)):
+                    v = v.strftime("%d-%m-%Y")
+                row.append(v)
+            rows.append(row)
+        while rows and not any(x is not None for x in rows[-1]):
+            rows.pop()
+        preview["sheets"].append({"name": name, "rows": rows})
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    data = _inject_cached_values(buf.getvalue(), wb, formula_values)
+    return data, preview, formula_values
+
+
+def _inject_cached_values(data: bytes, wb, formula_values: dict) -> bytes:
+    """openpyxl writes formulas without their calculated value, so any reader that doesn't
+    recalculate (e.g. the website's own Excel reader) would see empty cells. Writes each
+    formula's value next to it, as Excel itself would."""
+    by_sheet: dict[int, dict] = {}
+    for (sheet, coord), val in formula_values.items():
+        by_sheet.setdefault(wb.sheetnames.index(sheet) + 1, {})[coord] = val
+    zin = zipfile.ZipFile(io.BytesIO(data))
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zout:
+        for item in zin.infolist():
+            raw = zin.read(item.filename)
+            m = re.fullmatch(r"xl/worksheets/sheet(\d+)\.xml", item.filename)
+            if m and int(m.group(1)) in by_sheet:
+                xml = raw.decode("utf-8")
+                vals = by_sheet[int(m.group(1))]
+
+                def sub(mm):
+                    coord = mm.group(2)
+                    if coord not in vals:
+                        return mm.group(0)
+                    v = vals[coord]
+                    attrs = re.sub(r'\st="[^"]*"', "", mm.group(3))
+                    if isinstance(v, str):
+                        from xml.sax.saxutils import escape
+                        return f'<c r="{coord}"{attrs} t="str">{mm.group(4)}<v>{escape(v)}</v>'
+                    return f'<c r="{coord}"{attrs}>{mm.group(4)}<v>{repr(v)}</v>'
+
+                xml = re.sub(r'(<c r="([A-Z]+\d+)"([^>]*)>)(<f>.*?</f>)(?:<v\s*/>|<v></v>)', sub, xml, flags=re.S)
+                raw = xml.encode("utf-8")
+            zout.writestr(item, raw)
+    return out.getvalue()
+
+
+def validate_generated(data: bytes, ordered: list[dict]) -> list[str]:
+    """Checks the finished workbook before it is handed to the normal consolidated-Excel
+    workflow: sheet names, one row per sample on every sheet, same unique IDs everywhere,
+    formulas present."""
+    problems = []
+    try:
+        wb = openpyxl.load_workbook(io.BytesIO(data))
+    except Exception as e:  # pragma: no cover
+        return [f"Generated file cannot be opened: {e}"]
+    if wb.sheetnames != SHEET_NAMES:
+        problems.append(f"Unexpected sheets: {wb.sheetnames}")
+        return problems
+    ids = [s["sample_id"] for s in ordered]
+    N = len(ids)
+    if len(set(ids)) != N:
+        problems.append("Duplicate Sample_IDs")
+    si = [wb["Sample-Info"].cell(r, 2).value for r in range(3, 3 + N)]
+    fp = [wb["Fastp"].cell(r, 2).value for r in range(4, 4 + N)]
+    if si != ids or fp != ids:
+        problems.append("Sample order differs between Sample-Info and Fastp")
+    if wb["Sample-Info"].cell(3 + N, 2).value or wb["Fastp"].cell(4 + N, 2).value or wb["Checklist"].cell(2 + N, 2).value:
+        problems.append("Extra rows below the last sample")
+    hs_ids = [wb["HS-Metrices"].cell(4, c).value for c in range(2, 2 + N)]
+    if sorted(hs_ids) != sorted(ids) or wb["HS-Metrices"].cell(4, 2 + N).value:
+        problems.append("HS-Metrices sample columns do not match the samples")
+    ck_gen = [wb["Checklist"].cell(r, 6).value for r in range(2, 2 + N)]
+    if ck_gen != [wb["Sample-Info"].cell(r, 5).value for r in range(3, 3 + N)]:
+        problems.append("Checklist order differs from Sample-Info")
+    for r in range(4, 4 + N):
+        for col in "HL":
+            if not str(wb["Fastp"][f"{col}{r}"].value or "").startswith("="):
+                problems.append(f"Fastp {col}{r} lost its formula")
+    return problems

@@ -1,16 +1,11 @@
-import { useEffect, useState } from "react";
+import { useContext, useEffect, useState } from "react";
 import { api } from "../api";
 import { STAGE_BY_ID, isAwaiting, wasSentBack, wetlabCanReview } from "../workflow";
 import RunActionForm from "./RunActionForm";
+import { BuildNavContext } from "../buildNav";
 import { Alert, Icon, Spinner, daysSince, formatDateTime, timeAgo } from "./ui";
 
 const REMINDER_AFTER_DAYS = 5;
-
-/** A run's current stage is the very first thing Primary Team does with a fresh
- * transfer — the one moment a brand-new run most needs to stand out. */
-function isFreshIntake(run) {
-  return run.current_stage === "drive_checked";
-}
 
 /** Past the 5-day mark with the consolidated Excel still not uploaded. */
 function needsConsolidatedReminder(run) {
@@ -28,10 +23,11 @@ export default function PendingRuns({ runs, user, onChanged, onViewRun, title })
   // them, but it's where they'd go to look at the document awaiting head approval.
   const canReview = (r) => user.role === "wetlab" && !isAwaiting(r, user.role) && wetlabCanReview(r);
   const mine = [...runs.filter((r) => isAwaiting(r, user.role) || canReview(r))].sort((a, b) => {
-    const score = (r) => (r.awaiting_reupload ? 3 : needsConsolidatedReminder(r) ? 2 : isFreshIntake(r) ? 1 : 0);
+    const score = (r) => (r.awaiting_reupload ? 3 : needsConsolidatedReminder(r) ? 2 : r.current_stage === "drive_checked" ? 1 : 0);
     return score(b) - score(a) || new Date(b.updated_at) - new Date(a.updated_at);
   });
   const [openRun, setOpenRun] = useState(null);
+  const goBuild = useContext(BuildNavContext);
 
   if (mine.length === 0) return null;
 
@@ -43,95 +39,80 @@ export default function PendingRuns({ runs, user, onChanged, onViewRun, title })
         </span>
         <div className="min-w-0 flex-1">
           <h2 className="text-base font-bold text-slate-900 truncate">{title}</h2>
-          <p className="text-xs text-slate-500 truncate">Runs at your team's current step in the workflow</p>
+          <p className="text-xs text-slate-500 truncate">What needs your attention right now</p>
         </div>
         <span className="chip border border-brand-300 text-brand-800 bg-white ml-auto font-semibold shrink-0 whitespace-nowrap">
           {mine.length} {mine.length === 1 ? "item" : "items"}
         </span>
       </header>
 
-      <ul className="divide-y divide-slate-200 px-5 max-h-[32rem] overflow-y-auto lg:max-h-none lg:flex-1 lg:min-h-0">
+      <ul className="space-y-3 p-4 max-h-[32rem] overflow-y-auto lg:max-h-none lg:flex-1 lg:min-h-0">
         {mine.map((run) => {
           const stage = STAGE_BY_ID[run.current_stage];
           const isOpen = openRun === run.run_number;
-          const fresh = isFreshIntake(run);
           const overdue = needsConsolidatedReminder(run);
           const rejected = run.awaiting_reupload;
           const optional = canReview(run);
           const age = daysSince(run.created_at);
+          const info = describe(run, user, stage, { rejected, overdue, optional, age });
+          const tone = rejected || overdue ? "accent" : optional ? "slate" : "brand";
+          const border = { accent: "border-accent-400 bg-accent-200/40", slate: "border-slate-200 bg-white", brand: "border-brand-200 bg-white" }[tone];
+          const badge = { accent: "bg-accent-800 text-white", slate: "bg-slate-100 text-slate-600", brand: "bg-brand-50 text-brand-700" }[tone];
+          // Primary Team can build the consolidated Excel right from the list when Wet Lab
+          // already sent the Standard AL Excel.
+          const canBuild = user.role === "primary_team" && run.current_stage === "excel_uploaded" && run.standard_al_received;
 
           return (
-            <li
-              key={run.id}
-              className={`py-3.5 first:pt-4 last:pb-4 ${
-                rejected ? "-mx-2 px-2 rounded-lg bg-accent-200/70 border border-accent-400 my-2" : ""
-              }`}
-            >
-              {/* A single non-wrapping row, always — the stage title truncates
-                  first if space is tight, so the button stays beside it in the
-                  same spot on every row instead of sometimes wrapping below
-                  depending on how long that row's label happened to be. Kept
-                  short for the same reason: "Upload" fits beside consistently
-                  where a full "Upload & send for approval" wouldn't. */}
-              <div className="flex items-center gap-2.5">
-                <button
-                  onClick={() => onViewRun(run.run_number)}
-                  className="font-mono font-bold text-sm hover:text-brand-800 hover:underline shrink-0"
-                >
-                  {run.run_number}
-                </button>
-                {overdue && (
-                  <span className="chip bg-accent-800 text-white shrink-0">
-                    <Icon name="clock" size={11} strokeWidth={2.4} />
-                    {age}d
-                  </span>
-                )}
-                {rejected && <span className="chip bg-accent-800 text-white shrink-0">Changes requested</span>}
-                {optional && <span className="chip bg-slate-100 text-slate-600 shrink-0">Optional review</span>}
-                <span className="text-sm font-semibold text-slate-700 truncate min-w-0 flex-1">
-                  {stage.title}
+            <li key={run.id} className={`rounded-xl border-2 p-3.5 ${border}`}>
+              <div className="flex items-start gap-3">
+                <span className={`w-9 h-9 shrink-0 rounded-lg grid place-items-center ${badge}`}>
+                  <Icon name={info.icon} size={17} strokeWidth={2} />
                 </span>
-                <span className="text-xs text-slate-400 shrink-0 hidden sm:inline">{timeAgo(run.updated_at)}</span>
-                <button
-                  className={`shrink-0 ${
-                    isOpen
-                      ? "btn-ghost py-1.5 px-3 text-xs"
-                      : overdue
-                      ? "btn-danger py-1.5 px-3 text-xs"
-                      : "btn-primary py-1.5 px-3 text-xs"
-                  }`}
-                  onClick={() =>
-                    // A review needs the full preview to actually check the data
-                    // against — that only fits on the run's own page, not squeezed
-                    // into this list, so it opens there instead of expanding here.
-                    stage.review ? onViewRun(run.run_number) : setOpenRun(isOpen ? null : run.run_number)
-                  }
-                >
-                  {isOpen ? "Close" : stage.review ? "Review" : rejected ? "Re-upload" : "Upload"}
-                </button>
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                    <button onClick={() => onViewRun(run.run_number)}
+                      className="font-mono font-bold text-sm text-slate-900 hover:text-brand-800 hover:underline">
+                      {run.run_number}
+                    </button>
+                    {info.chips.map((c) => (
+                      <span key={c.text} className={`chip ${c.cls}`}>{c.text}</span>
+                    ))}
+                    <span className="text-xs text-slate-400 ml-auto">{timeAgo(run.updated_at)}</span>
+                  </div>
+                  <p className="text-sm font-semibold text-slate-800 mt-0.5">{info.title}</p>
+                  <p className="text-xs text-slate-500 mt-0.5">{info.hint}</p>
+                </div>
               </div>
 
-              {fresh && !isOpen && (
-                <p className="text-xs text-slate-500 font-medium mt-1.5 flex items-center gap-1.5">
-                  <Icon name="upload" size={12} className="text-slate-400" />
-                  New transfer. Upload the raw CSV &amp; Excel to get started.
-                </p>
-              )}
-              {overdue && !isOpen && (
-                <p className="text-xs text-accent-900 font-medium mt-1.5 flex items-center gap-1.5">
-                  <Icon name="clock" size={12} />
-                  {age} days have passed since the raw data was transferred, and the consolidated Excel is still outstanding.
-                </p>
-              )}
-              {rejected && (
-                <ReviewerFeedback run={run} />
-              )}
+              {rejected && <ReviewerFeedback run={run} />}
+
+              <div className="mt-3 flex flex-wrap gap-2 pl-12">
+                {stage.review ? (
+                  // A review needs the full preview, which only fits on the run's own page.
+                  <button className="btn-primary py-1.5 px-3.5 text-xs" onClick={() => onViewRun(run.run_number)}>Review</button>
+                ) : (
+                  <>
+                    {canBuild && !isOpen && (
+                      <button className="btn-primary py-1.5 px-3.5 text-xs" onClick={() => goBuild(run.run_number)}>
+                        <Icon name="layers" size={13} /> {rejected ? "Rebuild in website" : "Build in website"}
+                      </button>
+                    )}
+                    <button
+                      className={`${isOpen ? "btn-ghost" : canBuild ? "btn-ghost" : overdue ? "btn-danger" : "btn-primary"} py-1.5 px-3.5 text-xs`}
+                      onClick={() => setOpenRun(isOpen ? null : run.run_number)}
+                    >
+                      {isOpen ? "Close" : info.action}
+                    </button>
+                  </>
+                )}
+              </div>
 
               {isOpen && (
                 <div className="mt-3 fade-up">
                   <InlineAction
                     runNumber={run.run_number}
                     user={user}
+                    initialMode={canBuild ? "upload" : undefined}
                     onDone={() => {
                       setOpenRun(null);
                       onChanged?.();
@@ -145,6 +126,43 @@ export default function PendingRuns({ runs, user, onChanged, onViewRun, title })
       </ul>
     </section>
   );
+}
+
+/** Plain-language summary of what this run needs from the signed-in user right now. */
+function describe(run, user, stage, { rejected, overdue, optional, age }) {
+  const chips = [];
+  if (rejected) chips.push({ text: "Changes requested", cls: "bg-accent-800 text-white" });
+  if (overdue) chips.push({ text: `${age} days`, cls: "bg-accent-800 text-white" });
+  if (optional) chips.push({ text: "Optional", cls: "bg-slate-100 text-slate-600" });
+  if (run.current_stage === "drive_checked" && !rejected) chips.push({ text: "New", cls: "bg-brand-700 text-white" });
+  if (run.standard_al_received && user.role === "primary_team" && !stage.review) {
+    chips.push({ text: "Standard AL received", cls: "bg-emerald-50 text-emerald-700" });
+  }
+
+  if (stage.review) {
+    return { icon: "circleCheck", chips, title: optional ? "Optional review" : "Review and approve", action: "Review",
+      hint: optional ? "A document is waiting for head approval. You may add a review note." : "Open the run to check the data, then approve or request changes." };
+  }
+  if (run.current_stage === "drive_checked") {
+    return run.standard_al_received
+      ? { icon: "file", chips, title: "Confirm the raw file", action: "Confirm",
+          hint: "Wet Lab sent the Standard AL Excel through the website. Confirm it as the raw file." }
+      : { icon: "upload", chips, title: "Upload the raw files", action: "Upload",
+          hint: "New transfer. Upload the raw CSV and/or Excel from the common drive as backup." };
+  }
+  if (run.current_stage === "excel_uploaded") {
+    if (rejected) {
+      return { icon: "upload", chips, title: "Fix and re-submit the consolidated Excel", action: "Re-upload",
+        hint: "A reviewer asked for changes. See the feedback below." };
+    }
+    return run.standard_al_received && user.role === "primary_team"
+      ? { icon: "layers", chips, title: "Create the consolidated Excel", action: "Upload file instead",
+          hint: overdue ? `${age} days since transfer and still outstanding. Build it here from the Standard AL Excel.`
+                        : "Build it here from the Standard AL Excel, or upload a finished file." }
+      : { icon: "upload", chips, title: "Upload the consolidated Excel", action: "Upload",
+          hint: overdue ? `${age} days since the raw data was transferred and it is still outstanding.` : stage.desc };
+  }
+  return { icon: "upload", chips, title: stage.title, action: rejected ? "Re-upload" : "Upload", hint: stage.desc };
 }
 
 /** Show the reviewer feedback beside the re-upload action, so Primary Team does
@@ -202,7 +220,7 @@ function annotationLocation(annotation) {
 }
 
 /** Fetches the run's full detail (history + attachments) so the action form has what it needs. */
-function InlineAction({ runNumber, user, onDone }) {
+function InlineAction({ runNumber, user, onDone, initialMode }) {
   const [run, setRun] = useState(null);
   const [error, setError] = useState(null);
 
@@ -234,7 +252,7 @@ function InlineAction({ runNumber, user, onDone }) {
           <span className="font-semibold">Sent back by {sentBackNote.actor_name}:</span> “{sentBackNote.note}”
         </Alert>
       )}
-      <RunActionForm run={run} user={user} onDone={onDone} inlinePreview />
+      <RunActionForm run={run} user={user} onDone={onDone} inlinePreview initialMode={initialMode} />
     </div>
   );
 }

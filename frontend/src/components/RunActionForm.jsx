@@ -4,6 +4,7 @@ import { ROLES, STAGE_BY_ID, UPLOAD_SLOTS, UPLOAD_ANY_OF, isAwaiting, wetlabCanR
 import AttachmentList from "./AttachmentList";
 import FileRow from "./FileRow";
 import FilePreview from "./FilePreview";
+import { PrimaryExcelStep, RawStep } from "./ConsolidatedBuilder";
 import { Alert, Icon, Spinner, formatBytes } from "./ui";
 
 /** Picks the right action for whatever step a run is sitting on. `inlinePreview`
@@ -12,7 +13,7 @@ import { Alert, Icon, Spinner, formatBytes } from "./ui";
  * `compact` is for the run page's own top action bar, where a full-size preview
  * already sits right below — so the form skips repeating the file and trims down
  * to just what's needed to act. */
-export default function RunActionForm({ run, user, onDone, inlinePreview = false, compact = false }) {
+export default function RunActionForm({ run, user, onDone, inlinePreview = false, compact = false, initialMode }) {
   const stage = STAGE_BY_ID[run.current_stage];
 
   if (run.status === "completed") {
@@ -43,11 +44,19 @@ export default function RunActionForm({ run, user, onDone, inlinePreview = false
     );
   }
 
-  return stage.review ? (
-    <ReviewForm run={run} stage={stage} user={user} onDone={onDone} inlinePreview={inlinePreview} hideFiles={compact} compact={compact} />
-  ) : (
-    <UploadForm run={run} stage={stage} onDone={onDone} />
-  );
+  if (stage.review) {
+    return <ReviewForm run={run} stage={stage} user={user} onDone={onDone} inlinePreview={inlinePreview} hideFiles={compact} compact={compact} />;
+  }
+
+  // Primary Team can build the consolidated Excel in the website instead of uploading a
+  // finished one. Both routes end in the same upload step; the existing form is unchanged.
+  if (user.role === "primary_team" && stage.id === "excel_uploaded") {
+    return <PrimaryExcelStep run={run} initialMode={initialMode} uploadForm={<UploadForm run={run} stage={stage} onDone={onDone} />} />;
+  }
+  if (user.role === "primary_team" && stage.id === "drive_checked") {
+    return <RawStep run={run} onDone={onDone} uploadForm={<UploadForm run={run} stage={stage} onDone={onDone} />} />;
+  }
+  return <UploadForm run={run} stage={stage} onDone={onDone} />;
 }
 
 export function UploadForm({ run, stage, onDone }) {

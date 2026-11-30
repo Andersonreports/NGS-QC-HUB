@@ -171,3 +171,25 @@ class MonthlyReportOverride(Base):
     updated_at = Column(DateTime(timezone=True), default=now_utc, onupdate=now_utc)
 
     run = relationship("Run")
+
+
+class ConsolidatedDraft(Base):
+    """Work-in-progress of the stage-by-stage consolidated Excel for one run: the Standard AL
+    workbook (uploaded by Wet Lab or Primary Team) plus everything entered in the four
+    stages. Kept separate from Sheet/Attachment so the existing consolidated-Excel
+    workflow is untouched — the finished workbook enters it through the normal upload step."""
+    __tablename__ = "consolidated_drafts"
+
+    id = Column(String, primary_key=True, default=_uuid)
+    run_id = Column(String, ForeignKey("runs.id"), unique=True, nullable=False)
+    standard_al_path = Column(String, nullable=False)
+    standard_al_filename = Column(String, nullable=False)
+    standard_al_source = Column(String, nullable=False)  # wetlab | primary_team
+    standard_al_by = Column(String, nullable=True)
+    standard_al_at = Column(DateTime(timezone=True), default=now_utc)
+    samples_json = Column(Text, nullable=False)           # parsed Standard AL samples + run label
+    data_json = Column(Text, nullable=False, default="{}")  # stage data + completion flags
+    updated_by = Column(String, nullable=True)
+    updated_at = Column(DateTime(timezone=True), default=now_utc, onupdate=now_utc)
+
+    run = relationship("Run")

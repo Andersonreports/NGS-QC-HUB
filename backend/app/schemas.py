@@ -97,6 +97,7 @@ class RunOut(BaseModel):
     last_rejection_role: Optional[str] = None
     last_rejection_at: Optional[datetime] = None
     last_activity_by: Optional[str] = None
+    standard_al_received: bool = False  # a Standard AL Excel was uploaded in the website (Wet Lab / Primary Team only)
     has_resequencing: bool = False  # any sample in this run's consolidated Excel marked Re-Sequencing = Yes
 
 
