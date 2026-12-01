@@ -46,7 +46,7 @@
   }
   body {
     @apply text-slate-900 font-sans antialiased;
-    background-color: #f1f6fb;
+    background-color: #d8e7f6;
     min-height: 100vh;
     min-height: 100dvh;
   }
@@ -60,8 +60,8 @@
     z-index: -1;
     pointer-events: none;
     background: url("./assets/bg.jpg") center center / cover no-repeat;
-    filter: blur(6px) saturate(0.7);
-    opacity: 0.22;
+    filter: blur(1.5px) saturate(1.05);
+    opacity: 0.85;
   }
   @media (max-width: 768px) {
     body::before { background-position: 30% center; }
@@ -102,6 +102,12 @@
      one per row, for the single fact that matters most right now. */
   .chip {
     @apply inline-flex items-center gap-1.5 text-xs font-semibold px-2 py-0.5 rounded;
+  }
+  /* A soft light halo for the few labels that sit directly on the photographic
+     background (dashboard section headers, the page subtitle) instead of on a
+     white card, so they stay legible over the image without a heavy panel. */
+  .label-on-bg {
+    text-shadow: 0 1px 1px rgba(255, 255, 255, 0.95), 0 0 8px rgba(255, 255, 255, 0.8);
   }
 }
 
