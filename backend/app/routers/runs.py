@@ -156,6 +156,13 @@ def list_runs(db: Session = Depends(get_db), user: models.User = Depends(get_cur
     standard_al_run_ids = set()
     if user.role in ("wetlab", "primary_team"):
         standard_al_run_ids = {rid for (rid,) in db.query(models.ConsolidatedDraft.run_id).all()}
+        if user.role == "primary_team":
+            # A RAW Excel uploaded at the raw-file step counts as received too (shared with Build Excel).
+            from .consolidated import _adopt_raw_attachment
+            for r in runs:
+                if r.id not in standard_al_run_ids and r.current_stage in ("drive_checked", "excel_uploaded") \
+                        and _adopt_raw_attachment(db, r):
+                    standard_al_run_ids.add(r.id)
 
     out = []
     for run in runs:

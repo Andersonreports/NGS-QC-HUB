@@ -8,6 +8,7 @@ workbook.
 """
 import io
 import json
+import codecs
 import re
 import zipfile
 from copy import copy
@@ -181,17 +182,20 @@ def parse_standard_al(path: str) -> dict:
 def _read_table(path: str, filename: str):
     """First usable table of an xlsx/csv upload as (header_keys, rows)."""
     ext = Path(filename).suffix.lower()
-    if ext == ".csv":
+    with open(path, "rb") as fh:
+        is_zip = fh.read(4) == b"PK" + bytes([3, 4])  # an Excel workbook, whatever its extension says
+    if is_zip:
+        with open(path, "rb") as fh:
+            wb = openpyxl.load_workbook(fh, data_only=True, read_only=True)
+            ws = next((wb[n] for n in wb.sheetnames if _name_key(n) == "sampleinfo"), wb.worksheets[0])
+            rows = [list(r) for r in ws.iter_rows(values_only=True)]
+            wb.close()
+    elif ext in (".csv", ".tsv", ".txt"):
         import csv
         with open(path, newline="", encoding="utf-8-sig", errors="replace") as fh:
-            rows = [list(r) for r in csv.reader(fh)]
-    elif ext in (".xlsx", ".xlsm"):
-        wb = openpyxl.load_workbook(path, data_only=True, read_only=True)
-        ws = next((wb[n] for n in wb.sheetnames if _name_key(n) == "sampleinfo"), wb.worksheets[0])
-        rows = [list(r) for r in ws.iter_rows(values_only=True)]
-        wb.close()
+            rows = [list(r) for r in csv.reader(fh, delimiter="," if ext == ".csv" else "	")]
     else:
-        raise StageError("Upload an .xlsx or .csv file.")
+        raise StageError("Upload an .xlsx, .csv or .tsv file.")
     for i, r in enumerate(rows):
         keys = [_name_key(c) if c is not None else "" for c in r]
         if "sampleid" in keys or "andersonid" in keys or "description" in keys:
@@ -199,7 +203,7 @@ def _read_table(path: str, filename: str):
     raise StageError("No header row found. The first column row must include 'Sample_ID' (or 'Anderson ID').")
 
 
-def parse_sample_info_upload(path: str, filename: str, samples: list[dict]) -> tuple[dict, list[str]]:
+def parse_sample_info_upload(path: str, filename: str, samples: list[dict], only: list[str] | None = None) -> tuple[dict, list[str]]:
     """Match rows of an uploaded table to the Standard AL samples by Sample_ID (falling back
     to Anderson ID). Returns ({sample_id: {field: value}}, [notes])."""
     keys, rows = _read_table(path, filename)
@@ -210,12 +214,12 @@ def parse_sample_info_upload(path: str, filename: str, samples: list[dict]) -> t
     # In a consolidated Sample-Info sheet 'Sample_ID' is the library id; in a plain
     # "Sample ID" column of Standard AL it is the patient name — only match the former.
     fcols = {}
-    for fk in FIELD_KEYS:
+    for fk in (only or FIELD_KEYS):
         for alias in FIELD_ALIASES[fk]:
             if alias in keys and fk not in fcols:
                 fcols[fk] = keys.index(alias)
     if not fcols:
-        raise StageError("None of the Sample-Info columns (Gen_ID, Test, Client, Gender_TRF, ...) were found in this file.")
+        raise StageError("None of the expected columns were found in this file." if only else "None of the Sample-Info columns (Gen_ID, Test, Client, Gender_TRF, ...) were found in this file.")
     out, notes = {}, []
     for r in rows:
         sid = None
@@ -403,11 +407,49 @@ def parse_picard_hs(text: str) -> dict:
     raise ValueError("no HsMetrics block")
 
 
-def parse_hs_files(files: list[tuple[str, bytes]], samples: list[dict]):
+def _parse_hs_summary_tsv(name, text, samples, gens, result, notes):
+    """Rows = metrics, columns = samples. A column header is matched to a sample by its Gen_ID
+    (e.g. GEN_T_2.0.spik_6826_outfastp_R -> GEN_T_2.0.spik_6826) or, failing that, its Sample_ID."""
+    import csv
+    rows = list(csv.reader(text.splitlines(), delimiter=chr(9)))
+    if not rows:
+        notes.append(f"{name}: the file is empty")
+        return
+    head = rows[0]
+    sids = [s["sample_id"] for s in samples]
+
+    def owner(col):
+        c = (col or "").strip()
+        best = None
+        for sid, g in gens.items():
+            if g and c.startswith(g) and (len(c) == len(g) or not c[len(g)].isalnum()):
+                if best is None or len(g) > len(gens[best]):
+                    best = sid
+        return best or match_sample(c, sids)
+
+    cols = {}
+    for j, col in enumerate(head[1:], start=1):
+        sid = owner(col)
+        if sid:
+            cols[j] = sid
+        elif col.strip() and any(len(r) > j and r[j].strip() for r in rows[1:]):
+            notes.append(f"{name}: column '{col}' does not match a Gen_ID or Sample_ID of this run — ignored")
+    if not cols:
+        notes.append(f"{name}: no column header matches a Gen_ID or Sample_ID of this run")
+        return
+    for j, sid in cols.items():
+        if sid in result:
+            notes.append(f"{name}: more than one column for {sid} — last one used")
+        result[sid] = {r[0].strip(): _num(r[j]) if len(r) > j else None for r in rows[1:] if r and r[0].strip()}
+
+
+def parse_hs_files(files: list[tuple[str, bytes]], samples: list[dict], gens: dict | None = None):
     sids = [s["sample_id"] for s in samples]
     result, notes = {}, []
     for name, raw in files:
         ext = Path(name).suffix.lower()
+        if raw[:4] == b"PK" + bytes([3, 4]) and ext not in (".xlsx", ".xlsm"):
+            ext = ".xlsx"  # a workbook saved under another extension
         if ext in (".xlsx", ".xlsm"):
             import tempfile, os
             fd, tmp = tempfile.mkstemp(suffix=ext)
@@ -431,6 +473,8 @@ def parse_hs_files(files: list[tuple[str, bytes]], samples: list[dict]):
                     result[sid] = {k: _num(v) for k, v in m.items()}
                 else:
                     notes.append(f"{name}: sample {sid} is not part of this run — ignored")
+        elif raw.removeprefix(codecs.BOM_UTF8)[:7].lower() == b"metric" + bytes([9]):  # summary TSV: metrics down, one column per sample
+            _parse_hs_summary_tsv(name, raw.decode("utf-8-sig", errors="replace"), samples, gens or {}, result, notes)
         else:  # Picard CollectHsMetrics output (.txt / .metrics / .tsv ...)
             try:
                 m = parse_picard_hs(raw.decode("utf-8", errors="replace"))

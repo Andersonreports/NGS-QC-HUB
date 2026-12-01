@@ -42,8 +42,49 @@ def _run(db: Session, run_number: str) -> models.Run:
     return run
 
 
+def _adopt_raw_attachment(db: Session, run: models.Run) -> Optional[models.ConsolidatedDraft]:
+    """A raw .xlsx already uploaded at the 'Raw CSV & Excel upload' step is the RAW Excel.
+    Share it with the Build Excel module (as a draft) so nobody uploads it a second time.
+    Files that are not a valid RAW Excel are skipped, so the normal upload flow still applies."""
+    rows = (
+        db.query(models.Attachment, models.HistoryEntry)
+        .join(models.HistoryEntry, models.Attachment.history_entry_id == models.HistoryEntry.id)
+        .filter(models.HistoryEntry.run_id == run.id, models.HistoryEntry.stage_id == "drive_checked")
+        .order_by(models.HistoryEntry.created_at.desc())
+        .all()
+    )
+    for att, entry in rows:
+        src = Path(att.stored_path)
+        if src.suffix.lower() not in (".xlsx", ".xlsm") or not src.exists():
+            continue
+        run_dir = uploads_dir() / run.run_number / "standard_al"
+        run_dir.mkdir(parents=True, exist_ok=True)
+        dest = run_dir / Path(att.filename).name
+        n = 2
+        while dest.exists():
+            dest = run_dir / f"{Path(att.filename).stem}_v{n}{Path(att.filename).suffix}"
+            n += 1
+        dest.write_bytes(src.read_bytes())  # a copy: the original attachment stays untouched
+        try:
+            al = C.parse_standard_al(str(dest))
+        except Exception:
+            dest.unlink(missing_ok=True)
+            continue
+        d = models.ConsolidatedDraft(
+            run_id=run.id, standard_al_path=str(dest), standard_al_filename=Path(att.filename).name,
+            standard_al_source=entry.actor_role, standard_al_by=entry.actor_name,
+            samples_json=json.dumps(al), data_json=json.dumps({}),
+        )
+        db.add(d)
+        db.commit()
+        return d
+    return None
+
+
 def _draft(db: Session, run: models.Run, required: bool = True) -> Optional[models.ConsolidatedDraft]:
     d = db.query(models.ConsolidatedDraft).filter(models.ConsolidatedDraft.run_id == run.id).first()
+    if d is None:
+        d = _adopt_raw_attachment(db, run)
     if d is None and required:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "No RAW Excel has been uploaded for this run yet")
     return d
@@ -342,6 +383,17 @@ def save_sample_info(run_number: str, body: SampleInfoRows, db: Session = Depend
 @router.post("/stages/sample_info/upload")
 async def upload_sample_info(run_number: str, file: UploadFile = File(...), db: Session = Depends(get_db),
                              user: models.User = Depends(primary)):
+    return await _sample_info_upload(run_number, file, db, user)
+
+
+@router.post("/stages/checklist/gender/upload")
+async def upload_gender(run_number: str, file: UploadFile = File(...), db: Session = Depends(get_db),
+                        user: models.User = Depends(primary)):
+    """Excel with Sample_ID / Anderson ID and Gender_IGV: fills only Gender_IGV."""
+    return await _sample_info_upload(run_number, file, db, user, only=["gender_igv"])
+
+
+async def _sample_info_upload(run_number, file, db, user, only=None):
     run = _run(db, run_number)
     _editable(run)
     d = _draft(db, run)
@@ -352,7 +404,7 @@ async def upload_sample_info(run_number: str, file: UploadFile = File(...), db: 
         with os.fdopen(fd, "wb") as fh:
             fh.write(raw)
         try:
-            matched, notes = C.parse_sample_info_upload(tmp, file.filename or "", _samples(d)["samples"])
+            matched, notes = C.parse_sample_info_upload(tmp, file.filename or "", _samples(d)["samples"], only)
         except C.StageError as e:
             raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, {"message": e.message, "details": e.details})
         except Exception:
@@ -363,7 +415,8 @@ async def upload_sample_info(run_number: str, file: UploadFile = File(...), db: 
     for sid, vals in matched.items():
         cur = data["sample_info"].setdefault(sid, {})
         cur.update({k: v for k, v in vals.items() if v is not None})
-    _invalidate(data, "sample_info")
+    _invalidate(data, *(() if only else ("sample_info",)))
+    data["done"]["checklist"] = False
     _save(db, d, data, user)
     return {"matched": len(matched), "notes": notes, "state": _state(run, d)}
 
@@ -482,13 +535,32 @@ async def upload_hs(run_number: str, files: List[UploadFile] = File(...), db: Se
     d = _draft(db, run)
     data = _data(d)
     uploaded = [(f.filename or "file", await _read_upload(f)) for f in files]
-    result, notes = C.parse_hs_files(uploaded, _samples(d)["samples"])
+    result, notes = C.parse_hs_files(uploaded, _samples(d)["samples"],
+                                     {k: v.get("gen_id") for k, v in data["sample_info"].items()})
+    if not result:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, {
+            "message": "No HS metrics were read from this file — no sample matched.",
+            "details": notes or ["Make sure the Gen_IDs are filled in (Sample Info) and match the column headers of the file."]})
     for sid, m in result.items():
         data["hs"][sid] = m
     data["hs_files"] = sorted(set(data["hs_files"]) | {n for n, _ in uploaded})[:200]
     _invalidate(data, "hs_metrics")
     _save(db, d, data, user)
     return {"matched": len(result), "notes": notes, "state": _state(run, d)}
+
+
+@router.delete("/stages/checklist/gender")
+def clear_gender(run_number: str, db: Session = Depends(get_db), user: models.User = Depends(primary)):
+    """Undo a gender upload: blank Gender_IGV for every sample (nothing else is touched)."""
+    run = _run(db, run_number)
+    _editable(run)
+    d = _draft(db, run)
+    data = _data(d)
+    for v in data["sample_info"].values():
+        v.pop("gender_igv", None)
+    data["done"]["checklist"] = False
+    _save(db, d, data, user)
+    return _state(run, d)
 
 
 @router.delete("/stages/{stage}/data")
@@ -647,6 +719,8 @@ def list_buildable_runs(db: Session = Depends(get_db), user: models.User = Depen
     for run in db.query(models.Run).order_by(models.Run.updated_at.desc()).all():
         submitted = STAGE_INDEX[run.current_stage] > last
         d = drafts.get(run.id)
+        if not d and not submitted:
+            d = _adopt_raw_attachment(db, run)  # RAW Excel already uploaded at the raw-file step
         if submitted and not d:
             continue  # submitted without the builder: nothing to reopen here
         item = {"run_number": run.run_number, "current_stage": run.current_stage, "created_at": run.created_at,

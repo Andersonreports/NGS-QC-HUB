@@ -14,7 +14,7 @@ import { Alert, Icon, Spinner, formatBytes } from "./ui";
  * `compact` is for the run page's own top action bar, where a full-size preview
  * already sits right below — so the form skips repeating the file and trims down
  * to just what's needed to act. */
-export default function RunActionForm({ run, user, onDone, inlinePreview = false, compact = false, initialMode }) {
+export default function RunActionForm({ run, user, onDone, inlinePreview = false, compact = false, initialMode, initialFile }) {
   const stage = STAGE_BY_ID[run.current_stage];
 
   if (run.status === "completed") {
@@ -52,7 +52,7 @@ export default function RunActionForm({ run, user, onDone, inlinePreview = false
   // Primary Team can build the consolidated Excel in the website instead of uploading a
   // finished one. Both routes end in the same upload step; the existing form is unchanged.
   if (user.role === "primary_team" && stage.id === "excel_uploaded") {
-    return <PrimaryExcelStep run={run} initialMode={initialMode} uploadForm={<UploadForm run={run} stage={stage} onDone={onDone} />} />;
+    return <PrimaryExcelStep run={run} initialMode={initialMode} uploadForm={<UploadForm run={run} stage={stage} onDone={onDone} initialFile={initialFile} />} />;
   }
   if (user.role === "primary_team" && stage.id === "drive_checked") {
     return <RawStep run={run} onDone={onDone} uploadForm={<UploadForm run={run} stage={stage} onDone={onDone} />} />;
@@ -60,9 +60,9 @@ export default function RunActionForm({ run, user, onDone, inlinePreview = false
   return <UploadForm run={run} stage={stage} onDone={onDone} />;
 }
 
-export function UploadForm({ run, stage, onDone }) {
+export function UploadForm({ run, stage, onDone, initialFile }) {
   const slots = UPLOAD_SLOTS[stage.id] || [];
-  const [files, setFiles] = useState({});
+  const [files, setFiles] = useState(() => (initialFile && slots[0] ? { [slots[0].key]: initialFile } : {}));
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
@@ -119,7 +119,7 @@ export function UploadForm({ run, stage, onDone }) {
         ))}
       </div>
 
-      <div>
+      {stage.id !== "excel_uploaded" && <div>
         <label className="label" htmlFor={`note-${run.run_number}`}>{isReupload ? "Additional comment (optional)" : "Note (optional)"}</label>
         <textarea
           id={`note-${run.run_number}`}
@@ -129,7 +129,7 @@ export function UploadForm({ run, stage, onDone }) {
           value={note}
           onChange={(e) => setNote(e.target.value)}
         />
-      </div>
+      </div>}
 
       <div className="space-y-2">
         <button type="submit" className="btn-primary w-full justify-center" disabled={busy || missing.length > 0}>

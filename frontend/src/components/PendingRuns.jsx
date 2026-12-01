@@ -3,6 +3,7 @@ import { api, downloadStandardAl } from "../api";
 import { STAGE_BY_ID, isAwaiting, wasSentBack, wetlabCanReview } from "../workflow";
 import RunActionForm from "./RunActionForm";
 import { BuildNavContext } from "../buildNav";
+import { useFileDrop } from "../dropFiles";
 import { Alert, Icon, Spinner, daysSince, formatDateTime, timeAgo } from "./ui";
 
 const REMINDER_AFTER_DAYS = 5;
@@ -27,7 +28,17 @@ export default function PendingRuns({ runs, user, onChanged, onViewRun, title })
     return score(b) - score(a) || new Date(b.updated_at) - new Date(a.updated_at);
   });
   const [openRun, setOpenRun] = useState(null);
+  const [dropped, setDropped] = useState(null); // file dropped onto a card, handed to its upload form
   const goBuild = useContext(BuildNavContext);
+
+  // With the RAW Excel already received, "Upload file instead" moves the run past the
+  // raw-file step first (no separate confirmation), then opens the consolidated upload.
+  async function openAction(run, canBuild) {
+    if (canBuild && run.current_stage === "drive_checked") {
+      try { await api.consolidated.acceptRaw(run.run_number); onChanged?.(); } catch { /* fall through to the normal form */ }
+    }
+    setOpenRun(run.run_number);
+  }
 
   if (mine.length === 0) return null;
 
@@ -59,10 +70,12 @@ export default function PendingRuns({ runs, user, onChanged, onViewRun, title })
           const badge = { accent: "bg-accent-200/60 text-accent-900", slate: "bg-slate-100 text-slate-600", brand: "bg-brand-50 text-brand-700" }[tone];
           // Primary Team can build the consolidated Excel right from the list when Wet Lab
           // already sent the RAW Excel.
-          const canBuild = user.role === "primary_team" && run.current_stage === "excel_uploaded" && run.standard_al_received;
+          const canBuild = user.role === "primary_team" && ["drive_checked", "excel_uploaded"].includes(run.current_stage) && run.standard_al_received;
 
           return (
-            <li key={run.id} className={`rounded-xl border border-l-4 bg-white shadow-sm p-4 ${border}`}>
+            <DropLi key={run.id} className={`rounded-xl border border-l-4 bg-white shadow-sm p-4 ${border}`}
+              enabled={canBuild && !stage.review && !isOpen}
+              onFile={(file) => { setDropped({ run: run.run_number, file }); openAction(run, canBuild); }}>
               <div className="flex items-start gap-3">
                 <span className={`w-9 h-9 shrink-0 rounded-full grid place-items-center ${badge}`}>
                   <Icon name={info.icon} size={17} strokeWidth={2} />
@@ -104,7 +117,7 @@ export default function PendingRuns({ runs, user, onChanged, onViewRun, title })
                     )}
                     <button
                       className={`${isOpen ? "btn-ghost" : canBuild ? "btn-ghost" : overdue ? "btn-danger" : "btn-primary"} py-1.5 px-3.5 text-xs`}
-                      onClick={() => setOpenRun(isOpen ? null : run.run_number)}
+                      onClick={() => (isOpen ? setOpenRun(null) : openAction(run, canBuild))}
                     >
                       {isOpen ? "Close" : info.action}
                     </button>
@@ -124,18 +137,32 @@ export default function PendingRuns({ runs, user, onChanged, onViewRun, title })
                     runNumber={run.run_number}
                     user={user}
                     initialMode={canBuild ? "upload" : undefined}
+                    initialFile={dropped?.run === run.run_number ? dropped.file : undefined}
                     onDone={() => {
                       setOpenRun(null);
+                      setDropped(null);
                       onChanged?.();
                     }}
                   />
                 </div>
               )}
-            </li>
+            </DropLi>
           );
         })}
       </ul>
     </section>
+  );
+}
+
+/** A card that also accepts a dropped Excel file (same rule as the file dialog). */
+function DropLi({ enabled, onFile, className, children }) {
+  const { over, dropProps, rejected } = useFileDrop({ accept: ".xlsx,.xls", disabled: !enabled, onFiles: (f) => onFile(f[0]) });
+  return (
+    <li className={`${className} ${over ? "ring-2 ring-brand-400 bg-brand-50/40" : ""}`} {...dropProps}>
+      {children}
+      {over && <p className="mt-2 text-xs font-semibold text-brand-700 text-center">Drop the Excel file to upload it</p>}
+      {rejected && <p className="mt-2 text-xs text-rose-600" role="alert">{rejected}</p>}
+    </li>
   );
 }
 
@@ -145,7 +172,7 @@ function describe(run, user, stage, { rejected, overdue, optional, age }) {
   if (rejected) chips.push({ text: "Changes requested", cls: "bg-accent-800 text-white" });
   if (overdue) chips.push({ text: `${age} days`, cls: "bg-accent-800 text-white" });
   if (optional) chips.push({ text: "Optional", cls: "bg-slate-100 text-slate-600" });
-  if (run.current_stage === "drive_checked" && !rejected) chips.push({ text: "New", cls: "bg-brand-700 text-white" });
+  if (run.current_stage === "drive_checked" && !rejected && !run.standard_al_received) chips.push({ text: "New", cls: "bg-brand-700 text-white" });
   if (run.standard_al_received && user.role === "primary_team" && !stage.review) {
     chips.push({ text: "RAW Excel received", cls: "bg-emerald-50 text-emerald-700" });
   }
@@ -154,11 +181,15 @@ function describe(run, user, stage, { rejected, overdue, optional, age }) {
     return { icon: "circleCheck", chips, title: optional ? "Optional review" : "Review and approve", action: "Review",
       hint: optional ? "A document is waiting for head approval. You may add a review note." : "Open the run to check the data, then approve or request changes." };
   }
+  // Same card whoever uploaded the RAW Excel and whichever step the run is on.
+  if (run.standard_al_received && user.role === "primary_team" && !rejected &&
+      ["drive_checked", "excel_uploaded"].includes(run.current_stage)) {
+    return { icon: "layers", chips, title: "Create the consolidated Excel", action: "Upload file instead",
+      hint: overdue ? `${age} days since transfer and still outstanding. Build it here from the RAW Excel.`
+                    : "Build it here from the RAW Excel, or upload a finished file." };
+  }
   if (run.current_stage === "drive_checked") {
-    return run.standard_al_received
-      ? { icon: "file", chips, title: "Confirm the raw file", action: "Confirm",
-          hint: "Wet Lab sent the RAW Excel through the website. Confirm it as the raw file." }
-      : { icon: "upload", chips, title: "Upload the raw files", action: "Upload",
+    return { icon: "upload", chips, title: "Upload the raw files", action: "Upload",
           hint: "New transfer. Upload the raw CSV and/or Excel from the common drive as backup." };
   }
   if (run.current_stage === "excel_uploaded") {
@@ -231,7 +262,7 @@ function annotationLocation(annotation) {
 }
 
 /** Fetches the run's full detail (history + attachments) so the action form has what it needs. */
-function InlineAction({ runNumber, user, onDone, initialMode }) {
+function InlineAction({ runNumber, user, onDone, initialMode, initialFile }) {
   const [run, setRun] = useState(null);
   const [error, setError] = useState(null);
 
@@ -263,7 +294,7 @@ function InlineAction({ runNumber, user, onDone, initialMode }) {
           <span className="font-semibold">Sent back by {sentBackNote.actor_name}:</span> “{sentBackNote.note}”
         </Alert>
       )}
-      <RunActionForm run={run} user={user} onDone={onDone} inlinePreview initialMode={initialMode} />
+      <RunActionForm run={run} user={user} onDone={onDone} inlinePreview initialMode={initialMode} initialFile={initialFile} />
     </div>
   );
 }

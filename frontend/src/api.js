@@ -211,6 +211,12 @@ export const api = {
       [].concat(files).forEach((f) => form.append(stage === "sample_info" ? "file" : "files", f));
       return request(`${this.base(run)}/stages/${stage}/upload`, { method: "POST", form });
     },
+    uploadGender(run, file) {
+      const form = new FormData();
+      form.append("file", file);
+      return request(`${this.base(run)}/stages/checklist/gender/upload`, { method: "POST", form });
+    },
+    clearGender(run) { return request(`${this.base(run)}/stages/checklist/gender`, { method: "DELETE" }); },
     complete(run, stage) { return request(`${this.base(run)}/stages/${stage}/complete`, { method: "POST" }); },
     reopen(run, stage) { return request(`${this.base(run)}/stages/${stage}/reopen`, { method: "POST" }); },
     clear(run, stage) { return request(`${this.base(run)}/stages/${stage}/data`, { method: "DELETE" }); },

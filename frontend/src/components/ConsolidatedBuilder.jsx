@@ -185,6 +185,10 @@ export function PrimaryExcelStep({ run, uploadForm, initialMode }) {
   }, [run.run_number]);
   const current = mode || (status?.uploaded ? "build" : "upload");
 
+  // Opened from "Upload file instead" (the card already has "Build in website"): show
+  // just the upload form, not the build-or-upload chooser again.
+  if (initialMode === "upload") return uploadForm;
+
   return (
     <div className="space-y-4">
       <div className="grid sm:grid-cols-2 gap-2.5">
@@ -207,42 +211,18 @@ export function PrimaryExcelStep({ run, uploadForm, initialMode }) {
  * `uploadForm` (the usual upload) stays available for files that came another way. */
 export function RawStep({ run, onDone, uploadForm }) {
   const [status, setStatus] = useState(undefined);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState(null);
   useEffect(() => {
     api.standardAlStatus(run.run_number).then(setStatus).catch(() => setStatus(null));
   }, [run.run_number]);
 
-  async function accept() {
-    setBusy(true); setError(null);
-    try { onDone(await api.consolidated.acceptRaw(run.run_number)); }
-    catch (e) { setError(e.message); setBusy(false); }
-  }
+  const goBuild = useContext(BuildNavContext);
+  const received = status?.uploaded;
+  // Raw Excel already received: no confirmation step, go straight to the builder
+  // (it is recorded as the raw backup automatically when the consolidated Excel is submitted).
+  useEffect(() => { if (received) goBuild(run.run_number); }, [received, goBuild, run.run_number]);
 
-  if (status === undefined) return <div className="py-3"><Spinner /></div>;
-  if (!status?.uploaded) return uploadForm;
-  return (
-    <div className="space-y-3">
-      {error && <Alert kind="error" onDismiss={() => setError(null)}>{error}</Alert>}
-      <p className="text-sm text-slate-700 flex flex-wrap items-center gap-x-2 gap-y-1">
-        <Icon name="circleCheck" size={16} className="text-emerald-600" />
-        <span className="font-semibold">Raw Excel received from {status.source === "wetlab" ? "Wet Lab" : "you"}</span>
-        <span className="text-slate-500">· {status.filename} · {status.sample_count} samples</span>
-      </p>
-      <div className="flex flex-wrap gap-2">
-        <button className="btn-primary w-full sm:w-auto" onClick={accept} disabled={busy}>
-          {busy ? <Spinner /> : <Icon name="check" size={15} strokeWidth={2.4} />} Continue to consolidated Excel
-        </button>
-        <button className="btn-ghost w-full sm:w-auto" onClick={() => downloadStandardAl(run.run_number, status.filename)}>
-          <Icon name="download" size={15} /> Download raw Excel
-        </button>
-      </div>
-      <details className="text-sm">
-        <summary className="cursor-pointer select-none text-slate-500">Upload a different raw CSV / Excel instead</summary>
-        <div className="mt-3">{uploadForm}</div>
-      </details>
-    </div>
-  );
+  if (status === undefined || received) return <div className="py-3 flex justify-center"><Spinner /></div>;
+  return uploadForm;
 }
 
 /* ------------------------------------------------------------- Builder dialog */
@@ -466,7 +446,7 @@ function useStage(state, setState, runNumber, stage) {
     setNotes([`${r.matched} sample${r.matched === 1 ? "" : "s"} matched.`, ...r.notes]);
   });
   const clear = () => {
-    if (!window.confirm("Remove everything entered in this stage?")) return;
+    if (!window.confirm("Remove everything uploaded or entered in this stage, so you can start again?")) return;
     return run("clear", async () => setState(await api.consolidated.clear(runNumber, stage)));
   };
   return { st, busy, error, details, notes, setNotes, run, complete, upload, clear, setError };
@@ -485,14 +465,14 @@ function useContinue(continueRef, ctl, state, { dirty, save }) {
   };
 }
 
-function DropZone({ title, hint, accept, multiple, busy, onFiles }) {
+function DropZone({ title, hint, accept, multiple, busy, onFiles, disabled, badge, compact }) {
   const ref = useRef(null);
   const take = (list) => { const f = [...(list || [])]; if (f.length) onFiles(f); };
-  const { over, dropProps, rejected } = useFileDrop({ accept, multiple, disabled: busy, onFiles });
+  const { over, dropProps, rejected } = useFileDrop({ accept, multiple, disabled: busy || disabled, onFiles });
   return (
     <div
       {...dropProps}
-      className={`rounded-xl border-2 border-dashed text-center px-6 py-14 transition ${over ? "border-brand-600 bg-brand-50" : "border-slate-300 bg-white hover:border-brand-400 hover:bg-brand-50/30"}`}
+      className={`rounded-xl border-2 border-dashed text-center px-6 ${compact ? "py-8" : "py-14"} transition ${disabled ? "border-slate-200 bg-slate-50 opacity-60" : over ? "border-brand-600 bg-brand-50" : "border-slate-300 bg-white hover:border-brand-400 hover:bg-brand-50/30"}`}
     >
       <input ref={ref} type="file" className="hidden" accept={accept} multiple={multiple}
         onChange={(e) => { take(e.target.files); e.target.value = ""; }} />
@@ -500,9 +480,10 @@ function DropZone({ title, hint, accept, multiple, busy, onFiles }) {
         <>
           <span className="mx-auto w-14 h-14 rounded-full bg-brand-50 text-brand-700 grid place-items-center"><Icon name="upload" size={26} /></span>
           <p className="mt-3 text-lg font-semibold text-slate-800">{title}</p>
-          <p className="text-sm text-slate-500 mt-1 max-w-md mx-auto">{hint}</p>
-          <button type="button" className="btn-primary mt-4" onClick={() => ref.current?.click()}>Choose {multiple ? "files" : "file"}</button>
-          <p className="text-xs text-slate-400 mt-2">or drag and drop here</p>
+          {badge && <span className="chip bg-slate-100 text-slate-600 mt-1">{badge}</span>}
+          {hint && <p className="text-sm text-slate-500 mt-1 max-w-md mx-auto">{hint}</p>}
+          <button type="button" className="btn-primary mt-4" disabled={disabled} onClick={() => ref.current?.click()}>Choose {multiple ? "files" : "file"}</button>
+          {!disabled && <p className="text-xs text-slate-400 mt-2">or drag and drop here</p>}
           {rejected && <p className="text-xs text-rose-600 mt-2" role="alert">{rejected}</p>}
         </>
       )}
@@ -531,7 +512,7 @@ function StageShell({ title, desc, ctl, children }) {
     <section className="space-y-5">
       <div className="border-b border-slate-200 pb-3">
         <h3 className="text-xl font-bold text-slate-900">{title}</h3>
-        <p className="text-sm text-slate-500 mt-0.5 max-w-3xl">{desc}</p>
+        {desc && <p className="text-sm text-slate-500 mt-0.5 max-w-3xl">{desc}</p>}
       </div>
       {ctl.error && <Alert kind="error" onDismiss={() => ctl.setError(null)}>{ctl.error}</Alert>}
       <ErrorList title="Fix these before continuing" items={ctl.details} />
@@ -604,7 +585,9 @@ function SampleInfoStage({ state, setState, runNumber, continueRef }) {
   const [edits, setEdits] = useState({});
   const [manual, setManual] = useState(false);
   const locked = !state.editable;
-  const fields = state.sample_info_fields;
+  // Stage 1 shows only these Sample-Info columns (the rest are filled in later stages / by the backend).
+  const SHOWN_FIELDS = ["gen_id", "test", "client", "gender_trf"];
+  const fields = state.sample_info_fields.filter((f) => SHOWN_FIELDS.includes(f.key));
   const byId = useMemo(() => Object.fromEntries(state.sample_info.map((r) => [r.sample_id, r])), [state.sample_info]);
   const dirty = Object.keys(edits).length > 0;
   const val = (sid, k) => (edits[sid]?.[k] !== undefined ? edits[sid][k] : byId[sid]?.[k]);
@@ -629,16 +612,13 @@ function SampleInfoStage({ state, setState, runNumber, continueRef }) {
     });
   };
 
-  const requiredNames = fields.filter((f) => f.required).map((f) => f.label).join(" and ");
   const upload = <PickFile label="Upload table" accept=".xlsx,.xlsm,.csv" busy={ctl.busy === "upload"} onFiles={(f) => ctl.upload(f[0])} />;
 
   return (
-    <StageShell ctl={ctl} title="1. Sample Info"
-      desc={`Add ${requiredNames} for every sample. The sample names and Anderson IDs already come from the RAW Excel.`}>
+    <StageShell ctl={ctl} title="1. Sample Info">
       {!hasData && !manual && !dirty ? (
         <>
           <DropZone title="Upload the sample details file" accept=".xlsx,.xlsm,.csv" busy={ctl.busy === "upload"}
-            hint="An Excel or CSV with a Sample_ID (or Anderson ID) column and Gen_ID, Test, Client, Gender columns. Rows are matched automatically."
             onFiles={(f) => ctl.upload(f[0])} />
           <p className="text-center text-sm text-slate-500">
             No file? <button className="font-semibold text-brand-800 hover:underline" onClick={() => setManual(true)}>Type the details in manually</button>
@@ -648,7 +628,7 @@ function SampleInfoStage({ state, setState, runNumber, continueRef }) {
         <>
           <Summary ready={ready} total={state.samples.length} label="complete">
             {!locked && upload}
-            {!locked && hasData && <button className="btn-ghost" onClick={ctl.clear} disabled={!!ctl.busy}>Clear</button>}
+            {!locked && hasData && <button className="btn-ghost" onClick={ctl.clear} disabled={!!ctl.busy}><Icon name="x" size={15} /> Remove uploaded data</button>}
           </Summary>
           <Table head={["#", "Sample_ID", "Sample name", "Anderson ID", ...fields.map((f) => f.label + (f.required ? " *" : ""))]}>
             {state.samples.map((s, i) => (
@@ -667,7 +647,6 @@ function SampleInfoStage({ state, setState, runNumber, continueRef }) {
               </tr>
             ))}
           </Table>
-          <p className="text-xs text-slate-500">* required · You can copy a block of cells from Excel and paste it into any cell here · Gender values are copied exactly as entered and never changed.</p>
         </>
       )}
     </StageShell>
@@ -720,23 +699,24 @@ function FastpStage({ state, setState, runNumber, continueRef }) {
   const ready = state.fastp.filter(rowReady).length;
 
   return (
-    <StageShell ctl={ctl} title="2. Primary QC (Fastp)"
-      desc="Reads, read size and Q30 before and after fastp for every sample. Totals are calculated for you.">
+    <StageShell ctl={ctl} title="2. Primary QC (Fastp)">
       {noGen && <Alert kind="warn">Go back to step 1 and add the Gen_IDs first — fastp files are matched to samples by Gen_ID.</Alert>}
       {!hasData && !manual && !dirty ? (
         <>
-          <DropZone title="Upload the fastp reports" accept=".json,.xlsx,.xlsm" multiple busy={ctl.busy === "upload"}
-            hint="Select all the fastp .json files together (the file name must contain the sample's Gen_ID or Sample_ID), or one Excel with a Fastp sheet."
-            onFiles={ctl.upload} />
+          <div className="grid gap-4 md:grid-cols-3">
+            <DropZone compact disabled badge="Coming soon" title="Single HTML" accept=".html,.htm" onFiles={() => {}} />
+            <DropZone compact disabled badge="Coming soon" title="Multiple HTML" accept=".html,.htm" multiple onFiles={() => {}} />
+            <DropZone compact title="Excel" accept=".xlsx,.xlsm" busy={ctl.busy === "upload"} onFiles={(f) => ctl.upload(f[0])} />
+          </div>
           <p className="text-center text-sm text-slate-500">
-            No files? <button className="font-semibold text-brand-800 hover:underline" onClick={() => setManual(true)}>Type the values in manually</button>
+            No file? <button className="font-semibold text-brand-800 hover:underline" onClick={() => setManual(true)}>Type the values in manually</button>
           </p>
         </>
       ) : (
         <>
           <Summary ready={ready} total={state.fastp.length} label="have all fastp values">
-            {!locked && <PickFile label="Add / replace files" accept=".json,.xlsx,.xlsm" multiple busy={ctl.busy === "upload"} onFiles={ctl.upload} />}
-            {!locked && hasData && <button className="btn-ghost" onClick={ctl.clear} disabled={!!ctl.busy}>Clear</button>}
+            {!locked && <PickFile label="Replace Excel" accept=".xlsx,.xlsm" busy={ctl.busy === "upload"} onFiles={(f) => ctl.upload(f[0])} />}
+            {!locked && hasData && <button className="btn-ghost" onClick={ctl.clear} disabled={!!ctl.busy}><Icon name="x" size={15} /> Remove uploaded data</button>}
           </Summary>
           <div className="border border-slate-200 rounded-lg overflow-auto max-h-[calc(100vh-22rem)] min-h-[16rem]">
             <table className="w-full text-sm">
@@ -776,10 +756,6 @@ function FastpStage({ state, setState, runNumber, continueRef }) {
               </tbody>
             </table>
           </div>
-          <p className="text-xs text-slate-500">
-            Type just the numbers — they are formatted for you (<code>103.797322</code> → <code>103.797322 M</code>, <code>150</code> → <code>150bp</code>, <code>96.63</code> → <code>(96.630000%)</code>).
-            You can also paste a block copied from Excel. “After” total uses the BEFORE read size, exactly like the existing workbook.
-          </p>
         </>
       )}
     </StageShell>
@@ -803,16 +779,47 @@ function ChecklistStage({ state, setState, runNumber, continueRef }) {
 
   const blocked = ["sample_info", "fastp"].filter((id) => state.stages[id].status !== "completed");
   const noHs = state.hs.every((h) => !h.present);
+  const hasGender = state.sample_info.some((r) => r.gender_igv);
+  // The two upload boxes come first; the table shows once a file is uploaded, "continue without" is
+  // chosen, or the stage was already completed. (Gender_IGV may already hold values from Sample Info.)
+  const [skip, setSkip] = useState(state.stages.checklist.status === "completed");
+  const uploadGender = (f) => ctl.run("upload", async () => {
+    const r = await api.consolidated.uploadGender(runNumber, f[0]);
+    setState(r.state);
+    setSkip(true);
+    ctl.setNotes([`Gender_IGV filled for ${r.matched} sample${r.matched === 1 ? "" : "s"}.`, ...r.notes]);
+  });
+  const genderBoxes = [["TSV", ".tsv,.txt"], ["Excel", ".xlsx,.xlsm"]].map(([title, accept]) => (
+    <DropZone key={title} compact title={title} accept={accept} busy={ctl.busy === "upload"} onFiles={uploadGender} />
+  ));
 
   return (
-    <StageShell ctl={ctl} title="3. Gender Checklist"
-      desc="This table is built automatically from the earlier steps — just check it. Nothing is changed or calculated here; blanks stay blank.">
+    <StageShell ctl={ctl} title="3. Gender Checklist">
       {blocked.length > 0 && (
         <Alert kind="warn">
           Finish {blocked.map((id) => state.stages[id].title).join(" and ")} first — the checklist is built from {blocked.length > 1 ? "them" : "it"}.
         </Alert>
       )}
       {noHs && <Alert kind="info">The 1X and 20X columns fill in after you upload HS Metrics in the next step.</Alert>}
+      {blocked.length === 0 && !skip && !locked ? (
+        <>
+          <div className="grid gap-4 sm:grid-cols-2">{genderBoxes}</div>
+          <p className="text-center text-sm text-slate-500">
+            No file? <button className="font-semibold text-brand-800 hover:underline" onClick={() => setSkip(true)}>Continue without gender</button>
+          </p>
+        </>
+      ) : (
+      <>
+      {!locked && blocked.length === 0 && (
+        <div className="flex flex-wrap items-center gap-3 text-sm text-slate-600">
+          <PickFile label="Replace TSV" accept=".tsv,.txt" busy={ctl.busy === "upload"} onFiles={uploadGender} />
+          <PickFile label="Replace Excel" accept=".xlsx,.xlsm" busy={ctl.busy === "upload"} onFiles={uploadGender} />
+          <button className="btn-ghost" disabled={!!ctl.busy} onClick={() => {
+            if (!window.confirm("Remove all Gender_IGV values?")) return;
+            ctl.run("clear", async () => { setState(await api.consolidated.clearGender(runNumber)); ctl.setNotes([]); setSkip(false); });
+          }}><Icon name="x" size={15} /> Remove uploaded gender</button>
+        </div>
+      )}
       <Table head={cols}>
         {state.checklist.map((r) => (
           <tr key={r.sample_id} className="hover:bg-slate-50">
@@ -828,7 +835,8 @@ function ChecklistStage({ state, setState, runNumber, continueRef }) {
           </tr>
         ))}
       </Table>
-      <p className="text-xs text-slate-500">TAT is optional — type it in the column if you have it.</p>
+      </>
+      )}
     </StageShell>
   );
 }
@@ -837,7 +845,7 @@ function ChecklistStage({ state, setState, runNumber, continueRef }) {
 
 function HsStage({ state, setState, runNumber, continueRef }) {
   const ctl = useStage(state, setState, runNumber, "hs_metrics");
-  const [mode, setMode] = useState(null); // null | "manual" | "paste"
+  const [mode, setMode] = useState(null); // null | "manual"
   const locked = !state.editable;
   useContinue(continueRef, ctl, state, { dirty: false, save: async () => true });
   const have = state.hs.filter((h) => h.present).length;
@@ -848,20 +856,20 @@ function HsStage({ state, setState, runNumber, continueRef }) {
   const manualButtons = !locked && (
     <>
       <button className="btn-ghost" onClick={() => setMode("manual")}><Icon name="notepadPen" size={15} /> Enter manually</button>
-      <button className="btn-ghost" onClick={() => setMode("paste")}><Icon name="clipboard" size={15} /> Paste from Excel</button>
     </>
   );
 
   return (
-    <StageShell ctl={ctl} title="4. HS Metrics"
-      desc="Add the Picard HS metrics of every sample: upload the files, type them in sample by sample, or paste a table copied from Excel.">
+    <StageShell ctl={ctl} title="4. HS Metrics">
       {mode === "manual" && <HsManual state={state} busy={ctl.busy === "save"} onSave={saveRows} onClose={() => setMode(null)} />}
-      {mode === "paste" && <HsPaste state={state} busy={ctl.busy === "save"} onSave={saveRows} onClose={() => setMode(null)} setError={ctl.setError} />}
       {mode === null && (have === 0 ? (
         <>
-          <DropZone title="Upload the HS metrics files" accept=".txt,.metrics,.tsv,.xlsx,.xlsm" multiple busy={ctl.busy === "upload"}
-            hint="Select all the Picard HS metrics files together (the file name must contain the Sample_ID), or one Excel with an HS-Metrices sheet."
-            onFiles={ctl.upload} />
+          <div className="grid gap-4 md:grid-cols-4">
+            <DropZone compact disabled badge="Coming soon" title="HTML" accept=".html,.htm" onFiles={() => {}} />
+            <DropZone compact title="Text file" accept=".txt,.metrics" multiple busy={ctl.busy === "upload"} onFiles={ctl.upload} />
+            <DropZone compact title="TSV" accept=".tsv" busy={ctl.busy === "upload"} onFiles={ctl.upload} />
+            <DropZone compact title="Excel" accept=".xlsx,.xlsm" busy={ctl.busy === "upload"} onFiles={ctl.upload} />
+          </div>
           <div className="flex flex-wrap justify-center items-center gap-2 text-sm text-slate-500">
             No files? {manualButtons}
           </div>
@@ -870,25 +878,9 @@ function HsStage({ state, setState, runNumber, continueRef }) {
         <>
           <Summary ready={ready} total={state.hs.length} label="have all HS metrics">
             {!locked && <PickFile label="Add / replace files" accept=".txt,.metrics,.tsv,.xlsx,.xlsm" multiple busy={ctl.busy === "upload"} onFiles={ctl.upload} />}
-            {manualButtons}
-            {!locked && <button className="btn-ghost" onClick={ctl.clear} disabled={!!ctl.busy}>Clear</button>}
+            {!locked && <button className="btn-ghost" onClick={ctl.clear} disabled={!!ctl.busy}><Icon name="x" size={15} /> Remove uploaded data</button>}
           </Summary>
-          <Table head={["#", "Sample_ID", "Status", "TOTAL_READS", "1X", "20X"]}>
-            {state.hs.map((h, i) => (
-              <tr key={h.sample_id} className="hover:bg-slate-50">
-                <td className={`${TD} text-slate-400`}>{i + 1}</td>
-                <td className={`${TD} font-mono text-xs`}>{h.sample_id}</td>
-                <td className={`${TD} text-xs`}>
-                  {!h.present ? <span className="text-red-600 font-semibold">Missing</span>
-                    : h.missing?.length ? <span className="text-amber-700 font-semibold" title={h.missing.join(", ")}>{h.missing.length} metric(s) missing</span>
-                    : <span className="text-emerald-700 font-semibold">OK</span>}
-                </td>
-                <td className={`${TD} text-xs tabular-nums`}>{h.total_reads ?? ""}</td>
-                <td className={`${TD} text-xs tabular-nums`}>{h.x1 ?? ""}</td>
-                <td className={`${TD} text-xs tabular-nums`}>{h.x20 ?? ""}</td>
-              </tr>
-            ))}
-          </Table>
+          <HsManual embedded state={state} busy={ctl.busy === "save"} onSave={saveRows} />
         </>
       ))}
     </StageShell>
@@ -896,7 +888,7 @@ function HsStage({ state, setState, runNumber, continueRef }) {
 }
 
 /** One sample at a time: pick a sample on the left, fill its metrics on the right. */
-function HsManual({ state, busy, onSave, onClose }) {
+function HsManual({ state, busy, onSave, onClose, embedded }) {
   const first = state.hs.find((h) => !h.present || h.missing?.length)?.sample_id || state.hs[0]?.sample_id;
   const [sid, setSid] = useState(first);
   const [edits, setEdits] = useState({});
@@ -922,10 +914,12 @@ function HsManual({ state, busy, onSave, onClose }) {
 
   return (
     <div className="space-y-3">
-      <div className="flex items-center gap-2">
-        <button className="btn-ghost py-1.5 px-3 text-xs" onClick={onClose} disabled={busy}>← Back to table</button>
-        <span className="text-sm text-slate-500">Type each value as it appears in the Picard file. <span className="font-medium">PCT_TARGET_BASES_0X</span> is calculated for you.</span>
-      </div>
+      {!embedded && (
+        <div className="flex items-center gap-2">
+          <button className="btn-ghost py-1.5 px-3 text-xs" onClick={onClose} disabled={busy}>← Back</button>
+          <span className="text-sm text-slate-500">Type each value as it appears in the Picard file. <span className="font-medium">PCT_TARGET_BASES_0X</span> is calculated for you.</span>
+        </div>
+      )}
       <div className="grid lg:grid-cols-[16rem_1fr] gap-4">
         <ul className="border border-slate-200 rounded-lg overflow-auto max-h-[calc(100vh-24rem)] min-h-[12rem] divide-y divide-slate-100">
           {state.hs.map((h) => (
@@ -964,59 +958,6 @@ function HsManual({ state, busy, onSave, onClose }) {
   );
 }
 
-/** Paste a table copied from Excel: metric names down column A and Sample_IDs across the top
- * (the HS-Metrices layout), or one row per sample with metric names across the top. */
-function HsPaste({ state, busy, onSave, onClose, setError }) {
-  const [text, setText] = useState("");
-  const known = new Set(state.hs.map((h) => h.sample_id));
-  const labels = new Set(state.hs_metric_labels);
-
-  async function doImport() {
-    const grid = parseClipboard(text);
-    const rows = [];
-    const head = grid[0] || [];
-    if (head.slice(1).some((c) => known.has(c))) {
-      // metrics down, samples across
-      head.forEach((sid, j) => {
-        if (j === 0 || !known.has(sid)) return;
-        const metrics = {};
-        grid.slice(1).forEach((r) => { if (labels.has(r[0]) && r[j] !== undefined) metrics[r[0]] = r[j]; });
-        rows.push({ sample_id: sid, metrics });
-      });
-    } else if (head.some((c) => labels.has(c))) {
-      // one row per sample
-      const sidCol = grid.slice(1).some((r) => known.has(r[0])) ? 0 : head.findIndex((c) => /^sample/i.test(c));
-      grid.slice(1).forEach((r) => {
-        const sid = r[sidCol >= 0 ? sidCol : 0];
-        if (!known.has(sid)) return;
-        const metrics = {};
-        head.forEach((c, j) => { if (labels.has(c) && r[j] !== undefined) metrics[c] = r[j]; });
-        rows.push({ sample_id: sid, metrics });
-      });
-    }
-    if (!rows.length) {
-      setError("Could not recognise the pasted table. Copy it with the Sample_IDs across the top and metric names down the first column (like the HS-Metrices sheet), or one row per sample with metric names across the top.");
-      return;
-    }
-    setError(null);
-    await onSave(rows);
-    onClose();
-  }
-
-  return (
-    <div className="space-y-3">
-      <div className="flex items-center gap-2">
-        <button className="btn-ghost py-1.5 px-3 text-xs" onClick={onClose} disabled={busy}>← Back to table</button>
-        <span className="text-sm text-slate-500">In Excel, select the cells (including the Sample_ID and metric-name headers), copy, then paste below.</span>
-      </div>
-      <textarea className="field font-mono text-xs min-h-[14rem]" placeholder="Paste here (Ctrl+V)…" value={text} onChange={(e) => setText(e.target.value)} />
-      <button className="btn-primary" onClick={doImport} disabled={busy || !text.trim()}>
-        {busy ? <Spinner /> : <Icon name="check" size={15} />} Import pasted table
-      </button>
-    </div>
-  );
-}
-
 /* ------------------------------------------------------------- Review / submit */
 
 function ReviewStage({ state, runNumber, onSubmitted }) {
@@ -1039,7 +980,7 @@ function ReviewStage({ state, runNumber, onSubmitted }) {
     try { await downloadGeneratedConsolidated(runNumber); } catch (e) { setError(e.message); } finally { setBusy(null); }
   }
   async function submit() {
-    if (!window.confirm("Submit this consolidated Excel? It will go to review exactly like an uploaded file (the RAW Excel is recorded as the raw Excel backup if that step is still open).")) return;
+    // The Submit button is the confirmation; no extra pop-up.
     setBusy("submit"); setError(null);
     try { onSubmitted(await api.consolidated.submit(runNumber)); }
     catch (e) { setError(e.message); setBusy(null); }
