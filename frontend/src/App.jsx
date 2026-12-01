@@ -18,7 +18,7 @@ import TransferForm from "./components/TransferForm";
 import UnreadDigest from "./components/UnreadDigest";
 import VSWarehouse from "./components/VSWarehouse";
 import { currentOrgId } from "./orgs";
-import { Alert } from "./components/ui";
+import { Alert, Spinner } from "./components/ui";
 
 const POLL_MS = 10000;
 
@@ -109,6 +109,11 @@ export default function App() {
   }, [setTab]);
   const [loadError, setLoadError] = useState(null);
   const [refreshKey, setRefreshKey] = useState(0);
+  // A session restored from sessionStorage is only trusted after the backend confirms
+  // the token is still valid. Until then we show neither the dashboard (the token may be
+  // expired or revoked) nor a redirect back to the landing sign-in (it may be fine). No
+  // stored token at all means there is nothing to verify — go straight to sign-in.
+  const [authChecked, setAuthChecked] = useState(() => !getToken());
 
   const seenNotifications = useRef(null);
 
@@ -171,6 +176,24 @@ export default function App() {
     }
   }, [user, pushToast]);
 
+  // Validate a restored session once on mount. api.me() returns 200 for a good token; a
+  // 401 makes the api layer clear the session and reload the page, landing on the landing
+  // sign-in. A transient/network error leaves the session in place rather than signing the
+  // user out. Either way, stop blocking the first render once it resolves.
+  useEffect(() => {
+    if (authChecked) return;
+    let cancelled = false;
+    api
+      .me()
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setAuthChecked(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [authChecked]);
+
   useEffect(() => {
     refresh();
   }, [refresh, refreshKey]);
@@ -225,6 +248,16 @@ export default function App() {
     },
     [pushToast]
   );
+
+  // Hold the first paint while a restored session is being verified, so a stale token
+  // never flashes the dashboard before it's bounced back to the landing sign-in.
+  if (!authChecked) {
+    return (
+      <div className="min-h-screen flex items-center justify-center">
+        <Spinner className="w-6 h-6 text-accent-600" />
+      </div>
+    );
+  }
 
   // Sign-in happens only on the landing page ("/"). Without a session for this site (or a
   // role that may not open VSWarehouse), send the visitor back there.
