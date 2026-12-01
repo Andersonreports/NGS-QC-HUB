@@ -156,6 +156,12 @@ def read_sample_metrics(file_path: str) -> dict:
     try:
         fastp: dict = {}
         ws = _find_sheet(wb, lambda k: k == "fastp")
+        if ws is None:  # a standalone fastp workbook: sheet may be called anything (e.g. Sheet1)
+            for n in wb.sheetnames:
+                head = [[_name_key(c) for c in r if c is not None] for r in wb[n].iter_rows(max_row=10, values_only=True)]
+                if any("sampleid" in h and "numberofreads" in h for h in head):
+                    ws = wb[n]
+                    break
         if ws is not None:
             rows = [list(r) for r in ws.iter_rows(values_only=True)]
             hdr = next((i for i, r in enumerate(rows) if any(_name_key(c) == "sampleid" for c in r if c is not None)), None)
@@ -190,6 +196,11 @@ def read_sample_metrics(file_path: str) -> dict:
         hs: dict = {}
         hs_metrics: list = []
         ws = _find_sheet(wb, lambda k: k.startswith("hsmetric"))
+        if ws is None:  # a standalone HS-metrics workbook: sheet may be called anything (e.g. Sheet1)
+            for n in wb.sheetnames:
+                if any(_name_key(c) == "genomesize" for r in wb[n].iter_rows(max_row=15, max_col=3, values_only=True) for c in r if c is not None):
+                    ws = wb[n]
+                    break
         if ws is not None:
             rows = [list(r) for r in ws.iter_rows(values_only=True)]
             start = next((i for i, r in enumerate(rows) if any(_name_key(c) == "genomesize" for c in r[:3] if c is not None)), None)
