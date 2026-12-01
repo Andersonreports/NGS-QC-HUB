@@ -78,7 +78,6 @@ export default function UnreadDigest({ items, onDismiss, onOpen }) {
             <h2 className="text-base font-bold">
               {grouped.length} run{grouped.length > 1 ? "s" : ""} updated
             </h2>
-            <p className="text-sm text-slate-500 mt-0.5">Since you were last here.</p>
           </div>
           <button onClick={onDismiss} className="text-slate-400 hover:text-slate-700 shrink-0">
             <Icon name="x" size={16} />

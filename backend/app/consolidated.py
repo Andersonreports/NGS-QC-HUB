@@ -115,7 +115,7 @@ def match_sample(filename: str, candidates: list[str]) -> str | None:
 # --------------------------------------------------------------------------- Standard AL
 
 def parse_standard_al(path: str) -> dict:
-    """Reads the Wet Lab's Standard AL workbook. Returns
+    """Reads the Wet Lab's RAW Excel workbook. Returns
     {samples: [{sample_id, sample_name, anderson_id, note}], run_date, platform}."""
     try:
         wb = openpyxl.load_workbook(path, data_only=True)
@@ -125,7 +125,7 @@ def parse_standard_al(path: str) -> dict:
     if names & {"fastp", "hsmetrices", "hsmetrics", "checklist", "sampleinfo"}:
         raise StageError(
             "This looks like a completed consolidated Excel (it has Sample-Info / Fastp / HS-Metrices / "
-            "Checklist sheets), not the original Standard AL file. Use 'Upload consolidated XLSX' for that."
+            "Checklist sheets), not the original RAW Excel file. Use 'Upload consolidated XLSX' for that."
         )
     ws = next((wb[n] for n in wb.sheetnames if _name_key(n) == "standardal"), None)
     header_row = None
@@ -141,7 +141,7 @@ def parse_standard_al(path: str) -> dict:
             break
     if not header_row:
         raise StageError(
-            "No Standard AL table found. Expected a header row containing 'Sample ID', 'Sample ID-GS' and 'Anderson ID'."
+            "No RAW Excel table found. Expected a header row containing 'Sample ID', 'Sample ID-GS' and 'Anderson ID'."
         )
     c_name, c_id, c_and = cols.get("sampleid"), cols["sampleidgs"], cols["andersonid"]
     c_note = next((i for k, i in cols.items() if i > c_and and k not in ("",)), None)
@@ -161,9 +161,9 @@ def parse_standard_al(path: str) -> dict:
         note = _clean(row[8]) if len(row) > 8 else None  # column I: free-text note
         samples.append({"sample_id": sid, "sample_name": get(c_name), "anderson_id": get(c_and), "note": note})
     if problems:
-        raise StageError("The Standard AL table has problems.", problems)
+        raise StageError("The RAW Excel table has problems.", problems)
     if not samples:
-        raise StageError("The Standard AL table has no samples.")
+        raise StageError("The RAW Excel table has no samples.")
 
     text = " ".join(str(c.value) for r in ws.iter_rows(min_row=1, max_row=header_row, max_col=12)
                     for c in r if c.value is not None)
@@ -230,7 +230,7 @@ def parse_sample_info_upload(path: str, filename: str, samples: list[dict]) -> t
         vals = {fk: _clean(r[i]) if i < len(r) else None for fk, i in fcols.items()}
         out[sid] = vals
     if not out:
-        raise StageError("No rows in this file matched the samples of the uploaded Standard AL.", notes[:20])
+        raise StageError("No rows in this file matched the samples of the uploaded RAW Excel.", notes[:20])
     return out, notes[:50]
 
 

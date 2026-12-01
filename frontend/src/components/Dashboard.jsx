@@ -65,37 +65,35 @@ export default function Dashboard({ user, runs, onViewRun }) {
   }, [runs, filter, query, user.role, fromTime, toTime]);
 
   return (
-    <div className="flex flex-col gap-4 lg:h-full">
+    <div className="flex flex-col gap-4 h-full">
       {/* ---- counts ---- */}
       <div className="shrink-0 grid grid-cols-2 sm:grid-cols-4 gap-3">
         {tiles.map((t) => (
           <button
             key={t.id}
             onClick={() => setFilter(t.id)}
-            className={`card p-4 text-left transition ${
-              filter === t.id ? "ring-2 ring-brand-600 border-brand-300" : "hover:border-slate-300"
+            className={`card px-4 py-3 text-left transition flex items-center gap-3 ${
+              filter === t.id ? "ring-2 ring-brand-600 border-brand-300 bg-brand-50/40" : "hover:border-slate-300 hover:-translate-y-px"
             }`}
           >
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-bold uppercase tracking-wide text-slate-500">{t.label}</span>
-              <Icon name={t.icon} size={14} className="text-slate-300" />
-            </div>
-            <div className={`text-3xl font-extrabold mt-1.5 ${t.tone}`}>{t.value}</div>
+            <span className="w-9 h-9 shrink-0 rounded-xl bg-slate-100 text-slate-500 grid place-items-center">
+              <Icon name={t.icon} size={16} />
+            </span>
+            <span className="min-w-0">
+              <span className={`block text-2xl leading-none font-extrabold ${t.tone}`}>{t.value}</span>
+              <span className="block text-[11px] font-bold uppercase tracking-wide text-slate-500 mt-1 truncate">{t.label}</span>
+            </span>
           </button>
         ))}
       </div>
 
       {/* ---- every run ---- */}
-      <section className="card overflow-hidden flex flex-col flex-1 lg:min-h-0">
-        <header className="p-5 pb-4 flex flex-wrap items-center gap-3 border-b border-slate-200 shrink-0">
-          <div className="flex-1 min-w-[12rem]">
+      <section className="card overflow-hidden flex flex-col flex-1">
+        <header className="p-4 sm:p-5 sm:pb-4 flex flex-wrap items-center gap-3 border-b border-slate-200 shrink-0">
+          <div className="flex-1 min-w-[10rem]">
             <h2 className="text-base font-bold">
               {filter === "all" ? "All runs" : `Runs: ${FILTER_LABELS[filter] ?? filter}`}
             </h2>
-            <p className="text-sm text-slate-500 mt-0.5">
-              {visible.length} of {runs.length} run{runs.length === 1 ? "" : "s"} · click a run to see its files
-              and history
-            </p>
           </div>
           {(filter !== "all" || dateFilterActive) && (
             <button
@@ -120,7 +118,7 @@ export default function Dashboard({ user, runs, onViewRun }) {
           </div>
         </header>
 
-        <div className="px-5 py-3 border-b border-slate-200 flex flex-wrap items-center gap-x-4 gap-y-2 bg-slate-50/60 shrink-0">
+        <div className="px-4 sm:px-5 py-3 border-b border-slate-200 flex flex-wrap items-center gap-x-4 gap-y-2 bg-slate-50/60 shrink-0">
           <span className="text-xs font-bold text-slate-500 uppercase tracking-wide">Transferred</span>
           <label className="flex items-center gap-1.5 text-xs text-slate-600">
             From
@@ -176,7 +174,7 @@ export default function Dashboard({ user, runs, onViewRun }) {
         ) : visible.length === 0 ? (
           <p className="px-5 py-10 text-center text-sm text-slate-500">No runs match that.</p>
         ) : (
-          <ul className="divide-y divide-slate-200 max-h-[36rem] overflow-y-auto lg:max-h-none lg:flex-1 lg:min-h-0">
+          <ul className="divide-y divide-slate-200 max-h-[36rem] lg:max-h-none overflow-y-auto">
             {visible.map((run) => (
               <RunRow key={run.id} run={run} user={user} onViewRun={onViewRun} />
             ))}
@@ -201,15 +199,15 @@ function RunRow({ run, user, onViewRun }) {
     <li>
       <button
         onClick={() => onViewRun(run.run_number)}
-        className="w-full text-left px-5 py-3.5 hover:bg-slate-50 focus:bg-slate-50 focus:outline-none"
+        className="w-full text-left px-4 sm:px-5 py-3.5 min-h-[48px] hover:bg-brand-50/50 focus:bg-brand-50/50 focus:outline-none transition-colors"
       >
-        <div className="grid grid-cols-[5.5rem_1.75rem_minmax(0,1fr)_6rem_3rem_4.5rem_1rem] gap-3 items-center">
+        <div className="grid grid-cols-[minmax(4rem,5.5rem)_1.75rem_minmax(0,1fr)_1rem] sm:grid-cols-[5.5rem_1.75rem_minmax(0,1fr)_3rem_4.5rem_1rem] 2xl:grid-cols-[5.5rem_1.75rem_minmax(0,1fr)_6rem_3rem_4.5rem_1rem] gap-2 sm:gap-3 items-center">
           <span className="font-mono font-bold text-sm truncate">{run.run_number}</span>
           <StatusIcon state={state} />
 
           <span className="text-sm text-slate-600 truncate">{stageLabelFor(run, user.role)}</span>
 
-          <span className="text-xs text-slate-500 truncate">
+          <span className="text-xs text-slate-500 truncate hidden 2xl:block">
             {stageRoles(run.current_stage).length > 1
               ? "Team heads"
               : stage?.role
@@ -217,11 +215,11 @@ function RunRow({ run, user, onViewRun }) {
               : ""}
           </span>
 
-          <span className="text-xs text-slate-500 flex items-center gap-1.5 justify-end">
+          <span className="text-xs text-slate-500 hidden sm:flex items-center gap-1.5 justify-end">
             <Icon name="file" size={13} className="text-slate-400" />
             {run.file_count}
           </span>
-          <span className="text-xs text-slate-400 text-right">{timeAgo(run.updated_at)}</span>
+          <span className="text-xs text-slate-400 text-right hidden sm:block">{timeAgo(run.updated_at)}</span>
           <Icon name="chevronRight" size={15} className="text-slate-300 shrink-0 justify-self-end" />
         </div>
       </button>

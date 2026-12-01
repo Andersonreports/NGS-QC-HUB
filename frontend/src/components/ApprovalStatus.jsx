@@ -27,15 +27,12 @@ export default function ApprovalStatus({ runs, onViewRun }) {
   if (relevant.length === 0) return null;
 
   return (
-    <section className="card overflow-hidden flex flex-col lg:h-full">
-      <header className="p-5 pb-3 shrink-0">
+    <section className="card overflow-hidden flex flex-col">
+      <header className="p-4 sm:p-5 pb-3 shrink-0">
         <h2 className="text-base font-bold">Approval status &amp; notes</h2>
-        <p className="text-sm text-slate-500 mt-0.5">
-          Track who has approved what, when, and any notes they left.
-        </p>
       </header>
 
-      <div className="space-y-3 px-5 pb-5 max-h-[32rem] overflow-y-auto lg:max-h-none lg:flex-1 lg:min-h-0">
+      <div className="space-y-3 px-4 sm:px-5 pb-5 max-h-[32rem] overflow-y-auto">
         {relevant.map((run) => (
           <StatusCard key={run.id} run={run} onViewRun={onViewRun} />
         ))}

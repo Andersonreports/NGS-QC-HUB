@@ -224,7 +224,6 @@ export default function Login({ onLoggedIn, site, portal = false }) {
         <form onSubmit={submit} autoComplete="off" className="card p-6 space-y-4">
           <div>
             <h1 className="text-base font-bold">Sign in</h1>
-            <p className="text-sm text-slate-500 mt-0.5">Use the account for your team.</p>
           </div>
           {fields}
         </form>

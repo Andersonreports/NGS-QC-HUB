@@ -2,10 +2,11 @@ import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "r
 import { api, downloadGeneratedConsolidated, downloadStandardAl } from "../api";
 import { Alert, Icon, Spinner, formatDateTime } from "./ui";
 import { BuildNavContext } from "../buildNav";
+import { useFileDrop } from "../dropFiles";
 
 /* ---------------------------------------------------------------------------------
  * Workflow 2 — create the consolidated Excel inside the website, stage by stage.
- *  <StandardALPanel>  Wet Lab / Primary Team: upload (or see) the Standard AL workbook.
+ *  <StandardALPanel>  Wet Lab / Primary Team: upload (or see) the RAW Excel workbook.
  *  <RawStep> / <PrimaryExcelStep> Primary Team: the raw-file and consolidated-upload steps.
  *  <ConsolidatedBuilder> the four-stage dialog + preview / download / submit.
  * ------------------------------------------------------------------------------- */
@@ -26,8 +27,13 @@ export function StatusPill({ status }) {
 }
 
 function PickFile({ label, accept, multiple, busy, onFiles, hint }) {
+  const { over, dropProps, rejected } = useFileDrop({ accept, multiple, disabled: busy, onFiles });
   return (
-    <label className={`btn-ghost cursor-pointer ${busy ? "opacity-60 pointer-events-none" : ""}`} title={hint}>
+    <label
+      {...dropProps}
+      className={`btn-ghost cursor-pointer ${busy ? "opacity-60 pointer-events-none" : ""} ${over ? "ring-2 ring-brand-500 bg-brand-50" : ""}`}
+      title={rejected || hint}
+    >
       {busy ? <Spinner /> : <Icon name="upload" size={15} />}
       {busy ? "Uploading…" : label}
       <input
@@ -58,9 +64,9 @@ function ErrorList({ title, items, kind = "error" }) {
   );
 }
 
-/* ------------------------------------------------------------- Standard AL upload */
+/* ------------------------------------------------------------- RAW Excel upload */
 
-/** Upload (or replace) the original Standard AL workbook for a run. Wet Lab sees this as
+/** Upload (or replace) the original RAW Excel workbook for a run. Wet Lab sees this as
  * the "send through the website" option; Primary Team as the manual fallback for a file
  * that arrived through the external drive. */
 export function StandardALPanel({ runNumber, role, onChanged }) {
@@ -106,16 +112,16 @@ export function StandardALPanel({ runNumber, role, onChanged }) {
       ) : (
         <p className="text-sm text-slate-500">
           {role === "wetlab"
-            ? "No Standard AL Excel uploaded yet."
-            : "No Standard AL Excel yet. If it was received through the external drive, upload it here."}
+            ? "No RAW Excel uploaded yet."
+            : "No RAW Excel yet. If it was received through the external drive, upload it here."}
         </p>
       )}
       <PickFile
-        label={status?.uploaded ? "Replace Standard AL Excel" : "Upload Standard AL Excel"}
+        label={status?.uploaded ? "Replace RAW Excel" : "Upload RAW Excel"}
         accept=".xlsx,.xlsm"
         busy={busy}
         onFiles={pick}
-        hint="The original Standard AL workbook — not a completed consolidated Excel"
+        hint="The original RAW Excel workbook — not a completed consolidated Excel"
       />
     </div>
   );
@@ -123,7 +129,7 @@ export function StandardALPanel({ runNumber, role, onChanged }) {
 
 /* ------------------------------------------------------------- Primary Team entry card */
 
-/** Shown on the run's upload step: upload the Standard AL if it isn't here yet, then one
+/** Shown on the run's upload step: upload the RAW Excel if it isn't here yet, then one
  * button that opens the Build Excel tab on this run. */
 function BuildPanel({ run }) {
   const goBuild = useContext(BuildNavContext);
@@ -137,7 +143,7 @@ function BuildPanel({ run }) {
   if (!status?.uploaded) {
     return (
       <div className="space-y-2">
-        <p className="text-sm text-slate-600">First upload the Standard AL Excel, then you can build the consolidated Excel from it.</p>
+        <p className="text-sm text-slate-600">First upload the RAW Excel, then you can build the consolidated Excel from it.</p>
         <StandardALPanel runNumber={run.run_number} role="primary_team" onChanged={refresh} />
       </div>
     );
@@ -146,7 +152,7 @@ function BuildPanel({ run }) {
     <div className="space-y-3">
       <p className="text-sm text-slate-700 flex flex-wrap items-center gap-x-2">
         <Icon name="circleCheck" size={16} className="text-emerald-600" />
-        <span className="font-semibold">Standard AL Excel received</span>
+        <span className="font-semibold">RAW Excel received</span>
         <span className="text-slate-500">· {status.filename} · {status.sample_count} samples</span>
       </p>
       <button className="btn-primary w-full sm:w-auto" onClick={() => goBuild(run.run_number)}>
@@ -186,8 +192,8 @@ export function PrimaryExcelStep({ run, uploadForm, initialMode }) {
           title="Upload completed XLSX" text="You already prepared the consolidated Excel outside the website." />
         <OptionCard selected={current === "build"} onSelect={() => setMode("build")} icon="layers"
           title="Create it here, stage by stage"
-          text="Build it in the website from the Standard AL Excel in four saved stages."
-          badge={status?.uploaded ? "Standard AL received" : null} />
+          text="Build it in the website from the RAW Excel in four saved stages."
+          badge={status?.uploaded ? "RAW Excel received" : null} />
       </div>
       <div className="rounded-xl border border-slate-200 bg-white p-4">
         {current === "upload" ? uploadForm : <BuildPanel run={run} />}
@@ -196,7 +202,7 @@ export function PrimaryExcelStep({ run, uploadForm, initialMode }) {
   );
 }
 
-/** The "Raw CSV & Excel upload" step. The Standard AL Excel Wet Lab sent through the website
+/** The "Raw CSV & Excel upload" step. The RAW Excel Wet Lab sent through the website
  * is the raw file, so when it is there this step is one confirmation instead of an upload.
  * `uploadForm` (the usual upload) stays available for files that came another way. */
 export function RawStep({ run, onDone, uploadForm }) {
@@ -252,7 +258,7 @@ const STEPS = [
 /** Step bar: numbered circles joined by a line; done steps turn green with a tick. */
 function Stepper({ state, step, onStep }) {
   return (
-    <nav aria-label="Steps" className="px-4 sm:px-6 py-3 border-b border-slate-100 bg-slate-50 overflow-x-auto">
+    <nav aria-label="Steps" className="lg:hidden px-4 sm:px-8 py-4 border-b border-slate-200 bg-white overflow-x-auto">
       <ol className="flex items-center min-w-max sm:min-w-0">
         {STEPS.map((s, i) => {
           const done = s.id === "review" ? state.all_complete : state.stages[s.id].status === "completed";
@@ -260,15 +266,48 @@ function Stepper({ state, step, onStep }) {
           return (
             <li key={s.id} className={`flex items-center ${i < STEPS.length - 1 ? "flex-1" : ""}`}>
               <button type="button" onClick={() => onStep(s.id)} className="flex items-center gap-2 group" aria-current={active ? "step" : undefined}>
-                <span className={`w-7 h-7 rounded-full text-xs font-bold grid place-items-center shrink-0 transition
+                <span className={`w-8 h-8 rounded-full text-sm font-bold grid place-items-center shrink-0 transition
                   ${done ? "bg-emerald-600 text-white" : active ? "bg-brand-700 text-white ring-4 ring-brand-100" : "bg-white border-2 border-slate-300 text-slate-500"}`}>
                   {done ? "✓" : s.n}
                 </span>
-                <span className={`text-sm whitespace-nowrap ${active ? "font-bold text-slate-900" : "font-medium text-slate-500 group-hover:text-slate-800 hidden md:inline"}`}>
+                <span className={`text-sm whitespace-nowrap ${active ? "font-bold text-slate-900" : "font-medium text-slate-500 group-hover:text-slate-800 hidden lg:inline"}`}>
                   {s.label}
                 </span>
               </button>
               {i < STEPS.length - 1 && <span className={`flex-1 h-0.5 mx-2 min-w-[1.5rem] ${done ? "bg-emerald-300" : "bg-slate-200"}`} />}
+            </li>
+          );
+        })}
+      </ol>
+    </nav>
+  );
+}
+
+/** Left sidebar version of the step bar for wide screens. */
+function SideSteps({ state, step, onStep }) {
+  return (
+    <nav aria-label="Steps" className="hidden lg:block w-64 xl:w-72 shrink-0 border-r border-slate-200 bg-slate-50/70 p-4">
+      <p className="px-2 pb-3 text-[11px] font-bold uppercase tracking-wider text-slate-400">Stages</p>
+      <ol className="space-y-1.5 lg:sticky lg:top-4">
+        {STEPS.map((s) => {
+          const done = s.id === "review" ? state.all_complete : state.stages[s.id].status === "completed";
+          const active = step === s.id;
+          return (
+            <li key={s.id}>
+              <button type="button" onClick={() => onStep(s.id)} aria-current={active ? "step" : undefined}
+                className={`w-full flex items-center gap-3 rounded-xl px-3 py-3 text-left transition border
+                  ${active ? "bg-white border-brand-300 shadow-sm" : "border-transparent hover:bg-white/70"}`}>
+                <span className={`w-9 h-9 rounded-full text-sm font-bold grid place-items-center shrink-0
+                  ${done ? "bg-emerald-600 text-white" : active ? "bg-brand-700 text-white" : "bg-white border-2 border-slate-300 text-slate-500"}`}>
+                  {done ? "✓" : s.n}
+                </span>
+                <span className="min-w-0">
+                  <span className={`block text-sm leading-tight ${active ? "font-bold text-slate-900" : "font-semibold text-slate-700"}`}>{s.label}</span>
+                  <span className={`block text-xs mt-0.5 ${done ? "text-emerald-700" : active ? "text-brand-700" : "text-slate-400"}`}>
+                    {done ? "Completed" : active ? "In progress" : "Not done"}
+                  </span>
+                </span>
+              </button>
             </li>
           );
         })}
@@ -312,7 +351,7 @@ export function ConsolidatedBuilder({ runNumber, onClose, onSubmitted }) {
 
   return (
     <div className="card overflow-hidden">
-      <header className="flex items-center gap-3 px-4 sm:px-6 py-3.5 border-b border-slate-200">
+      <header className="flex items-center gap-3 px-4 sm:px-8 py-4 border-b border-slate-200 bg-slate-50/70">
         <button className="btn-ghost py-1.5 px-3 text-xs" onClick={onClose}>← All runs</button>
         <div className="flex-1 min-w-0">
           <h2 className="text-lg font-bold text-slate-900">Build consolidated Excel <span className="font-mono text-brand-800">· {runNumber}</span></h2>
@@ -331,27 +370,33 @@ export function ConsolidatedBuilder({ runNumber, onClose, onSubmitted }) {
       {state && (
         <>
           <Stepper state={state} step={step} onStep={goTo} />
-          <div className="p-4 sm:p-6">
-            {!state.editable && (
-              <div className="mb-4"><ReopenBanner runNumber={runNumber} setState={setState} setStep={setStep} /></div>
-            )}
-            {step === "sample_info" && <SampleInfoStage {...stageProps} />}
-            {step === "fastp" && <FastpStage {...stageProps} />}
-            {step === "checklist" && <ChecklistStage {...stageProps} />}
-            {step === "hs_metrics" && <HsStage {...stageProps} />}
-            {step === "review" && <ReviewStage state={state} runNumber={runNumber} onSubmitted={onSubmitted} />}
-          </div>
+          <div className="lg:flex lg:items-stretch lg:min-h-[calc(100vh-15rem)]">
+            <SideSteps state={state} step={step} onStep={goTo} />
+            <div className="flex-1 min-w-0 flex flex-col">
+              <div className="flex-1 p-4 sm:p-6 xl:p-8 bg-white">
+                {!state.editable && (
+                  <div className="mb-4"><ReopenBanner runNumber={runNumber} setState={setState} setStep={setStep} /></div>
+                )}
+                {step === "sample_info" && <SampleInfoStage {...stageProps} />}
+                {step === "fastp" && <FastpStage {...stageProps} />}
+                {step === "checklist" && <ChecklistStage {...stageProps} />}
+                {step === "hs_metrics" && <HsStage {...stageProps} />}
+                {step === "review" && <ReviewStage state={state} runNumber={runNumber} onSubmitted={onSubmitted} />}
+              </div>
 
-          {step !== "review" && (
-            <footer className="sticky bottom-0 z-20 flex items-center justify-between gap-3 px-4 sm:px-6 py-3 border-t border-slate-200 bg-white/95 backdrop-blur">
-              <button className="btn-ghost" disabled={idx === 0 || working} onClick={() => goTo(STEPS[idx - 1].id)}>← Back</button>
-              <button className="btn-primary min-w-[11rem]" disabled={working} onClick={saveAndContinue}>
-                {working ? <Spinner /> : null}
-                {working ? "Checking…" : state.editable ? (idx === 3 ? "Save & review" : "Save & continue") : "Next"}
-                {!working && <span aria-hidden="true">→</span>}
-              </button>
-            </footer>
-          )}
+              {step !== "review" && (
+                <footer className="sticky bottom-0 z-20 flex items-center justify-between gap-3 px-4 sm:px-8 py-3.5 border-t border-slate-200 bg-white/95 backdrop-blur shadow-[0_-4px_12px_rgba(15,23,42,0.05)]">
+                  <button className="btn-ghost" disabled={idx === 0 || working} onClick={() => goTo(STEPS[idx - 1].id)}>← Back</button>
+                  <span className="text-xs text-slate-400 hidden sm:inline">Step {idx + 1} of {STEPS.length}</span>
+                  <button className="btn-primary min-w-[11rem]" disabled={working} onClick={saveAndContinue}>
+                    {working ? <Spinner /> : null}
+                    {working ? "Checking…" : state.editable ? (idx === 3 ? "Save & review" : "Save & continue") : "Next"}
+                    {!working && <span aria-hidden="true">→</span>}
+                  </button>
+                </footer>
+              )}
+            </div>
+          </div>
         </>
       )}
     </div>
@@ -442,24 +487,23 @@ function useContinue(continueRef, ctl, state, { dirty, save }) {
 
 function DropZone({ title, hint, accept, multiple, busy, onFiles }) {
   const ref = useRef(null);
-  const [over, setOver] = useState(false);
   const take = (list) => { const f = [...(list || [])]; if (f.length) onFiles(f); };
+  const { over, dropProps, rejected } = useFileDrop({ accept, multiple, disabled: busy, onFiles });
   return (
     <div
-      onDragOver={(e) => { e.preventDefault(); setOver(true); }}
-      onDragLeave={() => setOver(false)}
-      onDrop={(e) => { e.preventDefault(); setOver(false); take(e.dataTransfer.files); }}
-      className={`rounded-xl border-2 border-dashed text-center px-4 py-10 transition ${over ? "border-brand-600 bg-brand-50" : "border-slate-300 bg-slate-50/60"}`}
+      {...dropProps}
+      className={`rounded-xl border-2 border-dashed text-center px-6 py-14 transition ${over ? "border-brand-600 bg-brand-50" : "border-slate-300 bg-white hover:border-brand-400 hover:bg-brand-50/30"}`}
     >
       <input ref={ref} type="file" className="hidden" accept={accept} multiple={multiple}
         onChange={(e) => { take(e.target.files); e.target.value = ""; }} />
       {busy ? <div className="flex flex-col items-center gap-2 text-sm text-slate-600"><Spinner />Reading files…</div> : (
         <>
-          <Icon name="upload" size={26} className="mx-auto text-brand-700" />
-          <p className="mt-2 text-base font-semibold text-slate-800">{title}</p>
+          <span className="mx-auto w-14 h-14 rounded-full bg-brand-50 text-brand-700 grid place-items-center"><Icon name="upload" size={26} /></span>
+          <p className="mt-3 text-lg font-semibold text-slate-800">{title}</p>
           <p className="text-sm text-slate-500 mt-1 max-w-md mx-auto">{hint}</p>
           <button type="button" className="btn-primary mt-4" onClick={() => ref.current?.click()}>Choose {multiple ? "files" : "file"}</button>
           <p className="text-xs text-slate-400 mt-2">or drag and drop here</p>
+          {rejected && <p className="text-xs text-rose-600 mt-2" role="alert">{rejected}</p>}
         </>
       )}
     </div>
@@ -484,9 +528,9 @@ function Summary({ ready, total, label, children }) {
 
 function StageShell({ title, desc, ctl, children }) {
   return (
-    <section className="space-y-4">
-      <div>
-        <h3 className="text-lg font-bold text-slate-900">{title}</h3>
+    <section className="space-y-5">
+      <div className="border-b border-slate-200 pb-3">
+        <h3 className="text-xl font-bold text-slate-900">{title}</h3>
         <p className="text-sm text-slate-500 mt-0.5 max-w-3xl">{desc}</p>
       </div>
       {ctl.error && <Alert kind="error" onDismiss={() => ctl.setError(null)}>{ctl.error}</Alert>}
@@ -542,7 +586,7 @@ function normFastp(field, v) {
 }
 function Table({ head, children }) {
   return (
-    <div className="border border-slate-200 rounded-lg overflow-auto max-h-[calc(100vh-24rem)] min-h-[16rem]">
+    <div className="border border-slate-200 rounded-lg overflow-auto max-h-[calc(100vh-22rem)] min-h-[16rem]">
       <table className="w-full text-sm">
         <thead className="sticky top-0 z-10 bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
           <tr>{head.map((h) => <th key={h} className={TH}>{h}</th>)}</tr>
@@ -590,7 +634,7 @@ function SampleInfoStage({ state, setState, runNumber, continueRef }) {
 
   return (
     <StageShell ctl={ctl} title="1. Sample Info"
-      desc={`Add ${requiredNames} for every sample. The sample names and Anderson IDs already come from the Standard AL Excel.`}>
+      desc={`Add ${requiredNames} for every sample. The sample names and Anderson IDs already come from the RAW Excel.`}>
       {!hasData && !manual && !dirty ? (
         <>
           <DropZone title="Upload the sample details file" accept=".xlsx,.xlsm,.csv" busy={ctl.busy === "upload"}
@@ -694,7 +738,7 @@ function FastpStage({ state, setState, runNumber, continueRef }) {
             {!locked && <PickFile label="Add / replace files" accept=".json,.xlsx,.xlsm" multiple busy={ctl.busy === "upload"} onFiles={ctl.upload} />}
             {!locked && hasData && <button className="btn-ghost" onClick={ctl.clear} disabled={!!ctl.busy}>Clear</button>}
           </Summary>
-          <div className="border border-slate-200 rounded-lg overflow-auto max-h-[calc(100vh-24rem)] min-h-[16rem]">
+          <div className="border border-slate-200 rounded-lg overflow-auto max-h-[calc(100vh-22rem)] min-h-[16rem]">
             <table className="w-full text-sm">
               <thead className="sticky top-0 z-10 bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
                 <tr>
@@ -995,7 +1039,7 @@ function ReviewStage({ state, runNumber, onSubmitted }) {
     try { await downloadGeneratedConsolidated(runNumber); } catch (e) { setError(e.message); } finally { setBusy(null); }
   }
   async function submit() {
-    if (!window.confirm("Submit this consolidated Excel? It will go to review exactly like an uploaded file (the Standard AL Excel is recorded as the raw Excel backup if that step is still open).")) return;
+    if (!window.confirm("Submit this consolidated Excel? It will go to review exactly like an uploaded file (the RAW Excel is recorded as the raw Excel backup if that step is still open).")) return;
     setBusy("submit"); setError(null);
     try { onSubmitted(await api.consolidated.submit(runNumber)); }
     catch (e) { setError(e.message); setBusy(null); }

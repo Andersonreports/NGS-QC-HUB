@@ -63,9 +63,6 @@ export default function AdminUsers({ actorRole }) {
       <section className="card p-5">
         <header className="mb-4">
           <h2 className="text-base font-bold">Add a team member</h2>
-          <p className="text-sm text-slate-500 mt-0.5">
-            Each person signs in with their own account; their role decides which steps they can act on.
-          </p>
         </header>
 
         {error && (

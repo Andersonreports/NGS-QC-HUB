@@ -394,24 +394,27 @@ function WorkflowOverview({ user, runs, onViewRun, onChanged, leftExtra }) {
   // Three columns side by side on desktop, each scrolling internally within a fixed
   // height (matching the header) so the page itself never grows as runs pile up.
   // On narrower screens they stack instead, each falling back to its own capped height.
+  // Phone: one column in task order (do → runs → approvals).
+  // Tablet/laptop (lg): action column on the left, runs + approvals stacked on the right.
+  // Wide desktop (xl): three columns, each scrolling internally.
   return (
     <div
-      className={`grid grid-cols-1 gap-4 items-stretch lg:h-[calc(100vh-var(--header-h,7.5rem)-3rem)] ${
+      className={`grid grid-cols-1 gap-5 items-start lg:items-stretch lg:min-h-[calc(100vh-var(--header-h,8.5rem)-3rem)] ${
         hasLeftContent
-          ? "lg:grid-cols-[minmax(16rem,1.1fr)_minmax(0,2fr)_minmax(16rem,1.1fr)]"
-          : "lg:grid-cols-[minmax(0,2fr)_minmax(16rem,1.1fr)]"
+          ? "lg:grid-cols-[22rem_minmax(0,1fr)] xl:grid-cols-[24rem_minmax(0,1fr)_24rem] 2xl:grid-cols-[28rem_minmax(0,1fr)_28rem]"
+          : "xl:grid-cols-[minmax(0,1fr)_24rem] 2xl:grid-cols-[minmax(0,1fr)_28rem]"
       }`}
     >
       {hasLeftContent && (
-        <div className={`min-w-0 lg:h-full ${leftExtra ? "space-y-4 lg:overflow-y-auto" : "lg:overflow-hidden"}`}>
+        <div className="min-w-0 flex flex-col gap-4 order-1 [&>section]:flex-1">
           {leftExtra}
           <PendingRuns runs={runs} user={user} onChanged={onChanged} onViewRun={onViewRun} title="Action Required" />
         </div>
       )}
-      <div className="min-w-0 lg:h-full lg:overflow-hidden">
+      <div className="min-w-0 order-2 flex flex-col [&>div]:flex-1">
         <Dashboard user={user} runs={runs} onViewRun={onViewRun} />
       </div>
-      <div className="min-w-0 lg:h-full lg:overflow-hidden">
+      <div className={`min-w-0 order-3 flex flex-col [&>section]:flex-1 ${hasLeftContent ? "lg:col-start-2 xl:col-start-auto" : ""}`}>
         <ApprovalStatus runs={runs} onViewRun={onViewRun} />
       </div>
     </div>

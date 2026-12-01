@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { useFileDrop } from "../dropFiles";
 import { api } from "../api";
 import { ROLES, STAGE_BY_ID, UPLOAD_SLOTS, UPLOAD_ANY_OF, isAwaiting, wetlabCanReview, stageRoles } from "../workflow";
 import AttachmentList from "./AttachmentList";
@@ -95,7 +96,6 @@ export function UploadForm({ run, stage, onDone }) {
 
   return (
     <form onSubmit={submit} className="space-y-4">
-      <p className="text-sm text-slate-600">{stage.desc}</p>
       {error && <Alert kind="error">{error}</Alert>}
       {isReupload && (
         <Alert kind="warn">
@@ -104,7 +104,10 @@ export function UploadForm({ run, stage, onDone }) {
         </Alert>
       )}
 
-      <div className="grid sm:grid-cols-2 gap-3">
+      {anyOf && slots.length > 1 && (
+        <p className="text-xs text-slate-500">Upload at least one of the files below.</p>
+      )}
+      <div className="grid gap-3 grid-cols-[repeat(auto-fit,minmax(13rem,1fr))]">
         {slots.map((slot) => (
           <FilePicker
             key={slot.key}
@@ -128,15 +131,15 @@ export function UploadForm({ run, stage, onDone }) {
         />
       </div>
 
-      <div className="flex flex-wrap items-center gap-3">
-        <button type="submit" className="btn-primary" disabled={busy || missing.length > 0}>
+      <div className="space-y-2">
+        <button type="submit" className="btn-primary w-full justify-center" disabled={busy || missing.length > 0}>
           {busy ? <Spinner /> : <Icon name="upload" size={15} />}
           {busy ? "Uploading…" : isReupload ? `Re-upload ${stage.id === "excel_uploaded" ? "Excel" : "PDF"}` : stage.action || "Submit"}
         </button>
         {missing.length > 0 && (
-          <span className="text-xs text-slate-500">
+          <p className="text-xs text-slate-500 text-center">
             Attach {missing.map((m) => m.label.toLowerCase()).join(anyOf ? " or " : " and ")} to continue.
-          </span>
+          </p>
         )}
       </div>
     </form>
@@ -144,25 +147,46 @@ export function UploadForm({ run, stage, onDone }) {
 }
 
 export function FilePicker({ id, slot, file, onPick }) {
+  const { over, dropProps, rejected } = useFileDrop({ accept: slot.accept, onFiles: (f) => onPick(f[0] || null) });
   return (
-    <div>
-      <label className="label" htmlFor={id}>{slot.label}</label>
+    <div className="min-w-0" {...dropProps}>
+      <span className="label">{slot.label}</span>
       <input
         id={id}
         type="file"
         accept={slot.accept}
         onChange={(e) => onPick(e.target.files?.[0] || null)}
-        className="block w-full text-sm text-slate-600 file:mr-3 file:py-2 file:px-3.5
-                   file:rounded-lg file:border-0 file:text-sm file:font-semibold
-                   file:bg-brand-50 file:text-brand-800 hover:file:bg-brand-100 cursor-pointer
-                   border border-slate-300 rounded-lg p-1.5"
+        className="sr-only peer"
       />
+      <label
+        htmlFor={id}
+        className={`flex items-center gap-3 rounded-lg border-2 px-3 py-2.5 cursor-pointer transition-colors
+                    peer-focus-visible:ring-2 peer-focus-visible:ring-brand-500
+                    ${over ? "border-brand-600 bg-brand-50 ring-2 ring-brand-300" : file ? "border-solid border-emerald-300 bg-emerald-50/60" : "border-dashed border-slate-300 bg-white hover:border-brand-400 hover:bg-brand-50/40"}`}
+      >
+        <span className={`w-8 h-8 shrink-0 rounded-lg grid place-items-center ${file ? "bg-emerald-100 text-emerald-700" : "bg-brand-50 text-brand-700"}`}>
+          <Icon name={file ? "check" : "upload"} size={15} strokeWidth={2.2} />
+        </span>
+        <span className="min-w-0 flex-1">
+          {file ? (
+            <>
+              <span className="block text-sm font-semibold text-slate-800 truncate">{file.name}</span>
+              <span className="block text-xs text-slate-500">{formatBytes(file.size)} · click or drop to replace</span>
+            </>
+          ) : (
+            <>
+              <span className="block text-sm font-semibold text-slate-700">Choose file</span>
+              <span className="block text-xs text-slate-400">{over ? "Drop to select" : "Click to browse or drag and drop"}</span>
+            </>
+          )}
+        </span>
+      </label>
       {file && (
-        <p className="mt-1 text-xs text-slate-500 flex items-center gap-1.5">
-          <Icon name="file" size={12} />
-          {file.name} · {formatBytes(file.size)}
-        </p>
+        <button type="button" className="mt-1 text-xs text-slate-500 hover:text-rose-600 underline" onClick={() => onPick(null)}>
+          Remove file
+        </button>
       )}
+      {rejected && <p className="text-xs text-rose-600 mt-1" role="alert">{rejected}</p>}
     </div>
   );
 }
@@ -249,7 +273,6 @@ export function ReviewForm({ run, stage, user, onDone, hideFiles = false, inline
 
   return (
     <div className="space-y-4">
-      <p className="text-sm text-slate-600">{stage.desc}</p>
       {error && <Alert kind="error">{error}</Alert>}
 
       {latestWithFiles && !hideFiles && (
@@ -373,17 +396,12 @@ export function WetlabReviewForm({ run, stage, user, onDone, hideFiles = false, 
             Mark reviewed
           </button>
         </div>
-        <p className="text-xs text-slate-500">Optional — the run doesn't wait for your review.</p>
       </div>
     );
   }
 
   return (
     <div className="space-y-4">
-      <p className="text-sm text-slate-600">
-        Review the consolidated {docName} if you'd like. This is optional — the run proceeds on a
-        team head's approval and does not wait for you.
-      </p>
       {error && <Alert kind="error">{error}</Alert>}
 
       {latestWithFiles && !hideFiles && (

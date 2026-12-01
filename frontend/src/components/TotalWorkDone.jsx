@@ -66,15 +66,6 @@ export default function TotalWorkDone({ refreshKey }) {
       <header className="flex flex-wrap items-center gap-3">
         <div className="flex-1 min-w-[14rem]">
           <h2 className="text-2xl font-extrabold tracking-tight text-slate-900">Total work done</h2>
-          <p className="text-sm text-slate-600 mt-0.5">
-            {meta
-              ? `${meta.files_processed} of ${meta.folders_scanned} work folder${meta.folders_scanned === 1 ? "" : "s"} counted`
-              : "Samples and QC across all work folders"}
-            {period.run !== "all" && <span className="text-brand-700 font-medium"> · {period.run}</span>}
-            {periodLabel(period.year, period.month) && (
-              <span className="text-brand-700 font-medium"> · {periodLabel(period.year, period.month)}</span>
-            )}
-          </p>
         </div>
 
         {loading && data && <Spinner className="text-slate-400" />}

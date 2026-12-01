@@ -96,9 +96,6 @@ export default function QCReport({ onViewRun }) {
         <header className="p-5 pb-4 flex flex-wrap items-center gap-3 border-b border-slate-200">
           <div className="flex-1 min-w-[14rem]">
             <h2 className="text-base font-bold">QC Report</h2>
-            <p className="text-sm text-slate-500 mt-0.5">
-              Select runs, choose which sample details to include, then download the PDF.
-            </p>
           </div>
           <input
             className="field w-auto min-w-[12rem] py-1.5 text-sm"

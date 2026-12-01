@@ -91,10 +91,6 @@ export default function MonthlyReport({ user, onViewRun }) {
         <header className="p-5 pb-4 flex flex-wrap items-center gap-3 border-b border-slate-200">
           <div className="flex-1 min-w-[14rem]">
             <h2 className="text-base font-bold">Monthly consolidated report</h2>
-            <p className="text-sm text-slate-500 mt-0.5">
-              Every run transferred in the chosen month, in one table, grouped by the transfer date.
-              {canEdit && " Click any cell to correct it."}
-            </p>
           </div>
           <label className="flex items-center gap-1.5 text-xs font-semibold text-slate-600">
             Month

@@ -1,6 +1,6 @@
 """Stage-by-stage consolidated Excel (Workflow 2).
 
-Wet Lab (or Primary Team) uploads the Standard AL workbook; Primary Team then builds the
+Wet Lab (or Primary Team) uploads the RAW Excel workbook; Primary Team then builds the
 consolidated Excel in four saved stages and submits it. Submission hands the generated
 workbook to the existing `advance_run` handler as if it had been uploaded directly, so
 everything after it (history, notifications, ingest, approvals, PDF…) is unchanged.
@@ -45,7 +45,7 @@ def _run(db: Session, run_number: str) -> models.Run:
 def _draft(db: Session, run: models.Run, required: bool = True) -> Optional[models.ConsolidatedDraft]:
     d = db.query(models.ConsolidatedDraft).filter(models.ConsolidatedDraft.run_id == run.id).first()
     if d is None and required:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "No Standard AL Excel has been uploaded for this run yet")
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "No RAW Excel has been uploaded for this run yet")
     return d
 
 
@@ -216,7 +216,7 @@ def _generate(run: models.Run, d: models.ConsolidatedDraft):
 
 @router.get("/standard-al")
 def standard_al_status(run_number: str, db: Session = Depends(get_db), user: models.User = Depends(get_current_user)):
-    """Whether (and by whom) a Standard AL Excel has been uploaded — visible to Wet Lab and
+    """Whether (and by whom) a RAW Excel has been uploaded — visible to Wet Lab and
     Primary Team; the other roles have no part in this step."""
     if user.role not in ("wetlab", "primary_team"):
         raise HTTPException(status.HTTP_403_FORBIDDEN, "You are not permitted to perform this action")
@@ -237,7 +237,7 @@ async def upload_standard_al(
     _editable(run)
     raw = await _read_upload(file)
     if Path(file.filename or "").suffix.lower() not in (".xlsx", ".xlsm"):
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, "The Standard AL file must be an .xlsx workbook")
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "The RAW Excel file must be an .xlsx workbook")
 
     run_dir = uploads_dir() / run.run_number / "standard_al"
     run_dir.mkdir(parents=True, exist_ok=True)
@@ -280,7 +280,7 @@ async def upload_standard_al(
     if user.role == "wetlab":
         runs_router._push_notification(
             db, run, "primary_team",
-            f"Run {run.run_number}: Wet Lab uploaded the Standard AL Excel ({len(al['samples'])} samples). "
+            f"Run {run.run_number}: Wet Lab uploaded the RAW Excel ({len(al['samples'])} samples). "
             f"Open the run to create the consolidated Excel.",
             kind="new_transfer",
         )
@@ -586,12 +586,12 @@ def reopen_for_editing(run_number: str, db: Session = Depends(get_db), user: mod
 
 
 async def _accept_raw(run, draft, db, user):
-    """Completes the 'Raw CSV & Excel upload' step with the Standard AL Excel that was
+    """Completes the 'Raw CSV & Excel upload' step with the RAW Excel that was
     uploaded in the website — through the same handler as a manual upload."""
     al_bytes = Path(draft.standard_al_path).read_bytes()
     return await runs_router.advance_run(
         run_number=run.run_number,
-        note="Raw Excel received from Wet Lab in the website (Standard AL Excel) used as the backup.",
+        note="Raw Excel received from Wet Lab in the website (RAW Excel) used as the backup.",
         action=None,
         files=[UploadFile(file=io.BytesIO(al_bytes), size=len(al_bytes), filename=draft.standard_al_filename,
                           headers=Headers({"content-type": XLSX_TYPE}))],
@@ -601,7 +601,7 @@ async def _accept_raw(run, draft, db, user):
 
 @router.post("/accept-raw")
 async def accept_raw(run_number: str, db: Session = Depends(get_db), user: models.User = Depends(primary)):
-    """Primary Team confirms the Standard AL Excel from Wet Lab is the raw file, so the
+    """Primary Team confirms the RAW Excel from Wet Lab is the raw file, so the
     'Raw CSV & Excel upload' step is done and the run moves on."""
     async with _submit_locks[run_number]:
         run = _run(db, run_number)
@@ -661,6 +661,6 @@ def list_buildable_runs(db: Session = Depends(get_db), user: models.User = Depen
             item["done_count"] = sum(1 for v in item["stages"].values() if v == "completed")
             item["updated_at"] = d.updated_at
         out.append(item)
-    # received Standard AL files first, then the rest
+    # received RAW Excel files first, then the rest
     out.sort(key=lambda r: (r["submitted"], r["standard_al"] is None))
     return out

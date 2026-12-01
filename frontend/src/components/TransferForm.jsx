@@ -1,5 +1,6 @@
 import { useRef, useState } from "react";
 import { api } from "../api";
+import { useFileDrop } from "../dropFiles";
 import { Alert, Icon, Spinner, formatBytes } from "./ui";
 import { StandardALPanel } from "./ConsolidatedBuilder";
 
@@ -15,30 +16,8 @@ function StepHeading({ n, title, hint }) {
   );
 }
 
-/** A selectable card for one of the two ways of handing the Standard AL Excel over. */
-function Choice({ selected, onSelect, icon, title, text, children }) {
-  return (
-    <div
-      className={`rounded-xl border-2 transition ${selected ? "border-brand-600 bg-brand-50/50" : "border-slate-200 bg-white hover:border-slate-300"}`}
-    >
-      <button type="button" onClick={onSelect} className="w-full text-left flex items-start gap-3 p-3.5" aria-pressed={selected}>
-        <span className={`mt-0.5 w-4 h-4 shrink-0 rounded-full border-2 grid place-items-center ${selected ? "border-brand-700" : "border-slate-300"}`}>
-          {selected && <span className="w-2 h-2 rounded-full bg-brand-700" />}
-        </span>
-        <span className="flex-1 min-w-0">
-          <span className="flex items-center gap-2 text-sm font-semibold text-slate-900">
-            <Icon name={icon} size={15} className="text-brand-700" /> {title}
-          </span>
-          <span className="block text-xs text-slate-500 mt-0.5">{text}</span>
-        </span>
-      </button>
-      {selected && children && <div className="px-3.5 pb-3.5 pl-[2.6rem]">{children}</div>}
-    </div>
-  );
-}
-
 /** Step 1–2: Wet Lab records that a run's raw data has been transferred to the common drive,
- * and (optionally) sends the Standard AL Excel to the Primary Team through the website. */
+ * and (optionally) sends the RAW Excel to the Primary Team through the website. */
 export default function TransferForm({ onCreated }) {
   const [runNumber, setRunNumber] = useState("");
   const [method, setMethod] = useState("drive"); // drive | upload
@@ -48,6 +27,7 @@ export default function TransferForm({ onCreated }) {
   const [created, setCreated] = useState(null);
   const [alRun, setAlRun] = useState("");
   const fileRef = useRef(null);
+  const { over, dropProps, rejected } = useFileDrop({ accept: ".xlsx,.xlsm", onFiles: (f) => setAlFile(f[0] || null) });
 
   const needsFile = method === "upload" && !alFile;
   const canSubmit = runNumber.trim() && !needsFile && !busy;
@@ -66,7 +46,7 @@ export default function TransferForm({ onCreated }) {
           alSent = true;
         } catch (err) {
           setError(
-            `Run ${run.run_number} was marked as Transferred, but the Standard AL Excel could not be sent: ${err.message} ` +
+            `Run ${run.run_number} was marked as Transferred, but the RAW Excel could not be sent: ${err.message} ` +
               `You can send it again from "Already transferred?" below.`
           );
         }
@@ -84,12 +64,15 @@ export default function TransferForm({ onCreated }) {
   }
 
   return (
-    <section className="card p-5 border-l-4 border-l-wetlab">
-      <header className="mb-4">
-        <h2 className="text-base font-bold">New run transfer</h2>
-        <p className="text-sm text-slate-500 mt-0.5">
-          Tell the Primary Team a run is ready. They are notified as soon as you confirm.
-        </p>
+    <section className="card p-4 sm:p-5 border-l-4 border-l-wetlab">
+      <header className="mb-5 flex items-center gap-3">
+        <span className="w-10 h-10 shrink-0 rounded-xl bg-brand-50 text-brand-700 grid place-items-center">
+          <Icon name="flask" size={20} />
+        </span>
+        <div className="min-w-0">
+          <h2 className="text-base font-bold leading-tight">New run transfer</h2>
+          <p className="text-xs text-slate-500 mt-0.5">Record a run and notify the Primary Team.</p>
+        </div>
       </header>
 
       {error && (
@@ -102,7 +85,7 @@ export default function TransferForm({ onCreated }) {
           <Alert kind="success" onDismiss={() => setCreated(null)}>
             Run <span className="font-mono font-bold">{created.run}</span> marked as Transferred.
             {created.alSent
-              ? " The Standard AL Excel was sent and the Primary Team has been notified."
+              ? " The RAW Excel was sent and the Primary Team has been notified."
               : " The Primary Team has been notified."}
           </Alert>
         </div>
@@ -110,10 +93,10 @@ export default function TransferForm({ onCreated }) {
 
       <form onSubmit={submit} className="space-y-5">
         <div className="space-y-2">
-          <StepHeading n="1" title="Run number" hint="Enter it once the raw FASTQ / CSV / Excel / Md5sum files are on the common drive." />
+          <StepHeading n="1" title="Run number" />
           <input
             id="new-run"
-            className="field font-mono"
+            className="field font-mono text-base sm:text-sm py-2.5"
             placeholder="e.g. RUN-045"
             value={runNumber}
             onChange={(e) => setRunNumber(e.target.value)}
@@ -123,22 +106,24 @@ export default function TransferForm({ onCreated }) {
         </div>
 
         <div className="space-y-2.5">
-          <StepHeading n="2" title="How are you sending the Standard AL Excel?" />
-          <div className="space-y-2">
-            <Choice
-              selected={method === "drive"}
-              onSelect={() => setMethod("drive")}
-              icon="layers"
-              title="Saved in the external drive"
-              text="The usual way — save the file on the drive, then the Primary Team picks it up from there."
-            />
-            <Choice
-              selected={method === "upload"}
-              onSelect={() => setMethod("upload")}
-              icon="upload"
-              title="Upload it here"
-              text="Send the Standard AL Excel through the website so the Primary Team can build the consolidated Excel from it."
-            >
+          <StepHeading n="2" title="How are you sending the RAW Excel?" />
+          <div className="grid grid-cols-2 gap-1 rounded-xl bg-slate-100 p-1" role="group">
+            {[["drive", "layers", "External drive"], ["upload", "upload", "Upload here"]].map(([id, icon, label]) => (
+              <button
+                key={id}
+                type="button"
+                aria-pressed={method === id}
+                onClick={() => setMethod(id)}
+                className={`flex items-center justify-center gap-2 rounded-lg py-2.5 min-h-[44px] text-sm font-semibold transition ${
+                  method === id ? "bg-white text-brand-800 shadow-sm" : "text-slate-500 hover:text-slate-800"
+                }`}
+              >
+                <Icon name={icon} size={15} /> {label}
+              </button>
+            ))}
+          </div>
+          {method === "upload" && (
+            <div {...dropProps} className={`rounded-lg ${over ? "ring-2 ring-brand-400 bg-brand-50/60" : ""}`}>
               <input
                 ref={fileRef}
                 type="file"
@@ -164,31 +149,29 @@ export default function TransferForm({ onCreated }) {
                 <button
                   type="button"
                   onClick={() => fileRef.current?.click()}
-                  className="w-full rounded-lg border-2 border-dashed border-slate-300 bg-white hover:border-brand-500 hover:bg-brand-50/40 transition py-5 flex flex-col items-center gap-1 text-sm text-slate-600"
+                  className="w-full rounded-lg border-2 border-dashed border-slate-300 bg-white hover:border-brand-500 hover:bg-brand-50/40 transition py-6 flex flex-col items-center gap-1 text-sm text-slate-600"
                 >
-                  <Icon name="upload" size={20} className="text-brand-700" />
-                  <span className="font-semibold">Choose the Standard AL Excel</span>
-                  <span className="text-xs text-slate-400">.xlsx — the original file, not the consolidated one</span>
+                  <Icon name="upload" size={22} className="text-brand-700" />
+                  <span className="font-semibold">Choose the RAW Excel</span>
+                  <span className="text-xs text-slate-400">{over ? "Drop to select" : ".xlsx or .xlsm — or drag and drop here"}</span>
                 </button>
               )}
-            </Choice>
-          </div>
+              {rejected && <p className="text-xs text-rose-600 mt-1" role="alert">{rejected}</p>}
+            </div>
+          )}
         </div>
 
         <div className="pt-1">
-          <button type="submit" className="btn-primary w-full py-3" disabled={!canSubmit}>
+          <button type="submit" className="btn-primary w-full py-3 min-h-[48px] text-base sm:text-sm shadow-sm" disabled={!canSubmit}>
             {busy ? <Spinner /> : <Icon name="check" size={16} strokeWidth={2.4} />}
             {busy ? "Saving…" : "Mark as Transferred"}
           </button>
-          {needsFile && (
-            <p className="text-xs text-slate-500 mt-1.5 text-center">Choose the Standard AL Excel, or switch to “Saved in the external drive”.</p>
-          )}
         </div>
       </form>
 
       <details className="mt-5 border-t border-slate-200 pt-3 group">
         <summary className="text-sm font-semibold text-slate-700 cursor-pointer select-none">
-          Already transferred? Send or replace the Standard AL Excel
+          Already transferred? Send or replace the RAW Excel
         </summary>
         <div className="mt-3 space-y-3">
           <div>

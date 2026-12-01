@@ -36,7 +36,7 @@ function niceScale(max, ticks = 4) {
 
 /** A chart section with no box around it — a numbered heading with a big figure, then the
  * chart using the full width, with a hairline between sections. */
-function Section({ n, title, subtitle, stat, statLabel, tone, children }) {
+function Section({ n, title, stat, statLabel, tone, children }) {
   return (
     <section className={`${tone} fade-up py-5 first:pt-1 border-b border-slate-200/80 last:border-b-0`}>
       <header className="flex flex-wrap items-end justify-between gap-4 mb-5">
@@ -44,7 +44,6 @@ function Section({ n, title, subtitle, stat, statLabel, tone, children }) {
           <span className="dtile w-10 h-10 rounded-xl flex items-center justify-center text-sm font-black">{String(n).padStart(2, "0")}</span>
           <div>
             <h3 className="text-lg font-extrabold text-slate-900 tracking-tight leading-tight">{title}</h3>
-            <p className="text-sm text-slate-500 mt-0.5">{subtitle}</p>
           </div>
         </div>
         {stat !== undefined && (
@@ -366,9 +365,6 @@ export default function Analysis() {
           </span>
           <div>
             <h2 className="text-xl font-extrabold text-slate-900 tracking-tight leading-tight">Run Analysis</h2>
-            <p className="text-xs text-slate-500 mt-0.5">
-              {runs.length} run{runs.length === 1 ? "" : "s"} · {label} · approved runs only
-            </p>
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -435,13 +431,13 @@ export default function Analysis() {
 
       {/* ---------- charts: one by one, full width ---------- */}
       <div className="pt-2">
-        <Section n={1} tone="tone-blue" title={`Samples by ${unit}`} subtitle="Samples in each period, each counted in the month of its own date" stat={fmt(totals.total)} statLabel="total samples">
+        <Section n={1} tone="tone-blue" title={`Samples by ${unit}`} stat={fmt(totals.total)} statLabel="total samples">
           <StandardBars months={months} xTitle={unit === "day" ? "Day" : "Month"} />
         </Section>
-        <Section n={2} tone="tone-sky" title="Test type mix" subtitle="Pie · share of each test across the selection" stat={fmt(mixTotal)} statLabel="tested samples">
+        <Section n={2} tone="tone-sky" title="Test type mix" stat={fmt(mixTotal)} statLabel="tested samples">
           <TestPie mix={totals.mix} total={mixTotal} />
         </Section>
-        <Section n={3} tone="tone-green" title="QC pass rate" subtitle="Pass vs fail across the selection, with resequence" stat={`${passRate}%`} statLabel="pass rate">
+        <Section n={3} tone="tone-green" title="QC pass rate" stat={`${passRate}%`} statLabel="pass rate">
           <QCMeters totals={totals} />
         </Section>
       </div>

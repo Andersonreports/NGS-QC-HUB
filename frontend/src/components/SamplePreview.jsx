@@ -863,9 +863,6 @@ export default function SamplePreview({ runNumber, role, onDownload }) {
             </div>
           </div>
         )}
-        {hasSampleColumns && !canEditQC && (
-          <div className="hidden md:block text-[11px] text-slate-400 -mt-1">QC Pass / Re-Sequencing are set by the Primary Team Head.</div>
-        )}
       </div>
 
       {saveError && (
@@ -1036,7 +1033,7 @@ export default function SamplePreview({ runNumber, role, onDownload }) {
               {visibleRows.length === 0 && emptyState}
             </div>
             <div className="shrink-0 px-4 py-2 border-t border-slate-100 bg-slate-50/70 flex items-center justify-between text-[11px] text-slate-400">
-              <span>Tap a sample to open its Fastp and HS metrics</span>
+              <span></span>
               <span className="tabular-nums">
                 {visibleRows.length} of {sheet.rows.length}
               </span>

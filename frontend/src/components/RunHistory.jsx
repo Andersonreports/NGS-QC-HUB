@@ -252,7 +252,6 @@ export default function RunHistory({ runNumber, user, onBack, onChanged, onSilen
               <h2 className="text-base font-bold">
                 {STAGE_BY_ID[run.current_stage]?.heading || STAGE_BY_ID[run.current_stage]?.title}
               </h2>
-              <p className="text-sm text-slate-500 mt-0.5">This run is waiting on you.</p>
             </header>
           )}
           <RunActionForm
@@ -366,9 +365,6 @@ function FilesPanel({ files, run, preview, role, onPreview, onDeleted }) {
     <section className="card p-4 sm:p-5">
       <header className="mb-3">
         <h2 className="text-base font-bold">Files for this run</h2>
-        <p className="text-sm text-slate-500 mt-0.5">
-          {files.length === 0 ? "Nothing uploaded yet." : `${files.length} file${files.length > 1 ? "s" : ""}. Tap one to preview it.`}
-        </p>
       </header>
       {files.length > 0 && (
         <div className="space-y-2">
@@ -431,7 +427,6 @@ function StatusPanel({ stages, run, currentIdx, entriesByStage, preview, role, o
                 <span className={`text-sm font-bold ${done || current ? "text-slate-900" : "text-slate-400"}`}>{stage.title}</span>
                 {current && <span className="chip bg-accent-100 text-accent-800">Current</span>}
               </div>
-              <p className="text-xs text-slate-500 mt-1">{stage.desc}</p>
 
               {entries.map((entry) => (
                 <div

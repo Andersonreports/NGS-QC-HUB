@@ -447,10 +447,10 @@ export async function downloadGeneratedConsolidated(runNumber) {
   URL.revokeObjectURL(url);
 }
 
-/** Download the Standard AL workbook that was uploaded for a run. */
+/** Download the RAW Excel workbook that was uploaded for a run. */
 export async function downloadStandardAl(runNumber, filename) {
   const res = await fetch(`${BASE}/api/runs/${encodeURIComponent(runNumber)}/consolidated/standard-al/file`, { headers: authHeaders() });
-  if (!res.ok) throw new Error("Could not download the Standard AL file.");
+  if (!res.ok) throw new Error("Could not download the RAW Excel file.");
   const blob = await res.blob();
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
