@@ -1,6 +1,8 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { ROLES, STAGE_BY_ID, isAwaiting, runState, stageLabelFor, stageRoles } from "../workflow";
 import { Icon, timeAgo } from "./ui";
+
+const PAGE_SIZE = 25;
 
 /**
  * How many runs exist and where they stand, then every run as a clickable list.
@@ -11,6 +13,9 @@ export default function Dashboard({ user, runs, onViewRun }) {
   const [query, setQuery] = useState("");
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
+  // With 100+ runs stored, render a page at a time instead of every row.
+  const [limit, setLimit] = useState(PAGE_SIZE);
+  useEffect(() => setLimit(PAGE_SIZE), [filter, query, dateFrom, dateTo]);
 
   const stats = useMemo(() => {
     const byState = { in_progress: 0, needs_reupload: 0, reuploaded: 0, completed: 0 };
@@ -52,10 +57,16 @@ export default function Dashboard({ user, runs, onViewRun }) {
 
   const visible = useMemo(() => {
     const q = query.trim().toLowerCase();
+    // Server timestamps are naive UTC (no "Z"); parse them as UTC so the local-day
+    // boundaries of the From/To inputs line up.
+    const created = (r) => {
+      const iso = r.created_at || "";
+      return new Date(/(Z|[+-]\d\d:?\d\d)$/.test(iso) ? iso : iso + "Z").getTime();
+    };
     return runs.filter((r) => {
       if (q && !r.run_number.toLowerCase().includes(q)) return false;
-      if (fromTime != null && new Date(r.created_at).getTime() < fromTime) return false;
-      if (toTime != null && new Date(r.created_at).getTime() > toTime) return false;
+      if (fromTime != null && !(created(r) >= fromTime)) return false;
+      if (toTime != null && !(created(r) <= toTime)) return false;
       if (filter === "all") return true;
       if (filter === "active") return r.status === "in_progress";
       if (filter === "mine") return isAwaiting(r, user.role);
@@ -88,7 +99,7 @@ export default function Dashboard({ user, runs, onViewRun }) {
       </div>
 
       {/* ---- every run ---- */}
-      <section className="card overflow-hidden flex flex-col flex-1">
+      <section className="card overflow-hidden flex flex-col flex-1 min-h-0">
         <header className="p-4 sm:p-5 sm:pb-4 flex flex-wrap items-center gap-3 border-b border-slate-200 shrink-0">
           <div className="flex-1 min-w-[10rem]">
             <h2 className="text-base font-bold">
@@ -118,28 +129,28 @@ export default function Dashboard({ user, runs, onViewRun }) {
           </div>
         </header>
 
-        <div className="px-4 sm:px-5 py-3 border-b border-slate-200 flex flex-wrap items-center gap-x-4 gap-y-2 bg-slate-50/60 shrink-0">
-          <span className="text-xs font-bold text-slate-500 uppercase tracking-wide">Transferred</span>
-          <label className="flex items-center gap-1.5 text-xs text-slate-600">
-            From
+        <div className="px-4 sm:px-5 py-3 border-b border-slate-200 flex flex-wrap items-center gap-x-3 gap-y-2 bg-white shrink-0">
+          <div className="inline-flex items-center gap-2 rounded-xl bg-slate-100/80 px-3 py-1.5">
+            <Icon name="calendar" size={14} className="text-slate-400" />
+            <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wide">Transferred</span>
             <input
               type="date"
-              className="field py-1 px-2 text-xs w-auto"
+              aria-label="Transferred from"
+              className="bg-white rounded-lg border border-slate-200 px-2 py-1 text-xs text-slate-700 focus:outline-none focus:ring-2 focus:ring-brand-500"
               value={dateFrom}
               max={dateTo || undefined}
               onChange={(e) => setDateFrom(e.target.value)}
             />
-          </label>
-          <label className="flex items-center gap-1.5 text-xs text-slate-600">
-            To
+            <span className="text-slate-400 text-xs">→</span>
             <input
               type="date"
-              className="field py-1 px-2 text-xs w-auto"
+              aria-label="Transferred to"
+              className="bg-white rounded-lg border border-slate-200 px-2 py-1 text-xs text-slate-700 focus:outline-none focus:ring-2 focus:ring-brand-500"
               value={dateTo}
               min={dateFrom || undefined}
               onChange={(e) => setDateTo(e.target.value)}
             />
-          </label>
+          </div>
           {dateFilterActive && (
             <button
               className="text-xs font-semibold text-brand-700 hover:text-brand-900"
@@ -152,19 +163,26 @@ export default function Dashboard({ user, runs, onViewRun }) {
             </button>
           )}
 
-          <span className="w-px h-4 bg-slate-300 hidden sm:block" />
+          <span className="w-px h-5 bg-slate-200 hidden sm:block" />
 
           {secondaryFilters.map((f) => (
             <button
               key={f.id}
               onClick={() => setFilter(filter === f.id ? "all" : f.id)}
-              className={`chip transition ${
+              className={`inline-flex items-center gap-2 rounded-full px-3.5 py-1.5 text-xs font-semibold transition ${
                 filter === f.id
-                  ? "bg-brand-600 text-white"
-                  : "bg-white border border-slate-300 text-slate-600 hover:border-slate-400"
+                  ? "bg-brand-600 text-white shadow-sm"
+                  : "bg-slate-100/80 text-slate-600 hover:bg-slate-200/80"
               }`}
             >
-              {f.label} · {f.count}
+              {f.label}
+              <span
+                className={`min-w-[1.25rem] rounded-full px-1.5 text-center text-[11px] ${
+                  filter === f.id ? "bg-white/25" : f.count > 0 ? "bg-accent-600 text-white" : "bg-white text-slate-500"
+                }`}
+              >
+                {f.count}
+              </span>
             </button>
           ))}
         </div>
@@ -174,11 +192,30 @@ export default function Dashboard({ user, runs, onViewRun }) {
         ) : visible.length === 0 ? (
           <p className="px-5 py-10 text-center text-sm text-slate-500">No runs match that.</p>
         ) : (
-          <ul className="divide-y divide-slate-200 max-h-[36rem] lg:max-h-none overflow-y-auto">
-            {visible.map((run) => (
-              <RunRow key={run.id} run={run} user={user} onViewRun={onViewRun} />
-            ))}
-          </ul>
+          <>
+            <ul className="scroll-area divide-y divide-slate-200 flex-1 min-h-0">
+              {visible.slice(0, limit).map((run) => (
+                <RunRow key={run.id} run={run} user={user} onViewRun={onViewRun} />
+              ))}
+            </ul>
+            {/* Outside the scroller so it never overlaps a row. */}
+            <div className="shrink-0 px-4 sm:px-5 py-2.5 border-t border-slate-200 bg-slate-50 flex flex-wrap items-center gap-3 text-xs text-slate-500">
+              <span>
+                Showing {Math.min(limit, visible.length)} of {visible.length}
+                {visible.length !== runs.length ? ` (${runs.length} total)` : ""}
+              </span>
+              {visible.length > limit && (
+                <>
+                  <button className="font-semibold text-brand-700 hover:text-brand-900" onClick={() => setLimit((n) => n + PAGE_SIZE)}>
+                    Show {Math.min(PAGE_SIZE, visible.length - limit)} more
+                  </button>
+                  <button className="font-semibold text-slate-500 hover:text-slate-800" onClick={() => setLimit(visible.length)}>
+                    Show all
+                  </button>
+                </>
+              )}
+            </div>
+          </>
         )}
       </section>
     </div>

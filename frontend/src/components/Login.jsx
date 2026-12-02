@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import { api, setPortalSession, setSession } from "../api";
 import { ORGS, currentOrgId } from "../orgs";
 import { Alert, Icon, Spinner } from "./ui";
@@ -8,14 +8,8 @@ export default function Login({ onLoggedIn, site, portal = false }) {
   const [password, setPassword] = useState("");
   const [error, setError] = useState(null);
   const [busy, setBusy] = useState(false);
-  // Landing only: the rotating headline word and the cursor spotlight.
-  const [wordIdx, setWordIdx] = useState(0);
+  // Landing only: the cursor spotlight.
   const rootRef = useRef(null);
-  useEffect(() => {
-    if (!portal) return undefined;
-    const t = setInterval(() => setWordIdx((i) => (i + 1) % 3), 2400);
-    return () => clearInterval(t);
-  }, [portal]);
   function spotlight(e) {
     const el = rootRef.current;
     if (el) {
@@ -89,7 +83,6 @@ export default function Login({ onLoggedIn, site, portal = false }) {
     const strand = (ph) => Array.from({ length: N }, (_, i) => `${i ? "L" : "M"}${xs(i, ph).toFixed(1)} ${12 + i * STEP}`).join(" ");
     const iconCls = "absolute left-3.5 top-1/2 -translate-y-1/2 text-brand-200/70 group-focus-within:text-accent-300 transition-colors";
     const inputCls = "w-full rounded-xl bg-white/10 border border-white/20 text-white placeholder-brand-200/50 pl-11 pr-3 py-3.5 text-sm outline-none transition focus:bg-white/15 focus:border-accent-300/70 focus:ring-4 focus:ring-accent-400/20";
-    const WORDS = ["tracked", "checked", "trusted"];
     // Floating specks: [left %, size px, duration s, delay s]
     const specks = [[8, 4, 14, 0], [18, 3, 19, 4], [29, 5, 16, 8], [41, 3, 21, 2], [53, 4, 17, 11], [64, 3, 23, 6], [76, 5, 15, 1], [87, 3, 20, 9], [94, 4, 18, 5]];
     return (
@@ -143,26 +136,11 @@ export default function Login({ onLoggedIn, site, portal = false }) {
           <section className="lg-rise max-w-xl">
             <h1 className="tracking-tight">
               <span className="block text-2xl sm:text-3xl font-bold text-brand-100">Welcome to</span>
-              <span className="block mt-2 text-3xl sm:text-4xl lg:text-[2.6rem] font-extrabold leading-tight bg-gradient-to-r from-accent-200 via-white to-brand-200 bg-clip-text text-transparent">Sequence. Analyse. Report.</span>
+              <span className="block mt-2 text-4xl sm:text-5xl lg:text-6xl font-extrabold leading-tight bg-gradient-to-r from-accent-200 via-white to-brand-200 bg-clip-text text-transparent">Germline QC Hub</span>
             </h1>
             <p className="mt-6 text-lg sm:text-xl text-brand-100/90 font-medium leading-relaxed max-w-md">
-              Where every sample is <span className="inline-block min-w-[5.2rem]"><span key={wordIdx} className="lg-word inline-block font-extrabold text-accent-300">{WORDS[wordIdx]}</span></span>
-              <span className="block">and every report you can rely on.</span>
+              Building Confidence in Downstream Analysis and Clinical Reporting
             </p>
-            <ul className="mt-9 space-y-4 text-base text-brand-100">
-              {[
-                ["flask", "Seamless Wet Lab to Bioinformatics handoff"],
-                ["check", "Clear, step-by-step approvals"],
-                ["shield", "Quality you can trace, run after run"],
-              ].map(([icon, t], i) => (
-                <li key={t} className="lg-rise group flex items-center gap-3.5" style={{ animationDelay: `${0.2 + i * 0.14}s` }}>
-                  <span className="w-9 h-9 rounded-xl bg-white/10 border border-white/20 backdrop-blur flex items-center justify-center shrink-0 text-accent-300 transition-transform group-hover:scale-110 group-hover:bg-white/20">
-                    <Icon name={icon} size={17} />
-                  </span>
-                  <span className="font-medium">{t}</span>
-                </li>
-              ))}
-            </ul>
           </section>
 
           <section className="lg-rise w-full max-w-md lg:ml-auto lg:mr-4" style={{ animationDelay: ".1s" }}>
@@ -171,8 +149,6 @@ export default function Login({ onLoggedIn, site, portal = false }) {
               <div className="lg-anim absolute -inset-[60%]" style={{ background: "conic-gradient(from 0deg, transparent 0 60%, rgba(240,150,104,.9) 80%, transparent 100%)", animation: "lg-spin 7s linear infinite" }} />
               <div className="absolute inset-0 bg-white/15" />
               <div className="relative rounded-[calc(1.5rem-1px)] bg-brand-950/70 backdrop-blur-2xl p-8 sm:p-10">
-                <div className="text-3xl font-extrabold tracking-tight">Welcome back</div>
-                <p className="text-sm text-brand-200/80 mt-1.5 mb-8">Enter your details to continue.</p>
 
                 <form onSubmit={submit} autoComplete="off" className="space-y-5">
                   {error && <Alert kind="error">{error}</Alert>}

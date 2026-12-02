@@ -12,6 +12,8 @@ const REVIEW_DOC_STAGE = {
   pdf_head_review: "pdf_uploaded",
 };
 
+const PAGE_SIZE = 10;
+
 /**
  * A shared view of approval status — who approved what, when, and any notes left,
  * for every run still in progress, whatever stage it's actually at (runs that
@@ -24,18 +26,48 @@ export default function ApprovalStatus({ runs, onViewRun }) {
     // or re-upload refreshes updated_at and moves that run to the top instead.
     .sort((a, b) => new Date(b.updated_at) - new Date(a.updated_at));
 
+  // Each card loads its own run detail, so only mount a page of them at a time —
+  // with dozens of runs in progress, mounting all of them fires dozens of requests.
+  const [limit, setLimit] = useState(PAGE_SIZE);
+  const [query, setQuery] = useState("");
+
   if (relevant.length === 0) return null;
+
+  const q = query.trim().toLowerCase();
+  const matching = q ? relevant.filter((r) => r.run_number.toLowerCase().includes(q)) : relevant;
 
   return (
     <section className="card overflow-hidden flex flex-col">
-      <header className="p-4 sm:p-5 pb-3 shrink-0">
-        <h2 className="text-base font-bold">Approval status &amp; notes</h2>
+      <header className="p-4 sm:p-5 pb-3 shrink-0 flex flex-col gap-3">
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="text-base font-bold truncate">Approval status &amp; notes</h2>
+          <span className="chip border border-brand-300 text-brand-800 bg-white font-semibold shrink-0 whitespace-nowrap">
+            {relevant.length} {relevant.length === 1 ? "run" : "runs"}
+          </span>
+        </div>
+        {relevant.length > PAGE_SIZE && (
+          <div className="relative">
+            <Icon name="search" size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+            <input
+              className="field py-1.5 pl-8 pr-2 text-sm w-full"
+              placeholder="Find run…"
+              value={query}
+              onChange={(e) => { setQuery(e.target.value); setLimit(PAGE_SIZE); }}
+            />
+          </div>
+        )}
       </header>
 
-      <div className="space-y-3 px-4 sm:px-5 pb-5 max-h-[32rem] overflow-y-auto">
-        {relevant.map((run) => (
+      <div className="scroll-area space-y-3 px-4 sm:px-5 pb-5 flex-1 min-h-0">
+        {matching.slice(0, limit).map((run) => (
           <StatusCard key={run.id} run={run} onViewRun={onViewRun} />
         ))}
+        {matching.length === 0 && <p className="text-sm text-slate-500 text-center py-4">No runs match that.</p>}
+        {matching.length > limit && (
+          <button className="w-full text-xs font-semibold text-brand-700 hover:text-brand-900 py-2" onClick={() => setLimit((n) => n + PAGE_SIZE)}>
+            Show {Math.min(PAGE_SIZE, matching.length - limit)} more ({matching.length - limit} hidden)
+          </button>
+        )}
       </div>
     </section>
   );
@@ -58,6 +90,12 @@ function StatusCard({ run, onViewRun }) {
   }, [run.run_number, run.updated_at]);
 
   useEffect(() => {
+    // The QC chips only show for a run sent back for re-upload, so don't pull the whole
+    // sample sheet for every other card.
+    if (!run.awaiting_reupload) {
+      setQcSummary(null);
+      return undefined;
+    }
     let alive = true;
     api
       .getSheet(run.run_number)
@@ -72,7 +110,7 @@ function StatusCard({ run, onViewRun }) {
     return () => {
       alive = false;
     };
-  }, [run.run_number, run.updated_at]);
+  }, [run.run_number, run.updated_at, run.awaiting_reupload]);
 
   const stage = STAGE_BY_ID[run.current_stage];
 

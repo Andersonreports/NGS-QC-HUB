@@ -27,6 +27,7 @@ export default function PendingRuns({ runs, user, onChanged, onViewRun, title })
     const score = (r) => (r.awaiting_reupload ? 3 : needsConsolidatedReminder(r) ? 2 : r.current_stage === "drive_checked" ? 1 : 0);
     return score(b) - score(a) || new Date(b.updated_at) - new Date(a.updated_at);
   });
+  const [limit, setLimit] = useState(10); // page the cards so a backlog doesn't render dozens at once
   const [openRun, setOpenRun] = useState(null);
   const [dropped, setDropped] = useState(null); // file dropped onto a card, handed to its upload form
   const goBuild = useContext(BuildNavContext);
@@ -56,8 +57,8 @@ export default function PendingRuns({ runs, user, onChanged, onViewRun, title })
         </span>
       </header>
 
-      <ul className="space-y-3 p-3 sm:p-4 bg-slate-50/60 max-h-[32rem] lg:max-h-[calc(100vh-12rem)] overflow-y-auto">
-        {mine.map((run) => {
+      <ul className="scroll-area [--scroll-cover:#f8fafc] space-y-3 p-3 sm:p-4 bg-slate-50 flex-1 min-h-0">
+        {mine.slice(0, limit).map((run) => {
           const stage = STAGE_BY_ID[run.current_stage];
           const isOpen = openRun === run.run_number;
           const overdue = needsConsolidatedReminder(run);
@@ -149,6 +150,13 @@ export default function PendingRuns({ runs, user, onChanged, onViewRun, title })
             </DropLi>
           );
         })}
+        {mine.length > limit && (
+          <li>
+            <button className="w-full text-xs font-semibold text-brand-700 hover:text-brand-900 py-2" onClick={() => setLimit((n) => n + 10)}>
+              Show {Math.min(10, mine.length - limit)} more ({mine.length - limit} hidden)
+            </button>
+          </li>
+        )}
       </ul>
     </section>
   );

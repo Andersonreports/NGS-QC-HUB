@@ -1,4 +1,5 @@
-import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { api, downloadGeneratedConsolidated, downloadStandardAl } from "../api";
 import { Alert, Icon, Spinner, formatDateTime } from "./ui";
 import { BuildNavContext } from "../buildNav";
@@ -236,67 +237,41 @@ const STEPS = [
 ];
 
 /** Step bar: numbered circles joined by a line; done steps turn green with a tick. */
-function Stepper({ state, step, onStep }) {
+function Stepper({ state, step, onStep, fs }) {
+  const doneOf = (s) => (s.id === "review" ? state.all_complete : state.stages[s.id].status === "completed");
+  const doneCount = STEPS.filter(doneOf).length;
   return (
-    <nav aria-label="Steps" className="lg:hidden px-4 sm:px-8 py-4 border-b border-slate-200 bg-white overflow-x-auto">
-      <ol className="flex items-center min-w-max sm:min-w-0">
-        {STEPS.map((s, i) => {
-          const done = s.id === "review" ? state.all_complete : state.stages[s.id].status === "completed";
-          const active = step === s.id;
-          return (
-            <li key={s.id} className={`flex items-center ${i < STEPS.length - 1 ? "flex-1" : ""}`}>
-              <button type="button" onClick={() => onStep(s.id)} className="flex items-center gap-2 group" aria-current={active ? "step" : undefined}>
-                <span className={`w-8 h-8 rounded-full text-sm font-bold grid place-items-center shrink-0 transition
-                  ${done ? "bg-emerald-600 text-white" : active ? "bg-brand-700 text-white ring-4 ring-brand-100" : "bg-white border-2 border-slate-300 text-slate-500"}`}>
-                  {done ? "✓" : s.n}
-                </span>
-                <span className={`text-sm whitespace-nowrap ${active ? "font-bold text-slate-900" : "font-medium text-slate-500 group-hover:text-slate-800 hidden lg:inline"}`}>
-                  {s.label}
-                </span>
-              </button>
-              {i < STEPS.length - 1 && <span className={`flex-1 h-0.5 mx-2 min-w-[1.5rem] ${done ? "bg-emerald-300" : "bg-slate-200"}`} />}
-            </li>
-          );
-        })}
-      </ol>
-    </nav>
-  );
-}
-
-/** Left sidebar version of the step bar for wide screens. */
-function SideSteps({ state, step, onStep }) {
-  return (
-    <nav aria-label="Steps" className="hidden lg:block w-64 xl:w-72 shrink-0 border-r border-slate-200 bg-slate-50/70 p-4">
-      <p className="px-2 pb-3 text-[11px] font-bold uppercase tracking-wider text-slate-400">Stages</p>
-      <ol className="space-y-1.5 lg:sticky lg:top-4">
+    <nav aria-label="Steps" className="flex items-center gap-3 shrink-0 max-w-full overflow-x-auto">
+      {/* Floating pill track: the current stage expands to show its name, the rest collapse to a dot
+          and reveal their name on hover — takes one slim row instead of a sidebar. */}
+      <ol className="inline-flex items-center gap-1 rounded-full bg-slate-100/90 p-1 ring-1 ring-slate-200/80 shadow-inner">
         {STEPS.map((s) => {
-          const done = s.id === "review" ? state.all_complete : state.stages[s.id].status === "completed";
+          const done = doneOf(s);
           const active = step === s.id;
           return (
             <li key={s.id}>
-              <button type="button" onClick={() => onStep(s.id)} aria-current={active ? "step" : undefined}
-                className={`w-full flex items-center gap-3 rounded-xl px-3 py-3 text-left transition border
-                  ${active ? "bg-white border-brand-300 shadow-sm" : "border-transparent hover:bg-white/70"}`}>
-                <span className={`w-9 h-9 rounded-full text-sm font-bold grid place-items-center shrink-0
-                  ${done ? "bg-emerald-600 text-white" : active ? "bg-brand-700 text-white" : "bg-white border-2 border-slate-300 text-slate-500"}`}>
+              <button type="button" onClick={() => onStep(s.id)} aria-current={active ? "step" : undefined} title={s.label}
+                className={`group flex items-center gap-2 rounded-full h-9 pl-1 pr-1 transition-all duration-300
+                  ${active ? "bg-white shadow-md ring-1 ring-brand-200 pr-4" : "hover:bg-white/70 hover:pr-3"}`}>
+                <span className={`w-7 h-7 rounded-full text-xs font-bold grid place-items-center shrink-0 transition-colors
+                  ${done ? "bg-emerald-500 text-white" : active ? "bg-gradient-to-br from-brand-600 to-brand-800 text-white" : "bg-white text-slate-500 ring-1 ring-slate-300"}`}>
                   {done ? "✓" : s.n}
                 </span>
-                <span className="min-w-0">
-                  <span className={`block text-sm leading-tight ${active ? "font-bold text-slate-900" : "font-semibold text-slate-700"}`}>{s.label}</span>
-                  <span className={`block text-xs mt-0.5 ${done ? "text-emerald-700" : active ? "text-brand-700" : "text-slate-400"}`}>
-                    {done ? "Completed" : active ? "In progress" : "Not done"}
-                  </span>
+                <span className={`text-[13px] whitespace-nowrap overflow-hidden transition-all duration-300
+                  ${active ? "max-w-[12rem] font-bold text-slate-900" : "max-w-0 group-hover:max-w-[12rem] font-medium text-slate-600"}`}>
+                  {s.label}
                 </span>
               </button>
             </li>
           );
         })}
       </ol>
+      <span className="hidden xl:inline text-xs font-medium text-slate-500 shrink-0 tabular-nums">{doneCount}/{STEPS.length} done</span>
     </nav>
   );
 }
 
-export function ConsolidatedBuilder({ runNumber, onClose, onSubmitted }) {
+export function ConsolidatedBuilder({ runNumber, onClose, onSubmitted, fs = false, fsToolbar = null }) {
   const [state, setState] = useState(null);
   const [step, setStep] = useState("sample_info");
   const [loadError, setLoadError] = useState(null);
@@ -330,30 +305,26 @@ export function ConsolidatedBuilder({ runNumber, onClose, onSubmitted }) {
   const stageProps = { state, setState, runNumber, continueRef };
 
   return (
-    <div className="card overflow-hidden">
-      <header className="flex items-center gap-3 px-4 sm:px-8 py-4 border-b border-slate-200 bg-slate-50/70">
+    <div data-fs={fs ? "" : undefined} className={fs ? "h-full flex flex-col pb-[4.5rem]" : "card overflow-hidden"}>
+      <header className={`flex flex-wrap items-center gap-x-4 gap-y-3 px-4 sm:px-8 py-4 ${fs ? "shrink-0 bg-white border-b border-slate-200" : "border-b border-slate-200 bg-slate-50/70"}`}>
         <button className="btn-ghost py-1.5 px-3 text-xs" onClick={onClose}>← All runs</button>
         <div className="flex-1 min-w-0">
-          <h2 className="text-lg font-bold text-slate-900">Build consolidated Excel <span className="font-mono text-brand-800">· {runNumber}</span></h2>
-          {state && <p className="text-xs text-slate-500 truncate">{state.standard_al.filename} · {state.standard_al.sample_count} samples · progress is saved automatically</p>}
+          <h2 className={`text-lg font-bold text-slate-900`}>Build consolidated Excel <span className={`font-mono text-brand-700`}>· {runNumber}</span></h2>
+          {state && <p className={`text-xs truncate text-slate-500`}>{state.standard_al.filename} · {state.standard_al.sample_count} samples · progress is saved automatically</p>}
         </div>
-        {state && (
-          <button className="btn-ghost py-1.5 px-3 text-xs shrink-0" onClick={() => downloadStandardAl(runNumber, state.standard_al.filename)}>
-            <Icon name="download" size={13} /> Download Wet Lab Excel
-          </button>
-        )}
+        {state && <Stepper state={state} step={step} onStep={goTo} fs={fs} />}
+        {fsToolbar && <div className="shrink-0">{fsToolbar}</div>}
       </header>
 
+      <div className={fs ? "flex-1 min-h-0 flex flex-col p-4 sm:p-6" : ""}>
       {loadError && <div className="p-4"><Alert kind="error">{loadError}</Alert></div>}
       {!state && !loadError && <div className="p-10 flex justify-center"><Spinner /></div>}
 
       {state && (
         <>
-          <Stepper state={state} step={step} onStep={goTo} />
-          <div className="lg:flex lg:items-stretch lg:min-h-[calc(100vh-15rem)]">
-            <SideSteps state={state} step={step} onStep={goTo} />
-            <div className="flex-1 min-w-0 flex flex-col">
-              <div className="flex-1 p-4 sm:p-6 xl:p-8 bg-white">
+          <div className={fs ? "flex-1 min-h-0 flex flex-col" : "lg:flex lg:items-stretch lg:min-h-[calc(100vh-15rem)]"}>
+            <div className="flex-1 min-w-0 min-h-0 flex flex-col">
+              <div className={`flex-1 ${fs ? "min-h-0 overflow-auto" : "p-4 sm:p-6 xl:p-8 bg-white"}`}>
                 {!state.editable && (
                   <div className="mb-4"><ReopenBanner runNumber={runNumber} setState={setState} setStep={setStep} /></div>
                 )}
@@ -363,22 +334,23 @@ export function ConsolidatedBuilder({ runNumber, onClose, onSubmitted }) {
                 {step === "hs_metrics" && <HsStage {...stageProps} />}
                 {step === "review" && <ReviewStage state={state} runNumber={runNumber} onSubmitted={onSubmitted} />}
               </div>
-
-              {step !== "review" && (
-                <footer className="sticky bottom-0 z-20 flex items-center justify-between gap-3 px-4 sm:px-8 py-3.5 border-t border-slate-200 bg-white/95 backdrop-blur shadow-[0_-4px_12px_rgba(15,23,42,0.05)]">
-                  <button className="btn-ghost" disabled={idx === 0 || working} onClick={() => goTo(STEPS[idx - 1].id)}>← Back</button>
-                  <span className="text-xs text-slate-400 hidden sm:inline">Step {idx + 1} of {STEPS.length}</span>
-                  <button className="btn-primary min-w-[11rem]" disabled={working} onClick={saveAndContinue}>
-                    {working ? <Spinner /> : null}
-                    {working ? "Checking…" : state.editable ? (idx === 3 ? "Save & review" : "Save & continue") : "Next"}
-                    {!working && <span aria-hidden="true">→</span>}
-                  </button>
-                </footer>
-              )}
             </div>
           </div>
+
+          {step !== "review" && (
+            <footer className={`sticky bottom-0 z-20 flex items-center justify-between gap-3 px-4 sm:px-8 py-3.5 ${fs ? "!fixed inset-x-0 bottom-0 bg-white border-t border-slate-200" : "border-t border-slate-200 bg-white/95 backdrop-blur shadow-[0_-4px_12px_rgba(15,23,42,0.05)]"}`}>
+              <button className="btn-ghost" disabled={idx === 0 || working} onClick={() => goTo(STEPS[idx - 1].id)}>← Back</button>
+              <span className="text-sm font-semibold text-brand-700 hidden sm:inline">Step {idx + 1} of {STEPS.length}</span>
+              <button className="btn-primary min-w-[11rem]" disabled={working} onClick={saveAndContinue}>
+                {working ? <Spinner /> : null}
+                {working ? "Checking…" : state.editable ? (idx === 3 ? "Save & review" : "Save & continue") : "Next"}
+                {!working && <span aria-hidden="true">→</span>}
+              </button>
+            </footer>
+          )}
         </>
       )}
+      </div>
     </div>
   );
 }
@@ -492,28 +464,39 @@ function DropZone({ title, hint, accept, multiple, busy, onFiles, disabled, badg
 }
 
 /** "42 of 48 ready" bar with optional actions on the right. */
+const SummarySlotContext = createContext(null);
+
 function Summary({ ready, total, label, children }) {
+  const slot = useContext(SummarySlotContext);
   const all = ready === total && total > 0;
-  return (
-    <div className={`flex flex-wrap items-center gap-3 rounded-lg border px-3.5 py-2.5 ${all ? "border-emerald-200 bg-emerald-50" : "border-slate-200 bg-slate-50"}`}>
-      <span className={`text-sm font-semibold ${all ? "text-emerald-800" : "text-slate-800"}`}>
+  // Rendered into the stage heading row (right side) so it doesn't take a row of its own.
+  if (!slot) return null;
+  return createPortal(
+    <div className="summary-bar flex flex-wrap items-center justify-end gap-x-3 gap-y-2">
+      <span className={`text-sm font-semibold whitespace-nowrap ${all ? "text-emerald-700" : "text-slate-700"}`}>
         {all ? "✓ " : ""}{ready} of {total} samples {label}
       </span>
-      <div className="h-1.5 w-28 rounded-full bg-white overflow-hidden hidden sm:block">
+      <div className="h-1.5 w-20 rounded-full bg-slate-200 overflow-hidden hidden sm:block">
         <div className={`h-full ${all ? "bg-emerald-500" : "bg-brand-600"}`} style={{ width: `${total ? (ready / total) * 100 : 0}%` }} />
       </div>
-      <div className="ml-auto flex flex-wrap items-center gap-2">{children}</div>
-    </div>
+      <div className="flex flex-wrap items-center gap-2">{children}</div>
+    </div>,
+    slot
   );
 }
 
 function StageShell({ title, desc, ctl, children }) {
+  const [slot, setSlot] = useState(null);
   return (
-    <section className="space-y-5">
-      <div className="border-b border-slate-200 pb-3">
-        <h3 className="text-xl font-bold text-slate-900">{title}</h3>
-        {desc && <p className="text-sm text-slate-500 mt-0.5 max-w-3xl">{desc}</p>}
-      </div>
+    <SummarySlotContext.Provider value={slot}>
+    <section className="stage-shell space-y-5">
+        <div className="border-b border-slate-200 pb-3 flex flex-wrap items-end justify-between gap-x-6 gap-y-2">
+          <div>
+            <h3 className="text-xl font-bold text-slate-900">{title}</h3>
+            {desc && <p className="text-sm text-slate-500 mt-0.5 max-w-3xl">{desc}</p>}
+          </div>
+          <div ref={setSlot} className="ml-auto" />
+        </div>
       {ctl.error && <Alert kind="error" onDismiss={() => ctl.setError(null)}>{ctl.error}</Alert>}
       <ErrorList title="Fix these before continuing" items={ctl.details} />
       {ctl.notes.length > 0 && (
@@ -523,6 +506,7 @@ function StageShell({ title, desc, ctl, children }) {
       )}
       {children}
     </section>
+    </SummarySlotContext.Provider>
   );
 }
 
@@ -567,7 +551,7 @@ function normFastp(field, v) {
 }
 function Table({ head, children }) {
   return (
-    <div className="border border-slate-200 rounded-lg overflow-auto max-h-[calc(100vh-22rem)] min-h-[16rem]">
+    <div className="table-scroll border border-slate-200 rounded-lg overflow-auto max-h-[calc(100vh-22rem)] min-h-[16rem]">
       <table className="w-full text-sm">
         <thead className="sticky top-0 z-10 bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
           <tr>{head.map((h) => <th key={h} className={TH}>{h}</th>)}</tr>
@@ -718,7 +702,7 @@ function FastpStage({ state, setState, runNumber, continueRef }) {
             {!locked && <PickFile label="Replace Excel" accept=".xlsx,.xlsm" busy={ctl.busy === "upload"} onFiles={(f) => ctl.upload(f[0])} />}
             {!locked && hasData && <button className="btn-ghost" onClick={ctl.clear} disabled={!!ctl.busy}><Icon name="x" size={15} /> Remove uploaded data</button>}
           </Summary>
-          <div className="border border-slate-200 rounded-lg overflow-auto max-h-[calc(100vh-22rem)] min-h-[16rem]">
+          <div className="table-scroll border border-slate-200 rounded-lg overflow-auto max-h-[calc(100vh-22rem)] min-h-[16rem]">
             <table className="w-full text-sm">
               <thead className="sticky top-0 z-10 bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
                 <tr>

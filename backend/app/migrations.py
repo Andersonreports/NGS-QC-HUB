@@ -37,9 +37,30 @@ STAGE_REMAP = {
 }
 
 
+# Indexes on the columns every list/detail query filters or joins on. Without them each
+# lookup scans the whole table, which gets slow once there are 100+ runs (thousands of
+# history entries, attachments and sheet rows). IF NOT EXISTS makes this idempotent.
+INDEXES = [
+    ("ix_history_run_created", "history_entries", "run_id, created_at"),
+    ("ix_attachments_history", "attachments", "history_entry_id"),
+    ("ix_sheet_rows_sheet_row", "sheet_rows", "sheet_id, row_index"),
+    ("ix_sheet_rows_reseq", "sheet_rows", "resequencing, sheet_id"),
+    ("ix_sheet_annotations_sheet", "sheet_annotations", "sheet_id"),
+    ("ix_notifications_role_read", "notifications", "role, read, created_at"),
+    ("ix_notifications_run", "notifications", "run_id"),
+    ("ix_runs_updated", "runs", "updated_at"),
+    ("ix_runs_created", "runs", "created_at"),
+]
+
+
 def run_migrations(engine: Engine) -> None:
     inspector = inspect(engine)
     existing_tables = set(inspector.get_table_names())
+
+    with engine.begin() as conn:
+        for name, table, cols in INDEXES:
+            if table in existing_tables:
+                conn.execute(text(f"CREATE INDEX IF NOT EXISTS {name} ON {table} ({cols})"))
 
     with engine.begin() as conn:
         for table, columns in ADDITIVE_COLUMNS.items():

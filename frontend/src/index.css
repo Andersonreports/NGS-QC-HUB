@@ -121,6 +121,16 @@
     transform: translateX(0) scale(1);
   }
 }
+@keyframes toast-progress {
+  from { transform: scaleX(1); }
+  to { transform: scaleX(0); }
+}
+.toast-progress {
+  transform-origin: left;
+  animation-name: toast-progress;
+  animation-timing-function: linear;
+  animation-fill-mode: forwards;
+}
 .toast-in {
   animation: toast-in 0.22s cubic-bezier(0.32, 0.72, 0, 1);
 }
@@ -197,10 +207,43 @@
 
 /* Smooth view changes: content eases in, and the scrollbar gutter is reserved so the
    page doesn't jump sideways between short and long tabs. */
-html { scrollbar-gutter: stable; scroll-behavior: smooth; }
+html { scrollbar-gutter: stable; }
+@media (prefers-reduced-motion: no-preference) { html { scroll-behavior: smooth; } }
 @keyframes page-enter {
   from { opacity: 0; transform: translateY(10px); }
   to { opacity: 1; transform: none; }
 }
 .page-enter { animation: page-enter 0.38s cubic-bezier(0.22, 0.7, 0.2, 1) both; }
 @media (prefers-reduced-motion: reduce) { .page-enter { animation: none; } html { scroll-behavior: auto; } }
+
+/* Modern scroll area: one scroller per panel, thin unobtrusive bar, no scroll-chaining
+   into the page behind it, and soft edge shadows that appear only when there is more
+   content above/below (background-attachment: local trick — no JS). --scroll-cover must
+   match the panel's background colour. */
+.scroll-area {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: rgb(100 116 139 / 0.45) transparent;
+  --scroll-cover: #fff;
+  --scroll-shadow: rgb(15 23 42 / 0.16);
+  background-image:
+    linear-gradient(var(--scroll-cover) 30%, transparent),
+    linear-gradient(transparent, var(--scroll-cover) 70%),
+    radial-gradient(farthest-side at 50% 0, var(--scroll-shadow), transparent),
+    radial-gradient(farthest-side at 50% 100%, var(--scroll-shadow), transparent);
+  background-position: top, bottom, top, bottom;
+  background-repeat: no-repeat;
+  background-size: 100% 1.75rem, 100% 1.75rem, 100% 0.55rem, 100% 0.55rem;
+  background-attachment: local, local, scroll, scroll;
+}
+.scroll-area::-webkit-scrollbar { width: 8px; }
+.scroll-area::-webkit-scrollbar-thumb { background: rgb(100 116 139 / 0.4); border-radius: 999px; }
+.scroll-area::-webkit-scrollbar-thumb:hover { background: rgb(100 116 139 / 0.65); }
+.scroll-area::-webkit-scrollbar-track { background: transparent; }
+
+/* Full-screen builder: header, step bar and footer stay put; only the table scrolls. */
+[data-fs] .stage-shell { height: 100%; display: flex; flex-direction: column; gap: 1.25rem; }
+[data-fs] .stage-shell > * { margin-top: 0 !important; flex-shrink: 0; }
+[data-fs] .stage-shell > .table-scroll { flex: 1 1 auto; flex-shrink: 1; min-height: 12rem; max-height: none; overflow: auto; }
+[data-fs] .table-scroll thead { top: 0; }

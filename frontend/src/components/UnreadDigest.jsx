@@ -1,4 +1,5 @@
 import { Icon } from "./ui";
+import { tidyRun } from "../text";
 
 /** One run can rack up several notifications while you're away (each stage it
  * passed through along the way) — by the time you're looking at this, only the
@@ -43,7 +44,7 @@ function NotificationRow({ latest, count, onOpen }) {
           isQcFail ? "font-semibold text-red-700" : isNewTransfer ? "font-semibold text-accent-900" : "text-slate-700"
         }`}
       >
-        {latest.text}
+        {tidyRun(latest.text)}
       </p>
       {count > 1 && (
         <p className="text-xs text-slate-400 mt-0.5">
@@ -52,7 +53,7 @@ function NotificationRow({ latest, count, onOpen }) {
       )}
       {latest.runNumber && (
         <button onClick={() => onOpen(latest)} className="mt-1 text-xs font-bold text-brand-700 hover:text-brand-900">
-          Open run {latest.runNumber} →
+          {tidyRun(`Open run ${latest.runNumber}`)} →
         </button>
       )}
     </div>

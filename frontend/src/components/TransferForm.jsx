@@ -1,4 +1,5 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { tidyRun } from "../text";
 import { api } from "../api";
 import { useFileDrop } from "../dropFiles";
 import { Alert, Icon, Spinner, formatBytes } from "./ui";
@@ -29,6 +30,13 @@ export default function TransferForm({ onCreated }) {
   const fileRef = useRef(null);
   const { over, dropProps, rejected } = useFileDrop({ accept: ".xlsx,.xlsm", onFiles: (f) => setAlFile(f[0] || null) });
 
+  // The success banner clears itself after a few seconds.
+  useEffect(() => {
+    if (!created) return;
+    const timer = setTimeout(() => setCreated(null), 6000);
+    return () => clearTimeout(timer);
+  }, [created]);
+
   const needsFile = method === "upload" && !alFile;
   const canSubmit = runNumber.trim() && !needsFile && !busy;
 
@@ -46,7 +54,7 @@ export default function TransferForm({ onCreated }) {
           alSent = true;
         } catch (err) {
           setError(
-            `Run ${run.run_number} was marked as Transferred, but the RAW Excel could not be sent: ${err.message} ` +
+            `${tidyRun(`Run ${run.run_number}`)} was marked as Transferred, but the RAW Excel could not be sent: ${err.message} ` +
               `You can send it again from "Already transferred?" below.`
           );
         }
@@ -83,7 +91,7 @@ export default function TransferForm({ onCreated }) {
       {created && (
         <div className="mb-4">
           <Alert kind="success" onDismiss={() => setCreated(null)}>
-            Run <span className="font-mono font-bold">{created.run}</span> marked as Transferred.
+            <span className="font-mono font-bold">{created.run}</span> marked as Transferred.
             {created.alSent
               ? " The RAW Excel was sent and the Primary Team has been notified."
               : " The Primary Team has been notified."}

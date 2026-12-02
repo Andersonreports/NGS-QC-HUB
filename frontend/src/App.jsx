@@ -124,11 +124,16 @@ export default function App() {
   // looking at the screen the moment they appear.
   const pushToast = useCallback((toast) => {
     const id = Math.random().toString(36).slice(2);
-    setToasts((t) => [...t, { id, ...toast }]);
-    if (toast.kind !== "error" && !toast.sticky) {
-      setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), 8000);
-    }
+    // Auto-dismiss (with hover-pause) is handled per toast in Toasts.jsx.
+    // A newer update about the same run replaces the older one instead of stacking.
+    setToasts((t) =>
+      [
+        ...t.filter((x) => !(toast.kind === "notification" && x.kind === "notification" && toast.runNumber && x.runNumber === toast.runNumber)),
+        { id, ...toast },
+      ].slice(-30)
+    );
   }, []);
+  const clearToasts = useCallback(() => setToasts([]), []);
 
   const dismissToast = useCallback((id) => setToasts((t) => t.filter((x) => x.id !== id)), []);
 
@@ -366,7 +371,7 @@ export default function App() {
         </div>
       </main>
 
-      <Toasts toasts={toasts} onDismiss={dismissToast} onOpen={setViewingRun} />
+      <Toasts toasts={toasts} onDismiss={dismissToast} onOpen={setViewingRun} onClear={clearToasts} />
       <UnreadDigest
         items={unreadDigest}
         onDismiss={() => setUnreadDigest([])}
@@ -403,7 +408,7 @@ function WorkView({ user, runs, onViewRun, onChanged, pushToast }) {
               pushToast({
                 kind: "success",
                 title: "Transfer recorded",
-                text: `Run ${run.run_number} marked as Transferred. Primary Team notified.`,
+                text: `${run.run_number} marked as Transferred. Primary Team notified.`,
               });
             }}
           />
@@ -432,22 +437,22 @@ function WorkflowOverview({ user, runs, onViewRun, onChanged, leftExtra }) {
   // Wide desktop (xl): three columns, each scrolling internally.
   return (
     <div
-      className={`grid grid-cols-1 gap-5 items-start lg:items-stretch lg:min-h-[calc(100vh-var(--header-h,8.5rem)-3rem)] ${
+      className={`grid grid-cols-1 gap-5 items-start lg:items-stretch xl:h-[calc(100dvh-var(--header-h,8.5rem)-3rem)] xl:min-h-[34rem] xl:grid-rows-[minmax(0,1fr)] ${
         hasLeftContent
           ? "lg:grid-cols-[22rem_minmax(0,1fr)] xl:grid-cols-[24rem_minmax(0,1fr)_24rem] 2xl:grid-cols-[28rem_minmax(0,1fr)_28rem]"
           : "xl:grid-cols-[minmax(0,1fr)_24rem] 2xl:grid-cols-[minmax(0,1fr)_28rem]"
       }`}
     >
       {hasLeftContent && (
-        <div className="min-w-0 flex flex-col gap-4 order-1 [&>section]:flex-1">
+        <div className="min-w-0 xl:min-h-0 flex flex-col gap-4 order-1 [&>section]:flex-1 [&>section]:min-h-0 xl:overflow-y-auto">
           {leftExtra}
           <PendingRuns runs={runs} user={user} onChanged={onChanged} onViewRun={onViewRun} title="Action Required" />
         </div>
       )}
-      <div className="min-w-0 order-2 flex flex-col [&>div]:flex-1">
+      <div className="min-w-0 xl:min-h-0 order-2 flex flex-col [&>div]:flex-1 [&>div]:min-h-0">
         <Dashboard user={user} runs={runs} onViewRun={onViewRun} />
       </div>
-      <div className={`min-w-0 order-3 flex flex-col [&>section]:flex-1 ${hasLeftContent ? "lg:col-start-2 xl:col-start-auto" : ""}`}>
+      <div className={`min-w-0 xl:min-h-0 order-3 flex flex-col [&>section]:flex-1 [&>section]:min-h-0 ${hasLeftContent ? "lg:col-start-2 xl:col-start-auto" : ""}`}>
         <ApprovalStatus runs={runs} onViewRun={onViewRun} />
       </div>
     </div>

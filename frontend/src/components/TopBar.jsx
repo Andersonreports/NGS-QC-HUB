@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { ROLES } from "../workflow";
 import { Icon, timeAgo } from "./ui";
 import { ORGS, currentOrgId } from "../orgs";
+import { tidyRun } from "../text";
 
 /**
  * Three clearly separate zones:
@@ -148,7 +149,7 @@ export default function TopBar({
                             }`}
                           >
                             <div className={`text-sm ${n.kind === "qc_fail" ? "font-semibold text-red-700" : "text-slate-800"}`}>
-                              {n.text}
+                              {tidyRun(n.text)}
                             </div>
                             <div className="text-[11px] text-slate-400 mt-0.5">{timeAgo(n.created_at)}</div>
                           </button>

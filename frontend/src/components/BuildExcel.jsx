@@ -13,8 +13,8 @@ function RunRow({ item, onOpen, onChanged }) {
   const allDone = item.done_count === 4;
 
   return (
-    <article className="px-5 sm:px-8 py-5 border-b border-slate-100 last:border-b-0 hover:bg-slate-50/60 transition-colors">
-      <div className="grid gap-5 items-center lg:grid-cols-[minmax(14rem,18rem)_minmax(0,1fr)_auto]">
+    <article className="px-5 sm:px-8 py-4 border-b border-brand-200/60 last:border-b-0 hover:bg-brand-100/50 transition-colors">
+      <div className="grid gap-4 items-center lg:grid-cols-[minmax(10rem,13rem)_minmax(0,1fr)_auto]">
         <div className="flex items-center gap-4 min-w-0">
           <span className={`w-12 h-12 shrink-0 rounded-full grid place-items-center ${al ? "bg-brand-50 text-brand-700" : "bg-slate-100 text-slate-500"}`}>
             <Icon name="layers" size={20} />
@@ -63,7 +63,39 @@ function RunRow({ item, onOpen, onChanged }) {
 /** Primary Team's "Build Excel" tab: the runs still waiting for a consolidated Excel, each
  * with one button. Arriving from a run's "Build consolidated Excel" button opens that run's
  * builder straight away. */
-export default function BuildExcel({ refreshKey, autoOpenRun, onAutoOpened, onSubmitted }) {
+export default function BuildExcel(props) {
+  const wrapRef = useRef(null);
+  const [isFs, setIsFs] = useState(false);
+
+  useEffect(() => {
+    const onChange = () => setIsFs(document.fullscreenElement === wrapRef.current);
+    document.addEventListener("fullscreenchange", onChange);
+    return () => document.removeEventListener("fullscreenchange", onChange);
+  }, []);
+
+  const toggleFs = () => {
+    if (document.fullscreenElement) document.exitFullscreen?.();
+    else wrapRef.current?.requestFullscreen?.().catch(() => {});
+  };
+
+  // dark=true renders it inside the builder's dark title bar.
+  const toolbar = (dark) => (
+    <div className={`flex items-center justify-end gap-3 ${dark ? "" : "mb-3"}`}>
+      {isFs && <span className={`text-xs hidden md:inline ${"text-slate-400"}`}>Press Esc to exit</span>}
+      <button type="button" className="btn-ghost py-1.5 px-3 text-xs" onClick={toggleFs} title={isFs ? "Exit full screen (Esc)" : "Full screen"}>
+        <Icon name="expand" size={14} /> {isFs ? "Exit full screen" : "Full screen"}
+      </button>
+    </div>
+  );
+
+  return (
+    <div ref={wrapRef} className={isFs ? "bg-white overflow-auto h-screen" : ""}>
+      <BuildExcelInner {...props} fs={isFs} toolbar={toolbar} />
+    </div>
+  );
+}
+
+function BuildExcelInner({ refreshKey, autoOpenRun, onAutoOpened, onSubmitted, fs, toolbar }) {
   const [items, setItems] = useState(null);
   const [error, setError] = useState(null);
   const [openRun, setOpenRun] = useState(autoOpenRun || null);
@@ -84,9 +116,11 @@ export default function BuildExcel({ refreshKey, autoOpenRun, onAutoOpened, onSu
   // Picking a run swaps the list for the builder on this same page.
   if (openRun) {
     return (
-      <div className="w-full">
+      <div className={`w-full ${fs ? "h-full" : ""}`}>
         <ConsolidatedBuilder
           runNumber={openRun}
+          fs={fs}
+          fsToolbar={toolbar(true)}
           onClose={() => { setOpenRun(null); load(); }}
           onSubmitted={(updated) => { setOpenRun(null); load(); onSubmitted?.(updated); }}
         />
@@ -95,44 +129,52 @@ export default function BuildExcel({ refreshKey, autoOpenRun, onAutoOpened, onSu
   }
 
   return (
-    <div className="space-y-5 w-full">
-      <header className="card border border-slate-200 px-5 sm:px-8 py-5">
-        <h2 className="text-xl font-bold text-slate-900">Build consolidated Excel</h2>
-        <p className="text-sm text-slate-500 mt-1">Pick a run to build its consolidated Excel in four stages. Progress is saved automatically.</p>
-      </header>
+    <div className={`w-full${fs ? "p-4 sm:p-8" : ""}`}>
+      <div className="card border border-brand-200 overflow-hidden">
+        <header className="px-5 sm:px-8 py-5 bg-gradient-to-r from-brand-50 to-white border-b border-brand-200 flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h2 className="font-bold text-brand-900 text-xl">Build consolidated Excel</h2>
+            <p className="text-sm text-brand-800/70 mt-1">Pick a run to build its consolidated Excel in four stages. Progress is saved automatically.</p>
+          </div>
+          {toolbar(true)}
+        </header>
 
-      {error && <Alert kind="error">{error}</Alert>}
-      {!items && !error && <div className="py-10 flex justify-center"><Spinner /></div>}
-      {items && items.length === 0 && (
-        <div className="card p-10 text-center text-sm text-slate-500">No runs are waiting for a consolidated Excel right now.</div>
-      )}
-      {items?.some((i) => !i.submitted) && (
-        <section className="card border border-slate-200 overflow-hidden">
-          <h3 className="px-5 sm:px-8 py-3.5 text-xs font-bold uppercase tracking-wider text-slate-500 bg-slate-50 border-b border-slate-200">
-            Ready to build · {items.filter((i) => !i.submitted).length}
-          </h3>
-          {items.filter((i) => !i.submitted).map((item) => (
-            <RunRow key={item.run_number} item={item} onOpen={setOpenRun} onChanged={load} />
-          ))}
-        </section>
-      )}
+        {error && <div className="p-5"><Alert kind="error">{error}</Alert></div>}
+        {!items && !error && <div className="py-10 flex justify-center"><Spinner /></div>}
+        {items && items.length === 0 && (
+          <div className="p-10 text-center text-sm text-slate-500">No runs are waiting for a consolidated Excel right now.</div>
+        )}
 
-      {items?.some((i) => i.submitted) && (
-        <section className="card border border-slate-200 overflow-hidden">
-          <h3 className="px-5 sm:px-8 py-3.5 text-xs font-bold uppercase tracking-wider text-slate-500 bg-slate-50 border-b border-slate-200">
-            Already submitted · open to edit and re-submit
-          </h3>
-          {items.filter((i) => i.submitted).map((item) => (
-            <article key={item.run_number} className="px-5 sm:px-8 py-4 border-b border-slate-100 last:border-b-0 flex flex-wrap items-center gap-3 hover:bg-slate-50/60">
-              <span className="font-mono font-bold text-base text-slate-900">{item.run_number}</span>
-              <span className="chip bg-slate-100 text-slate-600">{STAGE_BY_ID[item.current_stage]?.title || item.current_stage}</span>
-              <button className="btn-ghost py-1.5 px-3.5 text-sm ml-auto" onClick={() => setOpenRun(item.run_number)}>
-                <Icon name="notepadPen" size={14} /> Open
-              </button>
-            </article>
-          ))}
-        </section>
-      )}
+        {items?.some((i) => !i.submitted) && (
+          <section>
+            <h3 className="px-5 sm:px-8 py-2.5 text-xs font-bold uppercase tracking-wider text-brand-700 bg-brand-100/50 border-b border-brand-200/60">
+              Ready to build · {items.filter((i) => !i.submitted).length}
+            </h3>
+            {items.filter((i) => !i.submitted).map((item) => (
+              <RunRow key={item.run_number} item={item} onOpen={setOpenRun} onChanged={load} />
+            ))}
+          </section>
+        )}
+
+        {items?.some((i) => i.submitted) && (
+          <section className="border-t border-slate-200">
+            <h3 className="px-5 sm:px-8 py-2.5 text-xs font-bold uppercase tracking-wider text-emerald-700 bg-emerald-100/50 border-b border-emerald-200/60">
+              Already submitted · {items.filter((i) => i.submitted).length}
+            </h3>
+            {items.filter((i) => i.submitted).map((item) => (
+              <article key={item.run_number} className="px-5 sm:px-8 py-3 border-b border-slate-100 last:border-b-0 flex flex-wrap items-center gap-3 hover:bg-emerald-50/50">
+                <span className="font-mono font-bold text-base text-slate-900">{item.run_number}</span>
+                <span className="chip bg-amber-100 text-amber-800" title="Current workflow stage">
+                  Next: {STAGE_BY_ID[item.current_stage]?.title || item.current_stage}
+                </span>
+                <button className="btn-ghost py-1.5 px-3.5 text-sm ml-auto" onClick={() => setOpenRun(item.run_number)}>
+                  <Icon name="notepadPen" size={14} /> Open to edit
+                </button>
+              </article>
+            ))}
+          </section>
+        )}
+      </div>
     </div>
   );
 }
