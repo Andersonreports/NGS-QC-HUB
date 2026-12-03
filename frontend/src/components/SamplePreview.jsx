@@ -494,7 +494,7 @@ const BTN =
  * Preview tab for the consolidated Excel: the sample_info table, plus a per-sample popup
  * with Fastp and HS metrics. One `sheet` state feeds both the table and the popup, so a
  * QC Pass / Re-Sequencing change in either place shows in the other immediately and is
- * saved through the existing /sheet/qc endpoint (Primary Team Head only, as before).
+ * saved through the existing /sheet/qc endpoint (Primary Team Lead only, as before).
  */
 export default function SamplePreview({ runNumber, role, onDownload }) {
   const [sheet, setSheet] = useState(null);
@@ -1369,7 +1369,7 @@ export function SampleModal({ row, colFor, idCol, metrics, canEditQC, saving, on
 
         <footer className="px-3.5 sm:px-5 py-3 bg-white border-t border-slate-200 flex items-center gap-x-4 gap-y-2 flex-wrap shrink-0">
           {qcControls}
-          {!canEditQC && <span className="text-[11px] text-slate-400">{footerNote ?? "Only the Primary Team Head can change these."}</span>}
+          {!canEditQC && <span className="text-[11px] text-slate-400">{footerNote ?? "Only the Primary Team Lead can change these."}</span>}
           {pdfError && <span className="text-xs font-semibold text-accent-700">{pdfError}</span>}
           <button className="btn-ghost ml-auto py-1.5 px-4 text-xs" onClick={onClose}>
             Close

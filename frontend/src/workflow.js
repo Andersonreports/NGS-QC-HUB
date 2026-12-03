@@ -14,7 +14,7 @@
 export const ROLES = {
   wetlab: { id: "wetlab", label: "Wet Lab", color: "#c1440e", soft: "#fdeee6", onDark: "#f4a882" },
   primary_team: { id: "primary_team", label: "Primary Team", color: "#1668c1", soft: "#e7f1fd", onDark: "#8dc0f2" },
-  primary_head: { id: "primary_head", label: "Primary Team Head", color: "#0b3462", soft: "#e2eaf4", onDark: "#adc8e6" },
+  primary_head: { id: "primary_head", label: "Primary Team Lead", color: "#0b3462", soft: "#e2eaf4", onDark: "#adc8e6" },
   bioinfo_head: { id: "bioinfo_head", label: "Bioinfo Team Head", color: "#8a3a12", soft: "#f7ebe3", onDark: "#dfa77f" },
 };
 

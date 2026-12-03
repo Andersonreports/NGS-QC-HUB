@@ -217,7 +217,7 @@ CONSOLIDATED_STAGE = "excel_uploaded"
 
 def _is_approved(history: list) -> bool:
     """Whether the run's *current* consolidated Excel has been approved by a head
-    (Primary Team Head or Bioinfo Team Head). Replays the history in order:
+    (Primary Team Lead or Bioinfo Team Head). Replays the history in order:
 
       - a head's approval marks it approved;
       - a (re-)upload of the Excel, its removal, or any reviewer sending the run back
@@ -257,7 +257,7 @@ def _row_date(cells_json: str) -> tuple[str, str, str]:
 def _head_qc_counts(
     db: Session, run_numbers: list[str], year: str | None = None, month: str | None = None,
 ) -> dict:
-    """Pass / Fail sample counts from the QC status Primary Team Head sets on each
+    """Pass / Fail sample counts from the QC status Primary Team Lead sets on each
     sample row of a run's sheet (SheetRow.qc_pass), for the runs being counted.
     Read as-is — the edit endpoint and its validation are untouched. A row the head
     hasn't touched is "Pass", the sheet's own default."""
@@ -395,7 +395,7 @@ def _compute(db: Session, year: str | None = None, month: str | None = None, run
         # which can overlap when one test name matches two categories.
         "sample": {**_count_samples(tests), "total": len(tests)},
         "qc": {
-            # Pass / Fail are the Primary Team Head's own per-sample QC decisions from the
+            # Pass / Fail are the Primary Team Lead's own per-sample QC decisions from the
             # My Work sheet, so they follow every change the head makes there.
             **_head_qc_counts(db, processed, year, month),
             "resequence": sum(1 for g in gen_ids if g.endswith("A")),

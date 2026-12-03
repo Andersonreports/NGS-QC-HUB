@@ -287,7 +287,7 @@ export default function App() {
   const pendingCount = runs.filter((r) => isAwaiting(r, effUser.role)).length;
   // "Uploads & preview" was dropped — My work's own search already finds a run and
   // opens the same files/preview/status view, so a second screen for that was just
-  // a duplicate. There's no separate admin account — Primary Team Head manages
+  // a duplicate. There's no separate admin account — Primary Team Lead manages
   // team logins directly.
   const tabs = [
     ...(OVERVIEW_ROLES.includes(effUser.role) ? [{ id: "overview", label: "Dashboard", icon: "flask" }] : []),
@@ -444,15 +444,17 @@ function WorkflowOverview({ user, runs, onViewRun, onChanged, leftExtra }) {
       }`}
     >
       {hasLeftContent && (
-        <div className="min-w-0 xl:min-h-0 flex flex-col gap-4 order-1 [&>section]:flex-1 [&>section]:min-h-0 xl:overflow-y-auto">
+        <div className={`min-w-0 xl:min-h-0 flex flex-col gap-4 order-1 [&>section]:shrink-0 xl:[&>section]:shrink ${user.role !== "wetlab" ? "xl:[&>section:last-child]:flex-1 " : ""}xl:[&>section]:min-h-0 xl:overflow-y-auto`}>
           {leftExtra}
-          <PendingRuns runs={runs} user={user} onChanged={onChanged} onViewRun={onViewRun} title="Action Required" />
+          {user.role !== "wetlab" && (
+            <PendingRuns runs={runs} user={user} onChanged={onChanged} onViewRun={onViewRun} title="Action Required" />
+          )}
         </div>
       )}
-      <div className="min-w-0 xl:min-h-0 order-2 flex flex-col [&>div]:flex-1 [&>div]:min-h-0">
+      <div className="min-w-0 xl:min-h-0 order-2 flex flex-col [&>div]:shrink-0 xl:[&>div]:shrink xl:[&>div]:flex-1 xl:[&>div]:min-h-0">
         <Dashboard user={user} runs={runs} onViewRun={onViewRun} />
       </div>
-      <div className={`min-w-0 xl:min-h-0 order-3 flex flex-col [&>section]:flex-1 [&>section]:min-h-0 ${hasLeftContent ? "lg:col-start-2 xl:col-start-auto" : ""}`}>
+      <div className={`min-w-0 xl:min-h-0 order-3 flex flex-col [&>section]:shrink-0 xl:[&>section]:shrink xl:[&>section]:flex-1 xl:[&>section]:min-h-0 ${hasLeftContent ? "lg:col-start-2 xl:col-start-auto" : ""}`}>
         <ApprovalStatus runs={runs} onViewRun={onViewRun} />
       </div>
     </div>

@@ -57,7 +57,7 @@ export default function PendingRuns({ runs, user, onChanged, onViewRun, title })
         </span>
       </header>
 
-      <ul className="scroll-area [--scroll-cover:#f8fafc] space-y-3 p-3 sm:p-4 bg-slate-50 flex-1 min-h-0">
+      <ul className="scroll-area [--scroll-cover:#f8fafc] space-y-3 p-3 sm:p-4 bg-slate-50 flex-1 min-h-0 max-h-[70vh] xl:max-h-none">
         {mine.slice(0, limit).map((run) => {
           const stage = STAGE_BY_ID[run.current_stage];
           const isOpen = openRun === run.run_number;
@@ -113,7 +113,7 @@ export default function PendingRuns({ runs, user, onChanged, onViewRun, title })
                   <>
                     {canBuild && !isOpen && (
                       <button className="btn-primary py-1.5 px-3.5 text-xs" onClick={() => goBuild(run.run_number)}>
-                        <Icon name="layers" size={13} /> {rejected ? "Rebuild in website" : "Build in website"}
+                        <Icon name="layers" size={13} /> {rejected ? "Rebuild consolidated.xlsx" : "Build consolidated.xlsx"}
                       </button>
                     )}
                     <button
@@ -192,7 +192,7 @@ function describe(run, user, stage, { rejected, overdue, optional, age }) {
   // Same card whoever uploaded the RAW Excel and whichever step the run is on.
   if (run.standard_al_received && user.role === "primary_team" && !rejected &&
       ["drive_checked", "excel_uploaded"].includes(run.current_stage)) {
-    return { icon: "layers", chips, title: "Create the consolidated Excel", action: "Upload file instead",
+    return { icon: "layers", chips, title: "Create the consolidated Excel", action: "Upload consolidated xlsx",
       hint: overdue ? `${age} days since transfer and still outstanding. Build it here from the RAW Excel.`
                     : "Build it here from the RAW Excel, or upload a finished file." };
   }
@@ -206,7 +206,7 @@ function describe(run, user, stage, { rejected, overdue, optional, age }) {
         hint: "A reviewer asked for changes. See the feedback below." };
     }
     return run.standard_al_received && user.role === "primary_team"
-      ? { icon: "layers", chips, title: "Create the consolidated Excel", action: "Upload file instead",
+      ? { icon: "layers", chips, title: "Create the consolidated Excel", action: "Upload consolidated xlsx",
           hint: overdue ? `${age} days since transfer and still outstanding. Build it here from the RAW Excel.`
                         : "Build it here from the RAW Excel, or upload a finished file." }
       : { icon: "upload", chips, title: "Upload the consolidated Excel", action: "Upload",

@@ -514,7 +514,21 @@ def validate_hs(samples: list[dict], hs: dict, fastp: dict) -> tuple[list[str], 
 
 # --------------------------------------------------------------------------- Checklist rows
 
-def checklist_rows(ordered: list[dict], info: dict, fastp: dict, hs: dict, tat: dict) -> list[list]:
+def _gender_key(v) -> str:
+    t = str(v or "").strip().lower()
+    return t[:1] if t[:1] in ("m", "f") else t
+
+
+def gender_status(trf, igv) -> str:
+    """Match / Mismatch of Gender_TRF vs Gender_IGV; Pending while either is empty."""
+    a, b = _gender_key(trf), _gender_key(igv)
+    if not a or not b:
+        return "Pending"
+    return "Match" if a == b else "Mismatch"
+
+
+def checklist_rows(ordered: list[dict], info: dict, fastp: dict, hs: dict, tat: dict,
+                   review: dict | None = None) -> list[list]:
     """Checklist values per sample (no formulas in the reference; every value is a copy)."""
     rows = []
     for i, s in enumerate(ordered, 1):
@@ -528,6 +542,7 @@ def checklist_rows(ordered: list[dict], info: dict, fastp: dict, hs: dict, tat: 
             i, s["anderson_id"], s["sample_name"], v.get("test"), tat.get(sid) or None, v.get("gen_id"),
             v.get("gender_trf"), v.get("gender_igv"), before, after, a.get("q30"),
             m.get("PCT_TARGET_BASES_1X"), m.get("PCT_TARGET_BASES_20X"), v.get("itdose_status"), v.get("repeat_results"),
+            gender_status(v.get("gender_trf"), v.get("gender_igv")), (review or {}).get(sid) or None,
         ])
     return rows
 
@@ -571,8 +586,11 @@ def _cell_range(rng):
 
 
 def build_workbook(standard_al_path: str, ordered: list[dict], info: dict, fastp: dict, hs: dict,
-                   tat: dict, run_label: str | None, platform: str | None, run_number: str):
-    """Returns (xlsx bytes, preview dict, formula_values dict)."""
+                   tat: dict, run_label: str | None, platform: str | None, run_number: str,
+                   only_sheets: list[str] | None = None, review: dict | None = None):
+    """Returns (xlsx bytes, preview dict, formula_values dict).
+    `only_sheets` (a subset of SHEET_NAMES) builds a partial workbook for the per-stage downloads:
+    missing values are left blank instead of being required."""
     wb = openpyxl.load_workbook(standard_al_path)  # Standard AL stays exactly as uploaded
     al_name = next((n for n in wb.sheetnames if _name_key(n) == "standardal"), None)
     if al_name is None:  # the table lives on some other tab name
@@ -616,19 +634,23 @@ def build_workbook(standard_al_path: str, ordered: list[dict], info: dict, fastp
     ws["A1"] = f"{plat}Run-{label} FASTP comparison "
     for i, s in enumerate(ordered, 1):
         r = 3 + i
-        fp = fastp[s["sample_id"]]
-        b, a = fp["before"], fp["after"]
-        row = [i, s["sample_id"], s["sample_name"], info[s["sample_id"]]["gen_id"],
-               b["reads"], b["size"], b["q30"],
-               f'=ROUND(VALUE(SUBSTITUTE(SUBSTITUTE(E{r}, " M", ""), ".", "")) * VALUE(SUBSTITUTE(F{r}, "bp", "")) / 10^9,2) & " GB"',
-               a["reads"], a["size"], a["q30"],
+        fp = fastp.get(s["sample_id"]) or {}
+        b, a = fp.get("before") or {}, fp.get("after") or {}
+        has_b = bool(b.get("reads") and b.get("size"))
+        has_a = bool(a.get("reads") and b.get("size"))
+        row = [i, s["sample_id"], s["sample_name"], (info.get(s["sample_id"]) or {}).get("gen_id"),
+               b.get("reads"), b.get("size"), b.get("q30"),
+               f'=ROUND(VALUE(SUBSTITUTE(SUBSTITUTE(E{r}, " M", ""), ".", "")) * VALUE(SUBSTITUTE(F{r}, "bp", "")) / 10^9,2) & " GB"' if has_b else None,
+               a.get("reads"), a.get("size"), a.get("q30"),
                # Same as the reference workbook: multiplies by F (BEFORE read size), not J.
-               f'=ROUND(VALUE(SUBSTITUTE(SUBSTITUTE(I{r}, " M", ""), ".", "")) * VALUE(SUBSTITUTE(F{r}, "bp", "")) / 10^9,2) & " GB"']
+               f'=ROUND(VALUE(SUBSTITUTE(SUBSTITUTE(I{r}, " M", ""), ".", "")) * VALUE(SUBSTITUTE(F{r}, "bp", "")) / 10^9,2) & " GB"' if has_a else None]
         for c, val in enumerate(row, 1):
             cell = ws.cell(r, c, val)
             _copy_style(t.cell(4, c), cell, plain_fill=True)
-        formula_values[("Fastp", f"H{r}")] = total_gb(b["reads"], b["size"])
-        formula_values[("Fastp", f"L{r}")] = total_gb(a["reads"], b["size"])
+        if has_b:
+            formula_values[("Fastp", f"H{r}")] = total_gb(b["reads"], b["size"])
+        if has_a:
+            formula_values[("Fastp", f"L{r}")] = total_gb(a["reads"], b["size"])
 
     # ---- HS-Metrices (metrics down, one column per sample)
     t = tpl["HS-Metrices"]
@@ -650,7 +672,7 @@ def build_workbook(standard_al_path: str, ordered: list[dict], info: dict, fastp
     for j, sid in enumerate(hs_ids):
         c = 2 + j
         col = openpyxl.utils.get_column_letter(c)
-        m = hs[sid]
+        m = hs.get(sid) or {}
         for r in range(1, 56):
             s0 = t.cell(r, 2)
             cell = ws.cell(r, c)
@@ -662,12 +684,15 @@ def build_workbook(standard_al_path: str, ordered: list[dict], info: dict, fastp
         for k, name in enumerate(labels):
             r = 5 + k
             if name == HS_FORMULA_METRIC:
-                ws.cell(r, c, f"=100-({col}38*100)")
-                formula_values[("HS-Metrices", f"{col}{r}")] = 100 - (m["PCT_TARGET_BASES_1X"] * 100)
+                if m.get("PCT_TARGET_BASES_1X") is not None:
+                    ws.cell(r, c, f"=100-({col}38*100)")
+                    formula_values[("HS-Metrices", f"{col}{r}")] = 100 - (m["PCT_TARGET_BASES_1X"] * 100)
             else:
-                ws.cell(r, c, m[name])
-        f = fastp[sid]
-        ws.cell(55, c, total_gb(f["after"]["reads"], f["before"]["size"]))
+                ws.cell(r, c, m.get(name))
+        f = fastp.get(sid) or {}
+        fa, fb = f.get("after") or {}, f.get("before") or {}
+        if fa.get("reads") and fb.get("size"):
+            ws.cell(55, c, total_gb(fa["reads"], fb["size"]))
         ws.column_dimensions[col].width = (t.column_dimensions["B"].width or 15)
     for rng in t.merged_cells.ranges:
         c1, r1, c2, r2 = _cell_range(rng)
@@ -679,14 +704,23 @@ def build_workbook(standard_al_path: str, ordered: list[dict], info: dict, fastp
     t = tpl["Checklist"]
     ws = wb.create_sheet("Checklist")
     _copy_sheet_skeleton(t, ws, 1, 2, 15)
-    for r_i, row in enumerate(checklist_rows(ordered, info, fastp, hs, tat), 2):
+    for c, h in ((16, "Status"), (17, "Review")):
+        _copy_style(t.cell(1, 15), ws.cell(1, c, h))
+        ws.column_dimensions[ws.cell(1, c).column_letter].width = 16 if c == 16 else 30
+    for r_i, row in enumerate(checklist_rows(ordered, info, fastp, hs, tat, review), 2):
         for c, val in enumerate(row, 1):
             cell = ws.cell(r_i, c, val)
-            _copy_style(t.cell(2, c), cell, plain_fill=True)
+            _copy_style(t.cell(2, min(c, 15)), cell, plain_fill=True)
+
+    if only_sheets is not None:
+        for n in list(wb.sheetnames):
+            if n not in only_sheets:
+                del wb[n]
+        formula_values = {k: v for k, v in formula_values.items() if k[0] in wb.sheetnames}
 
     # ---- preview (before saving) — formula cells show their calculated value
     preview = {"sheets": []}
-    for name in SHEET_NAMES:
+    for name in [n for n in SHEET_NAMES if n in wb.sheetnames]:
         sh = wb[name]
         max_c = 12 if name == "Standard AL" else sh.max_column
         rows = []

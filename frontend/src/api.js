@@ -453,6 +453,25 @@ export async function downloadGeneratedConsolidated(runNumber) {
   URL.revokeObjectURL(url);
 }
 
+/** Download one stage's Excel (current data), alone or together with every earlier stage. */
+export async function downloadStageExcel(runNumber, stage, withPrevious) {
+  const res = await fetch(`${BASE}/api/runs/${encodeURIComponent(runNumber)}/consolidated/stages/${stage}/download?with_previous=${withPrevious ? "true" : "false"}`, { headers: authHeaders() });
+  if (!res.ok) {
+    let msg = "Could not download this stage.";
+    try { const d = await res.json(); if (typeof d.detail === "string") msg = d.detail; } catch { /* ignore */ }
+    throw new Error(msg);
+  }
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `${runNumber}_${stage}${withPrevious ? "_with_previous" : ""}.xlsx`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
+
 /** Download the RAW Excel workbook that was uploaded for a run. */
 export async function downloadStandardAl(runNumber, filename) {
   const res = await fetch(`${BASE}/api/runs/${encodeURIComponent(runNumber)}/consolidated/standard-al/file`, { headers: authHeaders() });

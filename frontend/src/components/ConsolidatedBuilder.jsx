@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { api, downloadGeneratedConsolidated, downloadStandardAl } from "../api";
+import { api, downloadGeneratedConsolidated, downloadStageExcel, downloadStandardAl } from "../api";
 import { Alert, Icon, Spinner, formatDateTime } from "./ui";
 import { BuildNavContext } from "../buildNav";
 import { useFileDrop } from "../dropFiles";
@@ -236,37 +236,43 @@ const STEPS = [
   { id: "review", n: 5, label: "Review & submit" },
 ];
 
-/** Step bar: numbered circles joined by a line; done steps turn green with a tick. */
-function Stepper({ state, step, onStep, fs }) {
+/** Step bar: white frosted track in the site palette; active tab is a brand-to-sky gradient with a soft glow, done tabs are emerald. */
+function Stepper({ state, step, onStep }) {
   const doneOf = (s) => (s.id === "review" ? state.all_complete : state.stages[s.id].status === "completed");
+  const cur = STEPS.find((s) => s.id === step);
   const doneCount = STEPS.filter(doneOf).length;
   return (
-    <nav aria-label="Steps" className="flex items-center gap-3 shrink-0 max-w-full overflow-x-auto">
-      {/* Floating pill track: the current stage expands to show its name, the rest collapse to a dot
-          and reveal their name on hover — takes one slim row instead of a sidebar. */}
-      <ol className="inline-flex items-center gap-1 rounded-full bg-slate-100/90 p-1 ring-1 ring-slate-200/80 shadow-inner">
-        {STEPS.map((s) => {
-          const done = doneOf(s);
-          const active = step === s.id;
-          return (
-            <li key={s.id}>
-              <button type="button" onClick={() => onStep(s.id)} aria-current={active ? "step" : undefined} title={s.label}
-                className={`group flex items-center gap-2 rounded-full h-9 pl-1 pr-1 transition-all duration-300
-                  ${active ? "bg-white shadow-md ring-1 ring-brand-200 pr-4" : "hover:bg-white/70 hover:pr-3"}`}>
-                <span className={`w-7 h-7 rounded-full text-xs font-bold grid place-items-center shrink-0 transition-colors
-                  ${done ? "bg-emerald-500 text-white" : active ? "bg-gradient-to-br from-brand-600 to-brand-800 text-white" : "bg-white text-slate-500 ring-1 ring-slate-300"}`}>
-                  {done ? "✓" : s.n}
-                </span>
-                <span className={`text-[13px] whitespace-nowrap overflow-hidden transition-all duration-300
-                  ${active ? "max-w-[12rem] font-bold text-slate-900" : "max-w-0 group-hover:max-w-[12rem] font-medium text-slate-600"}`}>
-                  {s.label}
-                </span>
-              </button>
-            </li>
-          );
-        })}
-      </ol>
-      <span className="hidden xl:inline text-xs font-medium text-slate-500 shrink-0 tabular-nums">{doneCount}/{STEPS.length} done</span>
+    <nav aria-label="Steps" className="flex items-center gap-3 shrink-0 max-w-full">
+      <div className="relative">
+        <ol className="inline-flex items-center gap-1 p-1 rounded-2xl bg-white ring-1 ring-slate-200 shadow-[0_4px_14px_-4px_rgba(15,23,42,0.15)]">
+          {STEPS.map((s) => {
+            const done = doneOf(s);
+            const active = step === s.id;
+            return (
+              <li key={s.id}>
+                <button type="button" onClick={() => onStep(s.id)} aria-current={active ? "step" : undefined} title={`${s.n}. ${s.label}`}
+                  className={`w-8 h-8 rounded-xl text-[13px] font-extrabold grid place-items-center transition-all duration-300
+                    ${active ? "bg-gradient-to-br from-brand-600 to-sky-500 text-white shadow-lg shadow-brand-500/40 scale-105"
+                      : done ? "bg-emerald-50 text-emerald-600 ring-1 ring-emerald-200 hover:bg-emerald-100"
+                      : "text-slate-400 hover:text-brand-700 hover:bg-brand-50"}`}>
+                  {done ? (
+                    <svg viewBox="0 0 20 20" className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round"><path d="M4 10.5l4 4 8-9" /></svg>
+                  ) : s.n}
+                </button>
+              </li>
+            );
+          })}
+        </ol>
+        {/* overall progress hairline */}
+        <span className="absolute left-3 right-3 -bottom-1.5 h-[3px] rounded-full bg-slate-200/80 overflow-hidden" aria-hidden="true">
+          <span className="block h-full rounded-full bg-gradient-to-r from-emerald-400 to-emerald-500 transition-all duration-500" style={{ width: `${(doneCount / STEPS.length) * 100}%` }} />
+        </span>
+      </div>
+      {/* fixed width so changing step names never shifts the bar or the toolbar next to it */}
+      <span className="leading-tight whitespace-nowrap w-[10.5rem] border-l-2 border-brand-500/70 pl-3">
+        <span className="block text-[10px] font-bold uppercase tracking-[0.14em] text-brand-600">Step {cur?.n} <span className="text-slate-300">/</span> {STEPS.length}</span>
+        <span className="block text-[13.5px] font-bold text-slate-900 truncate" title={cur?.label}>{cur?.label}</span>
+      </span>
     </nav>
   );
 }
@@ -415,13 +421,22 @@ function useStage(state, setState, runNumber, stage) {
   const upload = (files) => run("upload", async () => {
     const r = await api.consolidated.upload(runNumber, stage, files);
     setState(r.state);
-    setNotes([`${r.matched} sample${r.matched === 1 ? "" : "s"} matched.`, ...r.notes]);
+    const notes = [`${r.matched} sample${r.matched === 1 ? "" : "s"} matched.`, ...r.notes];
+    // Auto-save: mark the stage complete right after the upload. If something is still missing, leave it open for fixing.
+    try {
+      setState(await api.consolidated.complete(runNumber, stage));
+      notes.push("Saved automatically.");
+    } catch (e) {
+      notes.push(`Not saved yet: ${e.message}`);
+    }
+    setNotes(notes);
   });
   const clear = () => {
     if (!window.confirm("Remove everything uploaded or entered in this stage, so you can start again?")) return;
     return run("clear", async () => setState(await api.consolidated.clear(runNumber, stage)));
   };
-  return { st, busy, error, details, notes, setNotes, run, complete, upload, clear, setError };
+  const download = (withPrevious) => run("download", () => downloadStageExcel(runNumber, stage, withPrevious));
+  return { st, stage, busy, error, details, notes, setNotes, run, complete, upload, clear, download, setError };
 }
 
 /** Registers "what Save & continue does" for the current stage. */
@@ -472,11 +487,11 @@ function Summary({ ready, total, label, children }) {
   // Rendered into the stage heading row (right side) so it doesn't take a row of its own.
   if (!slot) return null;
   return createPortal(
-    <div className="summary-bar flex flex-wrap items-center justify-end gap-x-3 gap-y-2">
-      <span className={`text-sm font-semibold whitespace-nowrap ${all ? "text-emerald-700" : "text-slate-700"}`}>
+    <div className="summary-bar flex flex-wrap items-center justify-end gap-x-2.5 gap-y-1">
+      <span className={`text-xs font-semibold whitespace-nowrap ${all ? "text-emerald-700" : "text-slate-700"}`}>
         {all ? "✓ " : ""}{ready} of {total} samples {label}
       </span>
-      <div className="h-1.5 w-20 rounded-full bg-slate-200 overflow-hidden hidden sm:block">
+      <div className="h-1.5 w-20 rounded-full bg-slate-200/80 overflow-hidden hidden sm:block">
         <div className={`h-full ${all ? "bg-emerald-500" : "bg-brand-600"}`} style={{ width: `${total ? (ready / total) * 100 : 0}%` }} />
       </div>
       <div className="flex flex-wrap items-center gap-2">{children}</div>
@@ -485,17 +500,59 @@ function Summary({ ready, total, label, children }) {
   );
 }
 
+/** "Download" dropdown: this stage on its own, or this stage plus every earlier one, as .xlsx. */
+function StageDownload({ ctl }) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef(null);
+  useEffect(() => {
+    if (!open) return undefined;
+    const close = (e) => { if (ref.current && !ref.current.contains(e.target)) setOpen(false); };
+    document.addEventListener("mousedown", close);
+    return () => document.removeEventListener("mousedown", close);
+  }, [open]);
+  const first = ctl.stage === "sample_info";
+  const empty = ctl.st.status === "pending";
+  const pick = (withPrev) => { setOpen(false); ctl.download(withPrev); };
+  const item = "w-full text-left px-3 py-2 rounded-lg hover:bg-brand-50 flex flex-col";
+  return (
+    <div className="relative" ref={ref}>
+      <button type="button" className="btn-ghost !px-2.5 !py-1 !text-xs" disabled={empty || ctl.busy === "download"}
+        title={empty ? "Nothing to download yet" : "Download as Excel"} onClick={() => setOpen((o) => !o)} aria-haspopup="menu" aria-expanded={open}>
+        {ctl.busy === "download" ? <Spinner /> : <Icon name="download" size={13} />} Download
+        <svg viewBox="0 0 20 20" className="w-3 h-3 ml-0.5" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><path d="M5 8l5 5 5-5" /></svg>
+      </button>
+      {open && (
+        <div role="menu" className="absolute right-0 z-30 mt-1.5 w-60 p-1 rounded-xl bg-white ring-1 ring-slate-200 shadow-xl text-sm">
+          <button role="menuitem" className={item} onClick={() => pick(false)}>
+            <span className="font-semibold text-slate-900">This stage only</span>
+            <span className="text-xs text-slate-500">Excel with just this stage's sheet</span>
+          </button>
+          {!first && (
+            <button role="menuitem" className={item} onClick={() => pick(true)}>
+              <span className="font-semibold text-slate-900">With previous stages</span>
+              <span className="text-xs text-slate-500">This stage plus all earlier stages</span>
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function StageShell({ title, desc, ctl, children }) {
   const [slot, setSlot] = useState(null);
   return (
     <SummarySlotContext.Provider value={slot}>
-    <section className="stage-shell space-y-5">
-        <div className="border-b border-slate-200 pb-3 flex flex-wrap items-end justify-between gap-x-6 gap-y-2">
+    <section className="stage-shell space-y-3">
+        <div className="border-b border-slate-200 pb-2 flex flex-wrap items-center justify-between gap-x-6 gap-y-1">
           <div>
-            <h3 className="text-xl font-bold text-slate-900">{title}</h3>
+            <h3 className="text-lg font-bold text-slate-900 leading-tight">{title}</h3>
             {desc && <p className="text-sm text-slate-500 mt-0.5 max-w-3xl">{desc}</p>}
           </div>
-          <div ref={setSlot} className="ml-auto" />
+          <div className="ml-auto flex flex-wrap items-center justify-end gap-x-2.5 gap-y-1">
+            <div ref={setSlot} />
+            <StageDownload ctl={ctl} />
+          </div>
         </div>
       {ctl.error && <Alert kind="error" onDismiss={() => ctl.setError(null)}>{ctl.error}</Alert>}
       <ErrorList title="Fix these before continuing" items={ctl.details} />
@@ -507,6 +564,17 @@ function StageShell({ title, desc, ctl, children }) {
       {children}
     </section>
     </SummarySlotContext.Provider>
+  );
+}
+
+/** Data stays read-only until the user clicks Edit; "Done" locks it again. */
+function EditToggle({ editing, onToggle, disabled }) {
+  return editing ? (
+    <button className="btn-primary !px-3 !py-1 !text-xs" onClick={onToggle} disabled={disabled}>Done</button>
+  ) : (
+    <button className="btn-ghost !px-3 !py-1 !text-xs" onClick={onToggle} disabled={disabled} title="Edit these values">
+      <Icon name="notepadPen" size={14} /> Edit
+    </button>
   );
 }
 
@@ -568,7 +636,9 @@ function SampleInfoStage({ state, setState, runNumber, continueRef }) {
   const ctl = useStage(state, setState, runNumber, "sample_info");
   const [edits, setEdits] = useState({});
   const [manual, setManual] = useState(false);
-  const locked = !state.editable;
+  const [editing, setEditing] = useState(false);
+  const canEdit = state.editable;
+  const locked = !canEdit || !editing;
   // Stage 1 shows only these Sample-Info columns (the rest are filled in later stages / by the backend).
   const SHOWN_FIELDS = ["gen_id", "test", "client", "gender_trf"];
   const fields = state.sample_info_fields.filter((f) => SHOWN_FIELDS.includes(f.key));
@@ -596,23 +666,50 @@ function SampleInfoStage({ state, setState, runNumber, continueRef }) {
     });
   };
 
-  const upload = <PickFile label="Upload table" accept=".xlsx,.xlsm,.csv" busy={ctl.busy === "upload"} onFiles={(f) => ctl.upload(f[0])} />;
+  // Overview: total samples, count per Test value, and POC / AF / CUS counts (from sample name / Anderson ID).
+  const testCounts = {};
+  state.samples.forEach((s) => {
+    const t = String(val(s.sample_id, "test") ?? "").trim();
+    if (t) testCounts[t] = (testCounts[t] || 0) + 1;
+  });
+  const typeCount = (tag) => state.samples.filter((s) =>
+    new RegExp(`(^|[^a-z])${tag}([^a-z]|$)`, "i").test(`${s.sample_name ?? ""} ${s.anderson_id ?? ""}`)).length;
+  const total = state.samples.length;
+  const testList = Object.entries(testCounts).sort((a, b) => b[1] - a[1]);
+  const TYPE_TILES = [
+    { tag: "poc", label: "POC", bar: "bg-emerald-500", text: "text-emerald-700", bg: "bg-emerald-50 border-emerald-100" },
+    { tag: "af", label: "AF", bar: "bg-amber-500", text: "text-amber-700", bg: "bg-amber-50 border-amber-100" },
+    { tag: "cus", label: "CUS", bar: "bg-violet-500", text: "text-violet-700", bg: "bg-violet-50 border-violet-100" },
+  ];
 
   return (
     <StageShell ctl={ctl} title="1. Sample Info">
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600">
+        <span className="text-sm text-slate-900"><b className="text-base tabular-nums">{total}</b> samples</span>
+        <span className="h-4 w-px bg-slate-300" />
+        {TYPE_TILES.map((t) => (
+          <span key={t.tag} className="inline-flex items-center gap-1.5">
+            <i className={`h-2 w-2 rounded-full ${t.bar}`} />{t.label} <b className="text-slate-900 tabular-nums">{typeCount(t.tag)}</b>
+          </span>
+        ))}
+        <span className="h-4 w-px bg-slate-300" />
+        {testList.length
+          ? testList.map(([t, n]) => <span key={t}>{t} <b className="text-slate-900 tabular-nums">{n}</b></span>)
+          : <span className="text-slate-400">Test counts appear once details are filled in</span>}
+      </div>
       {!hasData && !manual && !dirty ? (
         <>
           <DropZone title="Upload the sample details file" accept=".xlsx,.xlsm,.csv" busy={ctl.busy === "upload"}
             onFiles={(f) => ctl.upload(f[0])} />
           <p className="text-center text-sm text-slate-500">
-            No file? <button className="font-semibold text-brand-800 hover:underline" onClick={() => setManual(true)}>Type the details in manually</button>
+            No file? <button className="font-semibold text-brand-800 hover:underline" onClick={() => { setManual(true); setEditing(true); }}>Type the details in manually</button>
           </p>
         </>
       ) : (
         <>
           <Summary ready={ready} total={state.samples.length} label="complete">
-            {!locked && upload}
-            {!locked && hasData && <button className="btn-ghost" onClick={ctl.clear} disabled={!!ctl.busy}><Icon name="x" size={15} /> Remove uploaded data</button>}
+            {canEdit && <EditToggle editing={editing} onToggle={() => setEditing((v) => !v)} />}
+            {!locked && hasData && <button className="btn-ghost !px-2 !py-1 !text-xs" title="Remove uploaded data" onClick={ctl.clear} disabled={!!ctl.busy}><Icon name="x" size={13} /> Remove data</button>}
           </Summary>
           <Table head={["#", "Sample_ID", "Sample name", "Anderson ID", ...fields.map((f) => f.label + (f.required ? " *" : ""))]}>
             {state.samples.map((s, i) => (
@@ -655,7 +752,9 @@ function FastpStage({ state, setState, runNumber, continueRef }) {
   const ctl = useStage(state, setState, runNumber, "fastp");
   const [edits, setEdits] = useState({});
   const [manual, setManual] = useState(false);
-  const locked = !state.editable;
+  const [editing, setEditing] = useState(false);
+  const canEdit = state.editable;
+  const locked = !canEdit || !editing;
   const dirty = Object.keys(edits).length > 0;
   const val = (row, part, f) => edits[row.sample_id]?.[part]?.[f] ?? row[part][f];
   const set = (sid, part, f, v) =>
@@ -687,19 +786,17 @@ function FastpStage({ state, setState, runNumber, continueRef }) {
       {noGen && <Alert kind="warn">Go back to step 1 and add the Gen_IDs first — fastp files are matched to samples by Gen_ID.</Alert>}
       {!hasData && !manual && !dirty ? (
         <>
-          <div className="grid gap-4 md:grid-cols-3">
-            <DropZone compact disabled badge="Coming soon" title="Single HTML" accept=".html,.htm" onFiles={() => {}} />
-            <DropZone compact disabled badge="Coming soon" title="Multiple HTML" accept=".html,.htm" multiple onFiles={() => {}} />
-            <DropZone compact title="Excel" accept=".xlsx,.xlsm" busy={ctl.busy === "upload"} onFiles={(f) => ctl.upload(f[0])} />
+          <div className="max-w-xl mx-auto">
+            <DropZone compact title="Upload fastp file" hint="Accepted format: Excel (.xlsx, .xlsm)" accept=".xlsx,.xlsm" busy={ctl.busy === "upload"} onFiles={(f) => ctl.upload(f[0])} />
           </div>
           <p className="text-center text-sm text-slate-500">
-            No file? <button className="font-semibold text-brand-800 hover:underline" onClick={() => setManual(true)}>Type the values in manually</button>
+            No file? <button className="font-semibold text-brand-800 hover:underline" onClick={() => { setManual(true); setEditing(true); }}>Type the values in manually</button>
           </p>
         </>
       ) : (
         <>
           <Summary ready={ready} total={state.fastp.length} label="have all fastp values">
-            {!locked && <PickFile label="Replace Excel" accept=".xlsx,.xlsm" busy={ctl.busy === "upload"} onFiles={(f) => ctl.upload(f[0])} />}
+            {canEdit && <EditToggle editing={editing} onToggle={() => setEditing((v) => !v)} />}
             {!locked && hasData && <button className="btn-ghost" onClick={ctl.clear} disabled={!!ctl.busy}><Icon name="x" size={15} /> Remove uploaded data</button>}
           </Summary>
           <div className="table-scroll border border-slate-200 rounded-lg overflow-auto max-h-[calc(100vh-22rem)] min-h-[16rem]">
@@ -751,18 +848,22 @@ function FastpStage({ state, setState, runNumber, continueRef }) {
 function ChecklistStage({ state, setState, runNumber, continueRef }) {
   const ctl = useStage(state, setState, runNumber, "checklist");
   const [edits, setEdits] = useState({});
-  const locked = !state.editable;
+  const [editing, setEditing] = useState(false);
+  const canEdit = state.editable;
+  const locked = !canEdit || !editing;
   const dirty = Object.keys(edits).length > 0;
   const cols = state.checklist_columns;
-  const TAT = cols.indexOf("TAT");
+  const REVIEW = cols.indexOf("Review");
+  const STATUS = cols.indexOf("Status");
+  const SHOW = ["S.No", "Anderson_ID", "Sample_Name", "Test", "Gen_ID", "Gender_TRF", "Gender_IGV", "Status", "Review"]
+    .map((c) => cols.indexOf(c)).filter((i) => i >= 0);
   const save = () => ctl.run("save", async () => {
-    setState(await api.consolidated.save(runNumber, "checklist", Object.entries(edits).map(([sample_id, tat]) => ({ sample_id, tat }))));
+    setState(await api.consolidated.save(runNumber, "checklist", Object.entries(edits).map(([sample_id, review]) => ({ sample_id, review }))));
     setEdits({});
   });
   useContinue(continueRef, ctl, state, { dirty, save });
 
   const blocked = ["sample_info", "fastp"].filter((id) => state.stages[id].status !== "completed");
-  const noHs = state.hs.every((h) => !h.present);
   const hasGender = state.sample_info.some((r) => r.gender_igv);
   // The two upload boxes come first; the table shows once a file is uploaded, "continue without" is
   // chosen, or the stage was already completed. (Gender_IGV may already hold values from Sample Info.)
@@ -771,11 +872,12 @@ function ChecklistStage({ state, setState, runNumber, continueRef }) {
     const r = await api.consolidated.uploadGender(runNumber, f[0]);
     setState(r.state);
     setSkip(true);
-    ctl.setNotes([`Gender_IGV filled for ${r.matched} sample${r.matched === 1 ? "" : "s"}.`, ...r.notes]);
+    ctl.setNotes([...r.notes]);
   });
-  const genderBoxes = [["TSV", ".tsv,.txt"], ["Excel", ".xlsx,.xlsm"]].map(([title, accept]) => (
-    <DropZone key={title} compact title={title} accept={accept} busy={ctl.busy === "upload"} onFiles={uploadGender} />
-  ));
+  const genderBox = (
+    <DropZone compact title="Upload gender file" hint="Accepted formats: TSV (.tsv, .txt) or Excel (.xlsx, .xlsm)"
+      accept=".tsv,.txt,.xlsx,.xlsm" busy={ctl.busy === "upload"} onFiles={uploadGender} />
+  );
 
   return (
     <StageShell ctl={ctl} title="3. Gender Checklist">
@@ -784,32 +886,54 @@ function ChecklistStage({ state, setState, runNumber, continueRef }) {
           Finish {blocked.map((id) => state.stages[id].title).join(" and ")} first — the checklist is built from {blocked.length > 1 ? "them" : "it"}.
         </Alert>
       )}
-      {noHs && <Alert kind="info">The 1X and 20X columns fill in after you upload HS Metrics in the next step.</Alert>}
-      {blocked.length === 0 && !skip && !locked ? (
+      {!skip && canEdit ? (
         <>
-          <div className="grid gap-4 sm:grid-cols-2">{genderBoxes}</div>
+          <div className="max-w-xl mx-auto">{genderBox}</div>
           <p className="text-center text-sm text-slate-500">
             No file? <button className="font-semibold text-brand-800 hover:underline" onClick={() => setSkip(true)}>Continue without gender</button>
           </p>
         </>
-      ) : (
+      ) : blocked.length > 0 ? null : (
       <>
-      {!locked && blocked.length === 0 && (
-        <div className="flex flex-wrap items-center gap-3 text-sm text-slate-600">
-          <PickFile label="Replace TSV" accept=".tsv,.txt" busy={ctl.busy === "upload"} onFiles={uploadGender} />
-          <PickFile label="Replace Excel" accept=".xlsx,.xlsm" busy={ctl.busy === "upload"} onFiles={uploadGender} />
-          <button className="btn-ghost" disabled={!!ctl.busy} onClick={() => {
-            if (!window.confirm("Remove all Gender_IGV values?")) return;
-            ctl.run("clear", async () => { setState(await api.consolidated.clearGender(runNumber)); ctl.setNotes([]); setSkip(false); });
-          }}><Icon name="x" size={15} /> Remove uploaded gender</button>
+      {blocked.length === 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3 rounded-xl border border-slate-200 bg-gradient-to-r from-slate-50 to-white px-4 py-3 shadow-sm">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="grid h-9 w-9 place-items-center rounded-lg bg-brand-50 text-brand-800"><Icon name="upload" size={16} /></span>
+            <div className="mr-2 leading-tight">
+              <div className="text-sm font-semibold text-slate-800">{hasGender ? "Gender file loaded" : "No gender file"}</div>
+              <div className="text-xs text-slate-500">{state.checklist.length} samples</div>
+            </div>
+            {[["Match", "bg-emerald-100 text-emerald-800"], ["Mismatch", "bg-red-100 text-red-800"], ["Pending", "bg-slate-100 text-slate-600"]].map(([k, cls]) => (
+              <span key={k} className={`rounded-full px-2.5 py-1 text-xs font-semibold ${cls}`}>
+                {state.checklist.filter((r) => r.values[STATUS] === k).length} {k}
+              </span>
+            ))}
+          </div>
+          {canEdit && (
+            <div className="flex flex-wrap items-center gap-2">
+              {hasGender && (
+                <button className="btn-ghost !text-red-700 hover:!bg-red-50" disabled={!!ctl.busy} onClick={() => {
+                  if (!window.confirm("Remove all Gender_IGV values?")) return;
+                  ctl.run("clear", async () => { setState(await api.consolidated.clearGender(runNumber)); ctl.setNotes([]); setSkip(false); });
+                }}><Icon name="x" size={15} /> Remove uploaded gender</button>
+              )}
+              <span className="mx-1 hidden h-6 w-px bg-slate-200 sm:block" />
+              <EditToggle editing={editing} onToggle={() => setEditing((v) => !v)} />
+            </div>
+          )}
         </div>
       )}
-      <Table head={cols}>
+      <Table head={cols.filter((_, i) => SHOW.includes(i))}>
         {state.checklist.map((r) => (
           <tr key={r.sample_id} className="hover:bg-slate-50">
-            {r.values.map((v, i) => i === TAT ? (
+            {r.values.map((v, i) => !SHOW.includes(i) ? null : i === REVIEW ? (
               <td key={i} className={TD}>
                 <Cell value={edits[r.sample_id] ?? v} disabled={locked} onChange={(x) => setEdits((e) => ({ ...e, [r.sample_id]: x }))} />
+              </td>
+            ) : i === STATUS ? (
+              <td key={i} className={TD}>
+                <span className={`inline-block rounded-full px-2.5 py-0.5 text-xs font-semibold ${
+                  v === "Match" ? "bg-emerald-100 text-emerald-800" : v === "Mismatch" ? "bg-red-100 text-red-800" : "bg-slate-100 text-slate-600"}`}>{v}</span>
               </td>
             ) : (
               <td key={i} className={`${TD} text-xs whitespace-nowrap ${i === 2 ? "min-w-[14rem] whitespace-normal" : ""}`}>
@@ -830,6 +954,7 @@ function ChecklistStage({ state, setState, runNumber, continueRef }) {
 function HsStage({ state, setState, runNumber, continueRef }) {
   const ctl = useStage(state, setState, runNumber, "hs_metrics");
   const [mode, setMode] = useState(null); // null | "manual"
+  const [editing, setEditing] = useState(false);
   const locked = !state.editable;
   useContinue(continueRef, ctl, state, { dirty: false, save: async () => true });
   const have = state.hs.filter((h) => h.present).length;
@@ -848,11 +973,9 @@ function HsStage({ state, setState, runNumber, continueRef }) {
       {mode === "manual" && <HsManual state={state} busy={ctl.busy === "save"} onSave={saveRows} onClose={() => setMode(null)} />}
       {mode === null && (have === 0 ? (
         <>
-          <div className="grid gap-4 md:grid-cols-4">
-            <DropZone compact disabled badge="Coming soon" title="HTML" accept=".html,.htm" onFiles={() => {}} />
-            <DropZone compact title="Text file" accept=".txt,.metrics" multiple busy={ctl.busy === "upload"} onFiles={ctl.upload} />
-            <DropZone compact title="TSV" accept=".tsv" busy={ctl.busy === "upload"} onFiles={ctl.upload} />
-            <DropZone compact title="Excel" accept=".xlsx,.xlsm" busy={ctl.busy === "upload"} onFiles={ctl.upload} />
+          <div className="max-w-xl mx-auto">
+            <DropZone compact title="Upload HS metrics" hint="Accepted formats: Text (.txt, .metrics), TSV (.tsv) or Excel (.xlsx, .xlsm)"
+              accept=".txt,.metrics,.tsv,.xlsx,.xlsm" multiple busy={ctl.busy === "upload"} onFiles={ctl.upload} />
           </div>
           <div className="flex flex-wrap justify-center items-center gap-2 text-sm text-slate-500">
             No files? {manualButtons}
@@ -861,10 +984,10 @@ function HsStage({ state, setState, runNumber, continueRef }) {
       ) : (
         <>
           <Summary ready={ready} total={state.hs.length} label="have all HS metrics">
-            {!locked && <PickFile label="Add / replace files" accept=".txt,.metrics,.tsv,.xlsx,.xlsm" multiple busy={ctl.busy === "upload"} onFiles={ctl.upload} />}
-            {!locked && <button className="btn-ghost" onClick={ctl.clear} disabled={!!ctl.busy}><Icon name="x" size={15} /> Remove uploaded data</button>}
+            {!locked && <EditToggle editing={editing} onToggle={() => setEditing((v) => !v)} />}
+            {!locked && editing && <button className="btn-ghost" onClick={ctl.clear} disabled={!!ctl.busy}><Icon name="x" size={15} /> Remove uploaded data</button>}
           </Summary>
-          <HsManual embedded state={state} busy={ctl.busy === "save"} onSave={saveRows} />
+          <HsManual embedded readOnly={locked || !editing} state={state} busy={ctl.busy === "save"} onSave={saveRows} />
         </>
       ))}
     </StageShell>
@@ -872,11 +995,12 @@ function HsStage({ state, setState, runNumber, continueRef }) {
 }
 
 /** One sample at a time: pick a sample on the left, fill its metrics on the right. */
-function HsManual({ state, busy, onSave, onClose, embedded }) {
+function HsManual({ state, busy, onSave, onClose, embedded, readOnly }) {
   const first = state.hs.find((h) => !h.present || h.missing?.length)?.sample_id || state.hs[0]?.sample_id;
   const [sid, setSid] = useState(first);
   const [edits, setEdits] = useState({});
   const labels = state.hs_metric_labels;
+  const genIds = useMemo(() => Object.fromEntries(state.sample_info.map((r) => [r.sample_id, r.gen_id])), [state.sample_info]);
   const stored = state.hs_values[sid] || {};
   const val = (l) => (edits[l] !== undefined ? edits[l] : stored[l] ?? "");
   const filled = labels.filter((l) => String(val(l)).trim() !== "").length;
@@ -904,15 +1028,27 @@ function HsManual({ state, busy, onSave, onClose, embedded }) {
           <span className="text-sm text-slate-500">Type each value as it appears in the Picard file. <span className="font-medium">PCT_TARGET_BASES_0X</span> is calculated for you.</span>
         </div>
       )}
-      <div className="grid lg:grid-cols-[16rem_1fr] gap-4">
+      <div className="grid lg:grid-cols-[27rem_1fr] gap-4">
         <ul className="border border-slate-200 rounded-lg overflow-auto max-h-[calc(100vh-24rem)] min-h-[12rem] divide-y divide-slate-100">
+          <li className="sticky top-0 z-10 bg-slate-50 px-3 py-2 text-[11px] font-semibold uppercase tracking-wide text-slate-500 grid grid-cols-[0.5rem_minmax(0,1fr)_7rem_5.5rem] items-center gap-2">
+            <span /><span>Sample ID</span><span>Gen ID</span><span>Status</span>
+          </li>
           {state.hs.map((h) => (
             <li key={h.sample_id}>
-              <button onClick={() => pick(h.sample_id)}
-                className={`w-full text-left px-3 py-2 text-xs flex items-center gap-2 ${h.sample_id === sid ? "bg-brand-50 font-semibold" : "hover:bg-slate-50"}`}>
+              <div role="button" tabIndex={0} onClick={() => { if (!window.getSelection()?.toString()) pick(h.sample_id); }}
+                onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); pick(h.sample_id); } }}
+                className={`w-full text-left px-3 py-2 text-xs grid grid-cols-[0.5rem_minmax(0,1fr)_7rem_5.5rem] items-center gap-2 cursor-pointer select-text ${h.sample_id === sid ? "bg-brand-50 font-semibold" : "hover:bg-slate-50"}`}>
                 <span className={`w-2 h-2 rounded-full shrink-0 ${!h.present ? "bg-red-400" : h.missing?.length ? "bg-amber-400" : "bg-emerald-500"}`} />
                 <span className="font-mono truncate">{h.sample_id}</span>
-              </button>
+                <span className="font-mono text-slate-500 truncate" title="Gen ID">
+                  {genIds[h.sample_id] || "—"}
+                </span>
+                {!h.present
+                  ? <span className="chip justify-self-start bg-red-50 text-red-700 whitespace-nowrap">No data</span>
+                  : h.missing?.length
+                    ? <span className="chip justify-self-start bg-amber-50 text-amber-700 whitespace-nowrap" title={h.missing.join(", ")}>{h.missing.length} missing</span>
+                    : <span className="chip justify-self-start bg-emerald-50 text-emerald-700 whitespace-nowrap">Complete</span>}
+              </div>
             </li>
           ))}
         </ul>
@@ -920,19 +1056,19 @@ function HsManual({ state, busy, onSave, onClose, embedded }) {
           <div className="flex flex-wrap items-center gap-3">
             <h4 className="font-mono font-bold text-sm">{sid}</h4>
             <span className="text-xs text-slate-500">{filled} of {labels.length} metrics filled</span>
-            <div className="ml-auto flex gap-2">
+            {!readOnly && <div className="ml-auto flex gap-2">
               <button className="btn-ghost" onClick={() => save(false)} disabled={!dirty || busy}>Save</button>
               <button className="btn-primary" onClick={() => save(true)} disabled={!dirty || busy}>
                 {busy ? <Spinner /> : null} Save &amp; next sample →
               </button>
-            </div>
+            </div>}
           </div>
           <div className="grid sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4 gap-x-4 gap-y-2 max-h-[calc(100vh-30rem)] min-h-[10rem] overflow-auto pr-1">
             {labels.map((l) => (
               <label key={l} className="block">
                 <span className="block text-[10px] font-semibold uppercase tracking-wide text-slate-500 mb-0.5 truncate" title={l}>{l}</span>
                 <input className={`field !py-1 !px-2 text-xs font-mono ${String(val(l)).trim() === "" ? "!border-red-300 bg-red-50/40" : ""}`}
-                  inputMode="decimal" value={val(l)} onChange={(e) => setEdits((x) => ({ ...x, [l]: e.target.value }))} />
+                  inputMode="decimal" disabled={readOnly} value={val(l)} onChange={(e) => setEdits((x) => ({ ...x, [l]: e.target.value }))} />
               </label>
             ))}
           </div>
@@ -959,6 +1095,14 @@ function ReviewStage({ state, runNumber, onSubmitted }) {
   }, [runNumber]);
   useEffect(() => { if (state.all_complete) load(); }, [state.all_complete, state.updated_at, load]);
 
+  const gCols = ["S.No", "Anderson_ID", "Sample_Name", "Test", "Gen_ID", "Gender_TRF", "Gender_IGV", "Status", "Review"];
+  const gIdx = gCols.map((c) => (state.checklist_columns || []).indexOf(c));
+  const genderSheet = {
+    name: "Gender", isGender: true,
+    rows: [gCols, ...(state.checklist || []).map((r) => gIdx.map((i) => (i >= 0 ? r.values[i] : "")))],
+  };
+  const sheets = preview ? [...preview.sheets, genderSheet] : [];
+
   async function download() {
     setBusy("download"); setError(null);
     try { await downloadGeneratedConsolidated(runNumber); } catch (e) { setError(e.message); } finally { setBusy(null); }
@@ -972,15 +1116,10 @@ function ReviewStage({ state, runNumber, onSubmitted }) {
 
   return (
     <section className="space-y-3">
-      <h3 className="text-base font-bold">Review &amp; submit</h3>
-      {error && <Alert kind="error" onDismiss={() => setError(null)}>{error}</Alert>}
-      {!state.all_complete ? (
-        <Alert kind="warn">
-          Complete these stages first: {pending.map((s) => s.title).join(", ")}.
-        </Alert>
-      ) : (
-        <>
-          <div className="flex flex-wrap items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2">
+        <h3 className="text-base font-bold">Review &amp; submit</h3>
+        {state.all_complete && (
+        <div className="flex flex-wrap items-center gap-2 ml-auto">
             <button className="btn-ghost" onClick={download} disabled={!!busy}>
               {busy === "download" ? <Spinner /> : <Icon name="download" size={15} />} Download XLSX
             </button>
@@ -991,11 +1130,20 @@ function ReviewStage({ state, runNumber, onSubmitted }) {
               </button>
             )}
           </div>
+        )}
+      </div>
+      {error && <Alert kind="error" onDismiss={() => setError(null)}>{error}</Alert>}
+      {!state.all_complete ? (
+        <Alert kind="warn">
+          Complete these stages first: {pending.map((s) => s.title).join(", ")}.
+        </Alert>
+      ) : (
+        <>
           {busy === "preview" && <Spinner />}
           {preview && (
             <div className="space-y-2">
               <div className="flex gap-1 overflow-x-auto">
-                {preview.sheets.map((s, i) => (
+                {sheets.map((s, i) => (
                   <button key={s.name} onClick={() => setSheet(i)}
                     className={`px-3 py-1.5 rounded-lg text-sm font-semibold whitespace-nowrap ${i === sheet ? "bg-brand-600 text-white" : "bg-slate-100 text-slate-700 hover:bg-slate-200"}`}>
                     {s.name}
@@ -1005,8 +1153,8 @@ function ReviewStage({ state, runNumber, onSubmitted }) {
               <div className="border border-slate-200 rounded-lg overflow-auto max-h-[52vh]">
                 <table className="text-xs">
                   <tbody>
-                    {preview.sheets[sheet].rows.map((row, r) => (
-                      <tr key={r} className={r < 4 ? "bg-slate-50 font-semibold" : ""}>
+                    {(sheets[sheet] || sheets[0]).rows.map((row, r) => (
+                      <tr key={r} className={r < (sheets[sheet]?.isGender ? 1 : 4) ? "bg-slate-50 font-semibold" : ""}>
                         <td className="px-2 py-1 text-slate-400 border-r sticky left-0 bg-white">{r + 1}</td>
                         {row.map((v, c) => <td key={c} className="px-2 py-1 whitespace-nowrap border-b border-slate-100 max-w-[18rem] overflow-hidden text-ellipsis">{v ?? ""}</td>)}
                       </tr>

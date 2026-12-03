@@ -18,15 +18,11 @@ function formatDate(iso) {
 const COLUMNS = [
   { key: "sno", label: "Sno" },
   { key: "run_label", label: "Run" },
-  { key: "test", label: "Test", editable: true },
   { key: "number_of_samples", label: "Number of samples", editable: true, numeric: true },
-  { key: "rawdata_backup_size", label: "Rawdata backup (Consolidated) size", editable: true },
   { key: "rawdata_backup_drive", label: "Radata Backup drive", editable: true },
   { key: "data_received", label: "Data_received" },
   { key: "shared_to_exome_group", label: "shared to exome group", editable: true },
-  { key: "itdose", label: "itdose", editable: true },
   { key: "output_backup_drive", label: "Output Backup drive", editable: true },
-  { key: "coverage", label: "Coverage", editable: true },
   { key: "done_by", label: "Done by", editable: true },
 ];
 
@@ -35,7 +31,7 @@ const COLUMNS = [
  * grouped by the transfer date (a run's created_at, the date Primary Team treats as
  * "received"). Every field but Sno, Run and Data_received comes from that run's
  * consolidated Excel's own "summary" tab by default, matching the reference report
- * format — but Primary Team Head can click any of those cells to correct it by hand
+ * format — but Primary Team Lead can click any of those cells to correct it by hand
  * when the file is wrong or a field was left blank.
  */
 export default function MonthlyReport({ user, onViewRun }) {
@@ -162,17 +158,11 @@ export default function MonthlyReport({ user, onViewRun }) {
                         {r.run_label}
                       </button>
                     </td>
-                    <EditableCell value={r.test} editable={canEdit} onSave={(v) => saveCell(r.run_number, "test", v)} />
                     <EditableCell
                       value={r.number_of_samples ?? ""}
                       editable={canEdit}
                       numeric
                       onSave={(v) => saveCell(r.run_number, "number_of_samples", v)}
-                    />
-                    <EditableCell
-                      value={r.rawdata_backup_size}
-                      editable={canEdit}
-                      onSave={(v) => saveCell(r.run_number, "rawdata_backup_size", v)}
                     />
                     <EditableCell
                       value={r.rawdata_backup_drive}
@@ -185,22 +175,20 @@ export default function MonthlyReport({ user, onViewRun }) {
                       editable={canEdit}
                       onSave={(v) => saveCell(r.run_number, "shared_to_exome_group", v)}
                     />
-                    <EditableCell value={r.itdose} editable={canEdit} onSave={(v) => saveCell(r.run_number, "itdose", v)} />
                     <EditableCell
                       value={r.output_backup_drive}
                       editable={canEdit}
                       onSave={(v) => saveCell(r.run_number, "output_backup_drive", v)}
                     />
-                    <EditableCell value={r.coverage} editable={canEdit} onSave={(v) => saveCell(r.run_number, "coverage", v)} />
                     <EditableCell value={r.done_by} editable={canEdit} onSave={(v) => saveCell(r.run_number, "done_by", v)} />
                   </tr>
                 ))}
               </tbody>
               <tfoot>
                 <tr className="border-t-2 border-slate-300 font-bold bg-slate-50 text-center">
-                  <td className="px-4 py-2.5" colSpan={3}>Total</td>
+                  <td className="px-4 py-2.5" colSpan={2}>Total</td>
                   <td className="px-4 py-2.5 tabular-nums">{report.totals.number_of_samples ?? "—"}</td>
-                  <td className="px-4 py-2.5 whitespace-nowrap" colSpan={8}>{report.totals.rawdata_backup_size ?? ""}</td>
+                  <td className="px-4 py-2.5" colSpan={4}></td>
                 </tr>
               </tfoot>
             </table>
@@ -213,7 +201,7 @@ export default function MonthlyReport({ user, onViewRun }) {
 
 /** One table cell — plain text normally, an inline input while being edited.
  * Saves on blur or Enter, cancels on Escape. Only rendered editable for Primary
- * Team Head; everyone else just sees the value. */
+ * Team Lead; everyone else just sees the value. */
 function EditableCell({ value, editable, numeric, onSave }) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState("");

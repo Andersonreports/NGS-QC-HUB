@@ -37,7 +37,7 @@ def get_current_user(
     # so the UI knows to show the switcher. A non-admin, or an unknown/blank header,
     # falls through unchanged.
     acting = (request.headers.get(ACT_AS_HEADER) or "").strip()
-    # Admin and Bioinfo Head may act as any role; the Primary Team Head only as
+    # Admin and Bioinfo Head may act as any role; the Primary Team Lead only as
     # Wet Lab, Primary Team or Primary Head (see SWITCHABLE_ROLES).
     if acting in SWITCHABLE_ROLES.get(user.role, ()):
         proxy = models.User(

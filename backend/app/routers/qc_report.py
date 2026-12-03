@@ -279,7 +279,6 @@ def _build_pdf(sections: list[tuple[models.Run, list[dict]]], keys: list[str], g
         if pdf.will_page_break(30):
             pdf.add_page()
         # ---- run band: run name on the left, its facts on the right ----
-        transferred = run.created_at.strftime("%d %b %Y") if run.created_at else "-"
         y = pdf.get_y()
         pdf.set_fill_color(236, 240, 246)
         pdf.rect(x0, y, usable, 8, style="F")
@@ -288,12 +287,12 @@ def _build_pdf(sections: list[tuple[models.Run, list[dict]]], keys: list[str], g
         pdf.set_xy(x0 + 4, y)
         pdf.set_font("Helvetica", "B", 10.5)
         pdf.set_text_color(11, 52, 98)
-        pdf.cell(usable / 2, 8, _pdf_text(f"Run: {run.run_number}"))
+        pdf.cell(usable / 2, 8, _pdf_text(f"{run.run_number}"))
         pdf.set_xy(x0 + usable / 2, y)
         pdf.set_font("Helvetica", "", 8.5)
         pdf.set_text_color(60, 60, 60)
         pdf.cell(usable / 2 - 4, 8, _pdf_text(
-            f"Samples: {len(rows)}     Transferred: {transferred}"), align="R")
+            f"Samples: {len(rows)}"), align="R")
         pdf.set_text_color(0, 0, 0)
         pdf.set_fill_color(255, 255, 255)  # the table below has no fill
         pdf.set_y(y + 10.5)

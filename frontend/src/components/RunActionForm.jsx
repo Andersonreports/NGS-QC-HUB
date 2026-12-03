@@ -196,7 +196,7 @@ export function ReviewForm({ run, stage, user, onDone, hideFiles = false, inline
   const [busy, setBusy] = useState(null);
   const [error, setError] = useState(null);
   const [preview, setPreview] = useState(null);
-  // The Primary Team Head flags Excel errors directly in the grid, so a note is
+  // The Primary Team Lead flags Excel errors directly in the grid, so a note is
   // optional when they send the Excel back. Every other case (Bioinfo Head, or any
   // head on the PDF) must explain the send-back — mirrors the backend rule.
   const noteRequired = !(user.role === "primary_head" && stage.id === "excel_head_review");

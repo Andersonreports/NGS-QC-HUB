@@ -34,7 +34,7 @@ const ROLE_ANNOTATION_STYLE = {
     marker: "text-accent-900",
     badge: "bg-accent-300 text-accent-900",
     card: "bg-accent-200 border-accent-400",
-    label: "Primary Team Head",
+    label: "Primary Team Lead",
   },
 };
 

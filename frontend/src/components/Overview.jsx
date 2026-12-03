@@ -1,7 +1,7 @@
 import TotalWorkDone from "./TotalWorkDone";
 
 /**
- * The landing page for Primary Team, Primary Team Head and Bioinfo Team Head:
+ * The landing page for Primary Team, Primary Team Lead and Bioinfo Team Head:
  * the Total Work Done totals, calculated by the backend from the approved runs.
  */
 export default function Overview({ runs }) {

@@ -39,7 +39,7 @@ def _require_can_manage(actor: models.User, target_role: str, verb: str):
 @router.get("/users", response_model=List[schemas.UserOut])
 def list_users(db: Session = Depends(get_db), actor: models.User = Depends(user_manager)):
     # Only users at or below the caller's own level are visible: the higher roles are
-    # hidden (a Primary Team Head doesn't see Bioinfo Heads or Admins; a Bioinfo Head
+    # hidden (a Primary Team Lead doesn't see Bioinfo Heads or Admins; a Bioinfo Head
     # doesn't see Admins).
     return (
         db.query(models.User)

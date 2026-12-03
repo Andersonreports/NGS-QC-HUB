@@ -96,6 +96,7 @@ def _data(d: models.ConsolidatedDraft) -> dict:
     data.setdefault("fastp", {})
     data.setdefault("hs", {})
     data.setdefault("tat", {})
+    data.setdefault("review", {})
     data.setdefault("done", {})
     data.setdefault("hs_files", [])
     return data
@@ -208,9 +209,9 @@ def _state(run: models.Run, d: models.ConsolidatedDraft) -> dict:
                for part in ("before", "after")},
         } for s in ordered],
         "checklist_columns": ["S.No", "Anderson_ID", "Sample_Name", "Test", "TAT", "Gen_ID", "Gender_TRF", "Gender_IGV",
-                              "Before Data", "After Data", "Q30", "1X", "20X", "ITDose status", "Repeat Expansion"],
+                              "Before Data", "After Data", "Q30", "1X", "20X", "ITDose status", "Repeat Expansion", "Status", "Review"],
         "checklist": [{"sample_id": s["sample_id"], "values": row}
-                      for s, row in zip(ordered, C.checklist_rows(ordered, data["sample_info"], data["fastp"], data["hs"], data["tat"]))],
+                      for s, row in zip(ordered, C.checklist_rows(ordered, data["sample_info"], data["fastp"], data["hs"], data["tat"], data["review"]))],
         "hs": [{
             "sample_id": s["sample_id"],
             "present": s["sample_id"] in data["hs"],
@@ -246,6 +247,7 @@ def _generate(run: models.Run, d: models.ConsolidatedDraft):
     xlsx, preview, _ = C.build_workbook(
         d.standard_al_path, ordered, data["sample_info"], data["fastp"], data["hs"], data["tat"],
         al.get("run_label"), al.get("platform"), run.run_number,
+        review=data["review"],
     )
     problems = C.validate_generated(xlsx, ordered)
     if problems:
@@ -308,7 +310,7 @@ async def upload_standard_al(
         data = _data(existing)
         ids = {s["sample_id"] for s in al["samples"]}
         # keep whatever was entered for samples that are still in the new file
-        for key in ("sample_info", "fastp", "hs", "tat"):
+        for key in ("sample_info", "fastp", "hs", "tat", "review"):
             data[key] = {k: v for k, v in data[key].items() if k in ids}
         data["done"] = {}
         existing.data_json = json.dumps(data)
@@ -484,11 +486,14 @@ def save_checklist(run_number: str, body: TatRows, db: Session = Depends(get_db)
         sid = row.get("sample_id")
         if sid not in ids:
             raise HTTPException(status.HTTP_400_BAD_REQUEST, f"Unknown sample '{sid}'")
-        v = row.get("tat")
-        if v is None or str(v).strip() == "":
-            data["tat"].pop(sid, None)
-        else:
-            data["tat"][sid] = str(v).strip()
+        for field in ("tat", "review"):
+            if field not in row:
+                continue
+            v = row.get(field)
+            if v is None or str(v).strip() == "":
+                data[field].pop(sid, None)
+            else:
+                data[field][sid] = str(v).strip()
     data["done"]["checklist"] = False
     _save(db, d, data, user)
     return _state(run, d)
@@ -573,6 +578,8 @@ def clear_stage(run_number: str, stage: str, db: Session = Depends(get_db), user
     if not key:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Unknown stage")
     data[key] = {}
+    if stage == "checklist":
+        data["review"] = {}
     if stage == "hs_metrics":
         data["hs_files"] = []
     _invalidate(data, stage)
@@ -623,6 +630,34 @@ def download(run_number: str, db: Session = Depends(get_db), user: models.User =
     xlsx, _ = _generate(run, _draft(db, run))
     return Response(xlsx, media_type=XLSX_TYPE,
                     headers={"Content-Disposition": f'attachment; filename="{run.run_number}_consolidated.xlsx"'})
+
+
+# Sheets each stage contributes, in stage order. "with previous" adds every earlier stage's sheets.
+_STAGE_SHEETS = {"sample_info": "Sample-Info", "fastp": "Fastp", "checklist": "Checklist", "hs_metrics": "HS-Metrices"}
+
+
+@router.get("/stages/{stage}/download")
+def download_stage(run_number: str, stage: str, with_previous: bool = False,
+                   db: Session = Depends(get_db), user: models.User = Depends(primary)):
+    """Excel of one stage's data as it stands now (no completion required), either just that
+    stage's sheet or that stage plus every stage before it."""
+    if stage not in _STAGE_SHEETS:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Unknown stage")
+    run = _run(db, run_number)
+    d = _draft(db, run)
+    al, data = _samples(d), _data(d)
+    if not _has_data(stage, data):
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "There is no data in this stage yet")
+    stages = C.STAGE_IDS[: C.STAGE_IDS.index(stage) + 1] if with_previous else [stage]
+    ordered = C.ordered_samples(al["samples"], data["sample_info"])
+    xlsx, _, _ = C.build_workbook(
+        d.standard_al_path, ordered, data["sample_info"], data["fastp"], data["hs"], data["tat"],
+        al.get("run_label"), al.get("platform"), run.run_number,
+        only_sheets=[_STAGE_SHEETS[x] for x in stages], review=data["review"],
+    )
+    suffix = f"{stage}_with_previous" if with_previous else stage
+    return Response(xlsx, media_type=XLSX_TYPE,
+                    headers={"Content-Disposition": f'attachment; filename="{run.run_number}_{suffix}.xlsx"'})
 
 
 @router.post("/reopen")

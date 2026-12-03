@@ -144,8 +144,8 @@ class SheetOut(BaseModel):
     rows: List[SheetRowOut]
     annotations: List[SheetAnnotationOut]
     can_edit_cells: bool  # true only for Primary Team
-    can_edit_qc: bool     # true only for Primary Team Head
-    can_annotate: bool    # true for Primary Team (notes) or Primary Team Head (flags)
+    can_edit_qc: bool     # true only for Primary Team Lead
+    can_annotate: bool    # true for Primary Team (notes) or Primary Team Lead (flags)
     updated_at: datetime
 
     # A workbook can have several tabs (Picard HS-metrics exports ship 4 side by side) —

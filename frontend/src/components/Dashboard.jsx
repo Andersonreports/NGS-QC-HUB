@@ -130,7 +130,7 @@ export default function Dashboard({ user, runs, onViewRun }) {
         </header>
 
         <div className="px-4 sm:px-5 py-3 border-b border-slate-200 flex flex-wrap items-center gap-x-3 gap-y-2 bg-white shrink-0">
-          <div className="inline-flex items-center gap-2 rounded-xl bg-slate-100/80 px-3 py-1.5">
+          <div className="flex flex-wrap items-center gap-2 rounded-xl bg-slate-100/80 px-3 py-1.5 max-w-full">
             <Icon name="calendar" size={14} className="text-slate-400" />
             <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wide">Transferred</span>
             <input
@@ -193,7 +193,7 @@ export default function Dashboard({ user, runs, onViewRun }) {
           <p className="px-5 py-10 text-center text-sm text-slate-500">No runs match that.</p>
         ) : (
           <>
-            <ul className="scroll-area divide-y divide-slate-200 flex-1 min-h-0">
+            <ul className="scroll-area divide-y divide-slate-200 flex-1 min-h-0 max-h-[70vh] xl:max-h-none">
               {visible.slice(0, limit).map((run) => (
                 <RunRow key={run.id} run={run} user={user} onViewRun={onViewRun} />
               ))}

@@ -91,13 +91,13 @@ def _sheet_out(sheet: models.Sheet, user: models.User, db: Session) -> schemas.S
         if row.qc_pass == "Fail":
             annotations.append(schemas.SheetAnnotationOut(
                 id=f"qc-fail-{row.id}", scope="row", row_index=row.row_index, column="QC Pass",
-                kind="flag", text="QC failed", author_name="Primary Team Head", author_role="primary_head",
+                kind="flag", text="QC failed", author_name="Primary Team Lead", author_role="primary_head",
                 can_delete=False, created_at=row.updated_at,
             ))
         if row.resequencing == "Yes":
             annotations.append(schemas.SheetAnnotationOut(
                 id=f"resequencing-{row.id}", scope="row", row_index=row.row_index, column="Re-Sequencing",
-                kind="flag", text="Re-Sequencing requested", author_name="Primary Team Head", author_role="primary_head",
+                kind="flag", text="Re-Sequencing requested", author_name="Primary Team Lead", author_role="primary_head",
                 can_delete=False, created_at=row.updated_at,
             ))
     annotations.sort(key=lambda annotation: annotation.created_at)
@@ -184,7 +184,7 @@ def edit_qc(
     db: Session = Depends(get_db), user: models.User = Depends(get_current_user),
 ):
     if user.role != "primary_head":
-        raise HTTPException(status.HTTP_403_FORBIDDEN, "Only the Primary Team Head can set QC Pass / Re-Sequencing")
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Only the Primary Team Lead can set QC Pass / Re-Sequencing")
     sheet = _sheet_or_404(db, run_number)
     row = next((r for r in sheet.rows if r.row_index == payload.row_index), None)
     if not row:
@@ -414,7 +414,7 @@ def add_annotation(
     db: Session = Depends(get_db), user: models.User = Depends(get_current_user),
 ):
     if user.role not in ("primary_team", "primary_head"):
-        raise HTTPException(status.HTTP_403_FORBIDDEN, "Only the Primary Team or Primary Team Head can annotate")
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Only the Primary Team or Primary Team Lead can annotate")
     if payload.scope not in ("cell", "row", "column"):
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "scope must be 'cell', 'row' or 'column'")
     if payload.scope in ("cell", "row") and payload.row_index is None:

@@ -150,7 +150,7 @@ class Notification(Base):
 
 
 class MonthlyReportOverride(Base):
-    """Primary Team Head can correct a run's monthly-report row by hand — the
+    """Primary Team Lead can correct a run's monthly-report row by hand — the
     consolidated Excel's own "summary" tab is the default source, but it's not
     always right (a typo, a field nobody filled in), so an edited field here wins
     over what's read from the file. One row per run; only the fields someone has

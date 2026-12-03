@@ -26,7 +26,7 @@ router = APIRouter(prefix="/api/runs", tags=["runs"])
 ROLE_LABELS = {
     "wetlab": "Wet Lab",
     "primary_team": "Primary Team",
-    "primary_head": "Primary Team Head",
+    "primary_head": "Primary Team Lead",
     "bioinfo_head": "Bioinfo Team Head",
 }
 
@@ -311,7 +311,7 @@ async def advance_run(
     if is_review:
         if action not in ("approved", "rejected"):
             raise HTTPException(status.HTTP_400_BAD_REQUEST, "action must be 'approved' or 'rejected'")
-        # The Primary Team Head identifies corrections directly as red flags in the
+        # The Primary Team Lead identifies corrections directly as red flags in the
         # consolidated Excel, so a free-text note is optional there. Everywhere else —
         # the Bioinfo Head, or any head on the PDF (which has no flagging surface) —
         # a send-back must be explained in the note.

@@ -9,7 +9,7 @@ const norm = (c) => c.toLowerCase().replace(/[^a-z0-9]/g, "");
 const isDefault = (c) => DEFAULT_COLUMNS.includes(norm(c));
 
 /**
- * QC Report (Primary Team Head / Bioinfo Team Head only — the server enforces it too).
+ * QC Report (Primary Team Lead / Bioinfo Team Head only — the server enforces it too).
  * Step 1: tick the runs. Step 2: choose which sample-level columns from inside those
  * runs (Sample_ID, Gen_ID, Test, QC Status, ...) go in the PDF — the key sample details start ticked.
  * The PDF then has one section per run with a row per sample.

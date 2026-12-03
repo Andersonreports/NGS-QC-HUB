@@ -19,9 +19,9 @@ router = APIRouter(prefix="/api/reports", tags=["reports"])
 # one data row — Run, Test, Number of samples, Rawdata backup size, etc. — matching
 # the reference report format 1:1. The monthly report is just that one row from every
 # run transferred that month, stacked into one table, plus a totals row.
-TITLE = "Sno", "Run", "Test", "Number of samples", "Rawdata backup (Consolidated ) size", \
-    "Radata Backup drive", "Data_received", "shared to exome group", "itdose", \
-    "Output Backup drive", "Coverage", "Done by"
+TITLE = "Sno", "Run", "Number of samples", \
+    "Radata Backup drive", "Data_received", "shared to exome group", \
+    "Output Backup drive", "Done by"
 
 
 def _validate_month(year: int, month: int) -> None:
@@ -112,7 +112,7 @@ def _format_size_gb(total_gb: float) -> str:
     return f"{total_gb:.1f} GB"
 
 
-# Fields Primary Team Head can correct by hand — everything read from the summary
+# Fields Primary Team Lead can correct by hand — everything read from the summary
 # tab except identity/derived fields (Sno is a position, Run and Data_received are
 # tied to the run record itself, not something to override per month).
 EDITABLE_FIELDS = {
@@ -147,6 +147,28 @@ def _row_for_run(db: Session, run: models.Run, override: models.MonthlyReportOve
             number_of_samples = None
     else:
         number_of_samples = summary.get("Number of samples")
+    if number_of_samples in (None, ""):
+        # Fall back to the number of sample rows in the run's uploaded sheet.
+        sheet = db.query(models.Sheet).filter(models.Sheet.run_id == run.id).first()
+        if sheet:
+            count = db.query(models.SheetRow).filter(models.SheetRow.sheet_id == sheet.id).count()
+            number_of_samples = count or None
+
+    done_by = field("done_by", "Done by")
+    if not done_by:
+        # The Primary Team user who handled this run (latest hand-off they made).
+        entry = (
+            db.query(models.HistoryEntry)
+            .filter(
+                models.HistoryEntry.run_id == run.id,
+                models.HistoryEntry.actor_role == "primary_team",
+                models.HistoryEntry.actor_user_id.isnot(None),
+                models.HistoryEntry.action.in_(["completed", "approved"]),
+            )
+            .order_by(models.HistoryEntry.created_at.desc())
+            .first()
+        )
+        done_by = entry.actor_name if entry else ""
 
     return {
         "run_number": run.run_number,
@@ -160,7 +182,7 @@ def _row_for_run(db: Session, run: models.Run, override: models.MonthlyReportOve
         "itdose": field("itdose", "itdose"),
         "output_backup_drive": field("output_backup_drive", "Output Backup drive"),
         "coverage": field("coverage", "Coverage"),
-        "done_by": field("done_by", "Done by"),
+        "done_by": done_by,
         "has_summary": bool(summary) or bool(override),
         # Not part of the response schema — dropped on serialization. Decides
         # whether this run even belongs in the report at all (see callers).
@@ -180,7 +202,7 @@ def _totals(rows: list[dict]) -> dict:
 def _rows_for_month(db: Session, year: int, month: int) -> list[dict]:
     """Rows for every run transferred that month that currently has a
     consolidated Excel — a run whose file was removed and not yet re-uploaded
-    drops out until it is, and one Primary Team Head has corrected by hand
+    drops out until it is, and one Primary Team Lead has corrected by hand
     stays even without a file. This keeps the report matching what's actually
     on each run's own dashboard, not a stale snapshot of a file that's gone."""
     rows = []
@@ -199,7 +221,7 @@ def monthly_report(
 ):
     """Every run transferred in the given month/year that currently has a
     consolidated Excel, each row read straight from its "summary" tab, with any
-    of Primary Team Head's own corrections applied on top — the preview behind
+    of Primary Team Lead's own corrections applied on top — the preview behind
     the "consolidate by month" picker."""
     _validate_month(year, month)
     rows = _rows_for_month(db, year, month)
@@ -243,7 +265,7 @@ def monthly_report_export(
     db: Session = Depends(get_db), _user: models.User = Depends(require_role("primary_head")),
 ):
     """The same table as /monthly, laid out exactly like the reference format, as a
-    downloadable .xlsx — Primary Team Head only; everyone else can view the table
+    downloadable .xlsx — Primary Team Lead only; everyone else can view the table
     but not download it."""
     _validate_month(year, month)
     rows = _rows_for_month(db, year, month)
@@ -260,21 +282,16 @@ def monthly_report_export(
         ws.append([
             i,
             row["run_label"],
-            row["test"],
             row["number_of_samples"],
-            row["rawdata_backup_size"],
             row["rawdata_backup_drive"],
             row["data_received"].strftime("%d/%m/%Y") if row["data_received"] else "",
             row["shared_to_exome_group"],
-            row["itdose"],
             row["output_backup_drive"],
-            row["coverage"],
             row["done_by"],
         ])
     ws.append([
-        "Total", None, None,
-        totals["number_of_samples"], totals["rawdata_backup_size"],
-        None, None, None, None, None, None, None,
+        "Total", None, totals["number_of_samples"],
+        None, None, None, None, None,
     ])
 
     buf = BytesIO()

@@ -1,7 +1,7 @@
 """Single source of truth for the Wet Lab -> Bioinfo data approval pipeline.
 
 Approval model: the consolidated Excel and the consolidated PDF are each gated by a
-single head-review step whose owner is *either* the Primary Team Head *or* the Bioinfo
+single head-review step whose owner is *either* the Primary Team Lead *or* the Bioinfo
 Team Head — whichever acts first decides (approve -> proceed, request changes -> send
 the document back for re-upload). The other head's approval is not required.
 
@@ -38,7 +38,7 @@ ADMIN_ROLE = "admin"
 IMPERSONATABLE_ROLES = ROLES  # the roles an admin may act as
 
 # Which roles each account may switch between (admin and Bioinfo Head: all of them).
-# The Primary Team Head may only move between the three primary-side roles.
+# The Primary Team Lead may only move between the three primary-side roles.
 SWITCHABLE_ROLES = {
     ADMIN_ROLE: list(ROLES),
     "bioinfo_head": list(ROLES),
@@ -63,14 +63,14 @@ STAGES = [
      "desc": "Consolidated Excel (raw data plus essential details and analysis) uploaded for review and approval."},
     {"id": "excel_head_review", "step": "7", "roles": HEAD_ROLES,
      "title": "Consolidated Excel approval",
-     "desc": "Either the Primary Team Head or the Bioinfo Team Head approves the consolidated Excel. "
+     "desc": "Either the Primary Team Lead or the Bioinfo Team Head approves the consolidated Excel. "
              "Wet Lab may review it too, but the run does not wait for them."},
     {"id": "pdf_uploaded", "step": "8-9", "role": "primary_team",
      "title": "Consolidated PDF upload",
      "desc": "Consolidated PDF (all details from the Excel in report format) uploaded for final approval."},
     {"id": "pdf_head_review", "step": "10", "roles": HEAD_ROLES,
      "title": "Consolidated PDF approval",
-     "desc": "Either the Primary Team Head or the Bioinfo Team Head approves the consolidated PDF. "
+     "desc": "Either the Primary Team Lead or the Bioinfo Team Head approves the consolidated PDF. "
              "Wet Lab may review it too, but the run does not wait for them."},
     {"id": "completed", "step": "11", "role": None,
      "title": "Samples approved, moved to Tertiary team for analysis",
