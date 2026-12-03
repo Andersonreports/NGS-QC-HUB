@@ -21,7 +21,7 @@ const COLUMNS = [
   { key: "number_of_samples", label: "Number of samples", editable: true, numeric: true },
   { key: "rawdata_backup_drive", label: "Radata Backup drive", editable: true },
   { key: "data_received", label: "Data_received" },
-  { key: "shared_to_exome_group", label: "shared to exome group", editable: true },
+  { key: "shared_to_exome_group", label: "inform to wetlab", editable: true },
   { key: "output_backup_drive", label: "Output Backup drive", editable: true },
   { key: "done_by", label: "Done by", editable: true },
 ];

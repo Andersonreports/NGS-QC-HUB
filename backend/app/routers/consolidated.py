@@ -6,12 +6,17 @@ workbook to the existing `advance_run` handler as if it had been uploaded direct
 everything after it (history, notifications, ingest, approvals, PDF…) is unchanged.
 """
 import asyncio
+import hashlib
 import io
 import json
+import re
 from collections import defaultdict
+from datetime import datetime
 from pathlib import Path
 from typing import List, Optional
 
+import openpyxl
+from openpyxl.styles import Alignment, Font
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
 from fastapi.responses import Response
 from pydantic import BaseModel
@@ -23,6 +28,8 @@ from .. import models
 from ..config import MAX_UPLOAD_BYTES, uploads_dir
 from ..database import get_db
 from ..deps import get_current_user, require_role
+from ..fastp_scripts import ANALYSES as FASTP_ANALYSES, SCRIPTS as FASTP_SCRIPTS
+from ..fastp_scripts import thresholds as FT
 from ..workflow import STAGE_INDEX
 from . import runs as runs_router
 
@@ -99,6 +106,10 @@ def _data(d: models.ConsolidatedDraft) -> dict:
     data.setdefault("review", {})
     data.setdefault("done", {})
     data.setdefault("hs_files", [])
+    data.setdefault("hs_notes", {})  # {sample_id: {status, review}} typed by hand in the HS Metrics table
+    data.setdefault("only_processed", False)  # Fastp finished partially: later stages / submit cover only samples with Fastp data
+    data.setdefault("fastp_review", {})  # {sample_id: review text} — survives re-uploads
+    data.setdefault("fastp_html", {})  # {file name: {sha, size, status, sample_id, genid, values, ...}}
     return data
 
 
@@ -128,6 +139,14 @@ async def _read_upload(f: UploadFile) -> bytes:
     if not raw:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, f"{f.filename} is empty")
     return raw
+
+
+def _eff(al: dict, data: dict) -> dict:
+    """The samples the later stages and the submitted workbook cover. Normally all of them; once Fastp was
+    finished partially, only those that have Fastp data (the rest are left out until their reports arrive)."""
+    if not data.get("only_processed"):
+        return al
+    return {**al, "samples": [s for s in al["samples"] if data["fastp"].get(s["sample_id"])]}
 
 
 def _stage_errors(stage: str, al: dict, data: dict) -> tuple[list, list]:
@@ -169,6 +188,11 @@ def _invalidate(data: dict, *stages: str):
         data["done"]["checklist"] = False
 
 
+def _review_text(v) -> str:
+    """The review is typed text; empty means still pending. (Older 'pending' marks count as empty.)"""
+    return "" if not v or v == "pending" else str(v)
+
+
 def _state(run: models.Run, d: models.ConsolidatedDraft) -> dict:
     al = _samples(d)
     data = _data(d)
@@ -176,14 +200,18 @@ def _state(run: models.Run, d: models.ConsolidatedDraft) -> dict:
     ordered = C.ordered_samples(samples, data["sample_info"])
     stages = {}
     for sid in C.STAGE_IDS:
-        errors, warnings = _stage_errors(sid, al, data)
+        errors, warnings = _stage_errors(sid, al if sid == "fastp" else _eff(al, data), data)
         stages[sid] = {
             "id": sid, "title": C.STAGE_TITLES[sid], "status": _status(sid, data),
             "errors": errors if _has_data(sid, data) or sid == "checklist" else [],
             "warnings": warnings,
             "can_complete": not errors,
+            # Fastp finished while some samples are still waiting for their reports.
+            "partial": sid == "fastp" and bool(data["done"].get(sid)) and bool(data["only_processed"]) and bool(errors),
         }
     hs_labels = C.hs_metric_labels()
+    fp_analysis = data.get("fastp_analysis") or "exome"
+    fp_cfg = FT.load(fp_analysis)  # AFTER-fastp status uses the active configuration of this analysis type
     out = {
         "run_number": run.run_number,
         "run_stage": run.current_stage,
@@ -207,6 +235,8 @@ def _state(run: models.Run, d: models.ConsolidatedDraft) -> dict:
             "gen_id": data["sample_info"].get(s["sample_id"], {}).get("gen_id"),
             **{part: {f: (data["fastp"].get(s["sample_id"], {}).get(part) or {}).get(f) for f in C.FASTP_PARTS}
                for part in ("before", "after")},
+            "status": FT.evaluate(fp_cfg, data["fastp"].get(s["sample_id"], {}).get("after") or {}),
+            "review": _review_text(data["fastp_review"].get(s["sample_id"])),
         } for s in ordered],
         "checklist_columns": ["S.No", "Anderson_ID", "Sample_Name", "Test", "TAT", "Gen_ID", "Gender_TRF", "Gender_IGV",
                               "Before Data", "After Data", "Q30", "1X", "20X", "ITDose status", "Repeat Expansion", "Status", "Review"],
@@ -224,17 +254,25 @@ def _state(run: models.Run, d: models.ConsolidatedDraft) -> dict:
         "hs_files": data["hs_files"],
         "hs_metric_labels": [l for l in hs_labels if l != C.HS_FORMULA_METRIC],
         "hs_values": {sid: m for sid, m in data["hs"].items()},
+        "hs_notes": data["hs_notes"],
+        "fastp_html": _html_summary(data),
+        "fastp_thresholds": {"analysis": fp_analysis, "config": fp_cfg},
     }
     return out
 
 
 def _require_complete(al: dict, data: dict):
     """Re-validates every stage from scratch (never trusts the stored 'done' flags alone)."""
+    al = _eff(al, data)
+    if not al["samples"]:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Cannot generate yet — no sample has Fastp data")
     pending = []
     for sid in C.STAGE_IDS:
         errs, _ = _stage_errors(sid, al, data)
+        if sid == "fastp":  # samples still waiting for Fastp are simply left blank in the workbook
+            errs = [e for e in errs if not e.endswith(": no Fastp data")]
         if errs or not data["done"].get(sid):
-            pending.append(f"{C.STAGE_TITLES[sid]}" + (f": {errs[0]}" if errs else " is not marked completed"))
+            pending.append(f"{C.STAGE_TITLES[sid]}" + (f": {errs[0]}" + (f" (and {len(errs) - 1} more)" if len(errs) > 1 else "") if errs else " is not marked completed"))
     if pending:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Cannot generate yet — " + "; ".join(pending))
 
@@ -243,13 +281,14 @@ def _generate(run: models.Run, d: models.ConsolidatedDraft):
     al = _samples(d)
     data = _data(d)
     _require_complete(al, data)
+    # Every sample stays in the workbook; those whose Fastp data has not arrived yet are left blank there.
     ordered = C.ordered_samples(al["samples"], data["sample_info"])
     xlsx, preview, _ = C.build_workbook(
         d.standard_al_path, ordered, data["sample_info"], data["fastp"], data["hs"], data["tat"],
         al.get("run_label"), al.get("platform"), run.run_number,
         review=data["review"],
     )
-    problems = C.validate_generated(xlsx, ordered)
+    problems = C.validate_generated(xlsx, ordered, frozenset(s["sample_id"] for s in ordered if not data["fastp"].get(s["sample_id"])))
     if problems:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "The generated workbook failed validation: " + "; ".join(problems))
     return xlsx, preview
@@ -345,6 +384,31 @@ def download_standard_al(run_number: str, db: Session = Depends(get_db),
 # --------------------------------------------------------------------------- builder (Primary Team)
 
 primary = require_role("primary_team")
+FT_ROLES = require_role("primary_team", "primary_head", "bioinfo_head")  # may view / change Fastp thresholds
+
+
+@overview_router.get("/fastp-thresholds/{analysis}")
+def get_fastp_thresholds(analysis: str, user: models.User = Depends(FT_ROLES)):
+    cfg = FT.load(analysis)
+    if cfg is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, f"'{analysis}' has no threshold configuration")
+    return {"analysis": analysis, "config": cfg, "defaults": FT.defaults(analysis), **FT.meta(analysis)}
+
+
+class FastpThresholdBody(BaseModel):
+    config: dict
+
+
+@overview_router.put("/fastp-thresholds/{analysis}")
+def save_fastp_thresholds(analysis: str, body: FastpThresholdBody, user: models.User = Depends(FT_ROLES)):
+    """Validates, then saves. Every sample's status is derived from the active configuration, so the
+    new thresholds apply to all runs the next time their table is loaded."""
+    cfg, errors = FT.validate_and_build(analysis, body.config)
+    if errors:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
+                            {"message": "These thresholds cannot be saved yet.", "details": errors[:50]})
+    FT.save(analysis, cfg, user.full_name)
+    return {"analysis": analysis, "config": FT.load(analysis), "defaults": FT.defaults(analysis), **FT.meta(analysis)}
 
 
 @router.get("")
@@ -469,6 +533,180 @@ async def upload_fastp(run_number: str, files: List[UploadFile] = File(...), db:
     return {"matched": len(result), "notes": notes, "state": _state(run, d)}
 
 
+# ---- Fastp from HTML reports: upload in any number of batches, then run the analysis script ----
+
+def _html_summary(data: dict) -> dict:
+    return {
+        "analyses": FASTP_ANALYSES,
+        "files": [{k: m.get(k) for k in ("name", "size", "status", "sample_id", "genid", "message", "uploaded_at", "uploaded_by")}
+                  for m in sorted(data["fastp_html"].values(), key=lambda m: m["name"].lower())],
+    }
+
+
+def _html_dir(run: models.Run) -> Path:
+    p = uploads_dir() / run.run_number / "fastp_html"
+    p.mkdir(parents=True, exist_ok=True)
+    return p
+
+
+@router.post("/stages/fastp/html/upload")
+async def upload_fastp_html(run_number: str, files: List[UploadFile] = File(...), db: Session = Depends(get_db),
+                            user: models.User = Depends(primary)):
+    """Adds one batch of fastp .html reports to the run. Earlier batches are kept; a file with the
+    same name replaces the old one (when its content differs); identical content is skipped."""
+    run = _run(db, run_number)
+    _editable(run)
+    d = _draft(db, run)
+    data = _data(d)
+    store = data["fastp_html"]
+    folder = _html_dir(run)
+    added = replaced = 0
+    notes: list[str] = []
+    for f in files:
+        name = Path(f.filename or "report.html").name
+        if Path(name).suffix.lower() not in (".html", ".htm"):
+            notes.append(f"{name}: not an .html file — skipped")
+            continue
+        raw = await _read_upload(f)
+        sha = hashlib.sha256(raw).hexdigest()
+        same = next((m["name"] for m in store.values() if m["sha"] == sha), None)
+        if same:
+            notes.append(f"{name}: identical to '{same}' already uploaded — skipped")
+            continue
+        (folder / name).write_bytes(raw)
+        if name in store:
+            replaced += 1
+        else:
+            added += 1
+        store[name] = {"name": name, "sha": sha, "size": len(raw), "status": "uploaded", "sample_id": None,
+                       "genid": None, "message": None, "values": None,
+                       "uploaded_at": datetime.utcnow().isoformat(), "uploaded_by": user.full_name}
+    _save(db, d, data, user)
+    return {"added": added, "replaced": replaced, "notes": notes[:60], "state": _state(run, d)}
+
+
+class FastpHtmlRun(BaseModel):
+    analysis: str
+    reprocess: bool = False  # also re-run files that were already processed
+
+
+@router.post("/stages/fastp/html/process")
+def process_fastp_html(run_number: str, body: FastpHtmlRun, db: Session = Depends(get_db),
+                       user: models.User = Depends(primary)):
+    """Runs the chosen analysis script over the uploaded HTML reports that are still waiting and
+    merges the results into the Fastp data; samples processed earlier are left as they were."""
+    script = FASTP_SCRIPTS.get(body.analysis)
+    if script is None:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "This analysis type is not available yet")
+    run = _run(db, run_number)
+    _editable(run)
+    d = _draft(db, run)
+    data = _data(d)
+    if not data["sample_info"] or not any(v.get("gen_id") for v in data["sample_info"].values()):
+        raise HTTPException(status.HTTP_400_BAD_REQUEST,
+                            "Fill in the Sample Info stage (Gen_IDs) first — fastp reports are matched to samples by Gen_ID.")
+    samples = _samples(d)["samples"]
+    sids = [s["sample_id"] for s in samples]
+    gens = {data["sample_info"].get(sid, {}).get("gen_id"): sid for sid in sids if data["sample_info"].get(sid, {}).get("gen_id")}
+    store = data["fastp_html"]
+    folder = _html_dir(run)
+    todo = [m for m in store.values() if body.reprocess or m["status"] in ("uploaded", "error", "unmatched")]
+    for m in sorted(todo, key=lambda m: m["uploaded_at"]):
+        stem = re.sub(r"(_fastp)?$", "", Path(m["name"]).stem, flags=re.I)
+        m["genid"] = stem
+        try:
+            vals = script((folder / m["name"]).read_bytes())
+        except Exception as e:  # a bad report must not stop the rest of the batch
+            m.update(status="error", sample_id=None, values=None, message=str(e) or "Could not be read")
+            continue
+        sid = gens.get(C.match_sample(m["name"], list(gens))) or C.match_sample(m["name"], sids)
+        if not sid:
+            m.update(status="unmatched", sample_id=None, values=vals,
+                     message="File name has no Gen_ID or Sample_ID of this run")
+            continue
+        m.update(status="processed", sample_id=sid, values=vals, message=None)
+    # One report per sample: when several match, the most recently uploaded wins.
+    latest: dict[str, dict] = {}
+    for m in sorted(store.values(), key=lambda m: m["uploaded_at"]):
+        if m["status"] in ("processed", "superseded") and m.get("sample_id"):
+            if m["sample_id"] in latest:
+                latest[m["sample_id"]].update(status="superseded", message=f"Replaced by {m['name']}")
+            latest[m["sample_id"]] = m
+            m.update(status="processed", message=None)
+    for sid, m in latest.items():
+        data["fastp"][sid] = {part: {"reads": m["values"][part]["reads"], "size": m["values"][part]["size"],
+                                     "q30": f"({m['values'][part]['q30']})"} for part in ("before", "after")}
+    data["fastp_analysis"] = body.analysis
+    _invalidate(data, "fastp")
+    _save(db, d, data, user)
+    return {"processed": sum(1 for m in todo if m["status"] == "processed"),
+            "failed": sum(1 for m in todo if m["status"] in ("error", "unmatched")), "state": _state(run, d)}
+
+
+@router.get("/stages/fastp/html/download")
+def download_fastp_html(run_number: str, db: Session = Depends(get_db), user: models.User = Depends(primary)):
+    """The final Fastp Excel built from every HTML report processed so far (same layout the
+    Exome script writes: Genid, BEFORE FASTP and AFTER FASTP groups)."""
+    run = _run(db, run_number)
+    d = _draft(db, run)
+    data = _data(d)
+    rows = [m for m in data["fastp_html"].values() if m["status"] == "processed" and m.get("values")]
+    if not rows:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "No HTML report has been processed yet")
+    order = {s["sample_id"]: i for i, s in enumerate(C.ordered_samples(_samples(d)["samples"], data["sample_info"]))}
+    rows.sort(key=lambda m: order.get(m["sample_id"], 10 ** 9))
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Fastp"
+    ws.append(["Genid", "BEFORE FASTP", None, None, None, "AFTER FASTP", None, None, None])
+    sub = ["NUMBER OF READS", "SIZE OF READS", "Q30", "TOTAL DATA GENERATED"]
+    ws.append([None] + sub + sub)
+    ws.merge_cells("B1:E1")
+    ws.merge_cells("F1:I1")
+    ws.merge_cells("A1:A2")
+    bold, center = Font(bold=True), Alignment(horizontal="center", vertical="center")
+    for row in ws.iter_rows(min_row=1, max_row=2):
+        for c in row:
+            c.font, c.alignment = bold, center
+    for m in rows:
+        v = m["values"]
+        ws.append([m["genid"]] + [v["before"][k] for k in ("reads", "size", "q30", "total")]
+                  + [v["after"][k] for k in ("reads", "size", "q30", "total")])
+    for col, w in zip("ABCDEFGHI", (28, 18, 16, 12, 22, 18, 16, 12, 22)):
+        ws.column_dimensions[col].width = w
+    buf = io.BytesIO()
+    wb.save(buf)
+    return Response(buf.getvalue(), media_type=XLSX_TYPE,
+                    headers={"Content-Disposition": f'attachment; filename="{run.run_number}_Fastp_QC_Total_Data.xlsx"'})
+
+
+class FastpReviewRows(BaseModel):
+    rows: List[dict]  # {sample_id, review: free text; empty = pending review}
+
+
+@router.put("/stages/fastp/review")
+def save_fastp_review(run_number: str, body: FastpReviewRows, db: Session = Depends(get_db),
+                      user: models.User = Depends(primary)):
+    """Review marks are kept apart from the Fastp values, so re-uploads and re-processing never reset them."""
+    run = _run(db, run_number)
+    _editable(run)
+    d = _draft(db, run)
+    data = _data(d)
+    ids = {s["sample_id"] for s in _samples(d)["samples"]}
+    for row in body.rows:
+        sid, val = row.get("sample_id"), str(row.get("review") or "").strip()
+        if sid not in ids:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, f"Unknown sample '{sid}'")
+        if len(val) > 500:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, "The review text is limited to 500 characters")
+        if val:
+            data["fastp_review"][sid] = val
+        else:
+            data["fastp_review"].pop(sid, None)
+    _save(db, d, data, user)
+    return _state(run, d)
+
+
 class TatRows(BaseModel):
     rows: List[dict]  # {sample_id, tat}
 
@@ -512,10 +750,28 @@ def save_hs(run_number: str, body: HsRows, db: Session = Depends(get_db), user: 
     data = _data(d)
     ids = {s["sample_id"] for s in _samples(d)["samples"]}
     known = set(C.hs_metric_labels()) - {C.HS_FORMULA_METRIC}
+    touched = False
     for row in body.rows:
         sid = row.get("sample_id")
         if sid not in ids:
             raise HTTPException(status.HTTP_400_BAD_REQUEST, f"Unknown sample '{sid}'")
+        for field in ("status", "review"):
+            if field in row:
+                t = str(row.get(field) or "").strip()
+                if len(t) > 500:
+                    raise HTTPException(status.HTTP_400_BAD_REQUEST, f"The {field} text is limited to 500 characters")
+                note = data["hs_notes"].setdefault(sid, {})
+                if t:
+                    note[field] = t
+                else:
+                    note.pop(field, None)
+                if not note:
+                    data["hs_notes"].pop(sid, None)
+            elif not row.get("metrics"):
+                continue
+        if not row.get("metrics"):
+            continue
+        touched = True
         cur = data["hs"].setdefault(sid, {})
         for k, v in (row.get("metrics") or {}).items():
             if k not in known:
@@ -527,7 +783,8 @@ def save_hs(run_number: str, body: HsRows, db: Session = Depends(get_db), user: 
                 cur[k] = v
         if not cur:
             data["hs"].pop(sid, None)
-    _invalidate(data, "hs_metrics")
+    if touched:
+        _invalidate(data, "hs_metrics")
     _save(db, d, data, user)
     return _state(run, d)
 
@@ -578,6 +835,11 @@ def clear_stage(run_number: str, stage: str, db: Session = Depends(get_db), user
     if not key:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Unknown stage")
     data[key] = {}
+    if stage == "fastp":
+        data["fastp_review"] = {}
+    if stage == "fastp":  # the HTML files stay; they simply go back to "waiting to be processed"
+        for m in data["fastp_html"].values():
+            m.update(status="uploaded", sample_id=None, message=None, values=None)
     if stage == "checklist":
         data["review"] = {}
     if stage == "hs_metrics":
@@ -588,16 +850,28 @@ def clear_stage(run_number: str, stage: str, db: Session = Depends(get_db), user
 
 
 @router.post("/stages/{stage}/complete")
-def complete_stage(run_number: str, stage: str, db: Session = Depends(get_db), user: models.User = Depends(primary)):
+def complete_stage(run_number: str, stage: str, partial: bool = False, db: Session = Depends(get_db),
+                   user: models.User = Depends(primary)):
+    """`partial` (Fastp only): finish the stage while some samples still have no Fastp data — their
+    reports are added later. Values that are present must still be valid. The final submit re-checks
+    every stage from scratch, so it still needs every sample's Fastp data."""
     run = _run(db, run_number)
     _editable(run)
     d = _draft(db, run)
     al, data = _samples(d), _data(d)
-    errors, _ = _stage_errors(stage, al, data)
+    # Fastp is judged on every sample (so it can only be completed fully when none is missing); the later
+    # stages on the samples being submitted.
+    errors, _ = _stage_errors(stage, al if stage == "fastp" else _eff(al, data), data)
+    if partial and stage == "fastp":
+        errors = [e for e in errors if not e.endswith(": no Fastp data")]
+        if not any(data["fastp"].get(s["sample_id"]) for s in al["samples"]):
+            errors = ["Add Fastp values for at least one sample first."]
     if errors:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
                             {"message": f"'{C.STAGE_TITLES[stage]}' cannot be completed yet.", "details": errors[:50]})
     data["done"][stage] = True
+    if stage == "fastp":
+        data["only_processed"] = bool(partial)
     _save(db, d, data, user)
     return _state(run, d)
 

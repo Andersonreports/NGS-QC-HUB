@@ -20,7 +20,7 @@ router = APIRouter(prefix="/api/reports", tags=["reports"])
 # the reference report format 1:1. The monthly report is just that one row from every
 # run transferred that month, stacked into one table, plus a totals row.
 TITLE = "Sno", "Run", "Number of samples", \
-    "Radata Backup drive", "Data_received", "shared to exome group", \
+    "Radata Backup drive", "Data_received", "inform to wetlab", \
     "Output Backup drive", "Done by"
 
 

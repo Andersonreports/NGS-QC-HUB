@@ -74,7 +74,7 @@ export default function TopBar({
 
             <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1 md:flex-none">
               <div className="text-left min-w-0">
-                <div className="text-[0.95rem] min-[420px]:text-base sm:text-xl lg:text-[1.35rem] font-black tracking-tight leading-tight sm:leading-none truncate bg-gradient-to-r from-white via-white to-accent-200 bg-clip-text text-transparent drop-shadow-sm">Germline Exome QC Hub</div>
+                <div className="text-[0.95rem] min-[420px]:text-base sm:text-xl lg:text-[1.35rem] font-black tracking-tight leading-tight sm:leading-none truncate bg-gradient-to-r from-white via-white to-accent-200 bg-clip-text text-transparent drop-shadow-sm">Germline QC Hub</div>
                 <div className="hidden min-[420px]:flex items-center gap-1.5 mt-1 sm:mt-1.5 min-w-0">
                   <span className="w-1.5 h-1.5 rounded-full bg-accent-400 shrink-0 shadow-[0_0_8px_rgb(232_113_47)]" />
                   <span className="text-[9px] sm:text-[10px] font-bold uppercase tracking-[0.16em] text-brand-100/90 truncate">

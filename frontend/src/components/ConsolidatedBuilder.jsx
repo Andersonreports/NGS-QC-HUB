@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { api, downloadGeneratedConsolidated, downloadStageExcel, downloadStandardAl } from "../api";
+import { api, downloadFastpHtmlExcel, downloadGeneratedConsolidated, downloadStageExcel, downloadStandardAl } from "../api";
 import { Alert, Icon, Spinner, formatDateTime } from "./ui";
 import { BuildNavContext } from "../buildNav";
 import { useFileDrop } from "../dropFiles";
@@ -231,7 +231,7 @@ export function RawStep({ run, onDone, uploadForm }) {
 const STEPS = [
   { id: "sample_info", n: 1, label: "Sample Info" },
   { id: "fastp", n: 2, label: "Primary QC (Fastp)" },
-  { id: "checklist", n: 3, label: "Gender Checklist" },
+  { id: "checklist", n: 3, label: "Gender" },
   { id: "hs_metrics", n: 4, label: "HS Metrics" },
   { id: "review", n: 5, label: "Review & submit" },
 ];
@@ -666,20 +666,24 @@ function SampleInfoStage({ state, setState, runNumber, continueRef }) {
     });
   };
 
-  // Overview: total samples, count per Test value, and POC / AF / CUS counts (from sample name / Anderson ID).
+  // Overview: total samples, count per Test value, and POC / AF / CVS / PB counts (from sample name / Anderson ID).
   const testCounts = {};
   state.samples.forEach((s) => {
     const t = String(val(s.sample_id, "test") ?? "").trim();
     if (t) testCounts[t] = (testCounts[t] || 0) + 1;
   });
+  const hasTag = (s, tag) =>
+    new RegExp(`(^|[^a-z])${tag}([^a-z]|$)`, "i").test(`${s.sample_name ?? ""} ${s.anderson_id ?? ""}`);
+  // PB = every sample that isn't tagged POC / AF / CVS.
   const typeCount = (tag) => state.samples.filter((s) =>
-    new RegExp(`(^|[^a-z])${tag}([^a-z]|$)`, "i").test(`${s.sample_name ?? ""} ${s.anderson_id ?? ""}`)).length;
+    tag === "pb" ? !["poc", "af", "cvs"].some((t) => hasTag(s, t)) : hasTag(s, tag)).length;
   const total = state.samples.length;
   const testList = Object.entries(testCounts).sort((a, b) => b[1] - a[1]);
   const TYPE_TILES = [
-    { tag: "poc", label: "POC", bar: "bg-emerald-500", text: "text-emerald-700", bg: "bg-emerald-50 border-emerald-100" },
     { tag: "af", label: "AF", bar: "bg-amber-500", text: "text-amber-700", bg: "bg-amber-50 border-amber-100" },
-    { tag: "cus", label: "CUS", bar: "bg-violet-500", text: "text-violet-700", bg: "bg-violet-50 border-violet-100" },
+    { tag: "cvs", label: "CVS", bar: "bg-violet-500", text: "text-violet-700", bg: "bg-violet-50 border-violet-100" },
+    { tag: "pb", label: "PB", bar: "bg-sky-500", text: "text-sky-700", bg: "bg-sky-50 border-sky-100" },
+    { tag: "poc", label: "POC", bar: "bg-emerald-500", text: "text-emerald-700", bg: "bg-emerald-50 border-emerald-100" },
   ];
 
   return (
@@ -716,7 +720,12 @@ function SampleInfoStage({ state, setState, runNumber, continueRef }) {
               <tr key={s.sample_id} className="hover:bg-slate-50">
                 <td className={`${TD} text-slate-400 tabular-nums`}>{i + 1}</td>
                 <td className={`${TD} font-mono text-xs whitespace-nowrap`}>{s.sample_id}</td>
-                <td className={`${TD} text-xs min-w-[14rem]`}>{s.sample_name}</td>
+                <td className={`${TD} text-xs min-w-[14rem]`}>
+                  {s.sample_name}
+                  {TYPE_TILES.filter((t) => t.tag !== "pb" && hasTag(s, t.tag)).map((t) => (
+                    <span key={t.tag} className={`ml-1.5 inline-block rounded-full border px-1.5 py-px align-middle text-[10px] font-bold ${t.text} ${t.bg}`}>{t.label}</span>
+                  ))}
+                </td>
                 <td className={`${TD} font-mono text-xs`}>{s.anderson_id}</td>
                 {fields.map((f) => (
                   <td key={f.key} className={TD}>
@@ -748,10 +757,323 @@ function totalGb(reads, size) {
   }
 }
 
+const HTML_STATUS = {
+  uploaded: ["Waiting", "bg-amber-100 text-amber-800"],
+  processed: ["Processed", "bg-emerald-100 text-emerald-800"],
+  error: ["Error", "bg-red-100 text-red-800"],
+  unmatched: ["No sample match", "bg-red-100 text-red-800"],
+  superseded: ["Replaced", "bg-slate-100 text-slate-600"],
+};
+const ANALYSIS_BLURB = { exome: "Exome fastp reports", genome: "Whole-genome reports", mito: "Mitochondrial reports" };
+
+/** Fastp from HTML reports: upload in as many batches as needed, pick the analysis type, run its script. */
+function FastpHtmlPanel({ state, setState, runNumber, ctl, canEdit }) {
+  const [progress, setProgress] = useState(null); // null | 0..1
+  const [open, setOpen] = useState(true);
+  const html = state.fastp_html || { analyses: [], files: [] };
+  const files = html.files;
+  const waiting = files.filter((f) => ["uploaded", "error", "unmatched"].includes(f.status));
+  const processed = files.filter((f) => f.status === "processed").length;
+  const ready = (r) => ["before", "after"].every((p) => ["reads", "size", "q30"].every((f) => r[p][f]));
+  const done = state.fastp.filter(ready);
+  const pending = state.fastp.filter((r) => !ready(r));
+  const busy = ctl.busy === "html-upload" || ctl.busy === "html-process";
+
+  const upload = (list) => ctl.run("html-upload", async () => {
+    setProgress(0);
+    try {
+      const r = await api.consolidated.uploadFastpHtml(runNumber, list, setProgress);
+      setState(r.state);
+      ctl.setNotes([`${r.added} new, ${r.replaced} replaced.`, ...r.notes]);
+    } finally { setProgress(null); }
+  });
+  const analyse = (analysis) => ctl.run("html-process", async () => {
+    const r = await api.consolidated.processFastpHtml(runNumber, analysis);
+    setState(r.state);
+    const notes = [`${r.processed} report${r.processed === 1 ? "" : "s"} processed${r.failed ? `, ${r.failed} need attention` : ""}.`];
+    const left = r.state.fastp.filter((x) => !ready(x)).length;
+    if (left > 0) {
+      notes.push(`${left} sample${left === 1 ? " is" : "s are"} still pending — upload their HTML files when ready.`);
+    } else {
+      try {
+        setState(await api.consolidated.complete(runNumber, "fastp"));
+        notes.push("Saved automatically.");
+      } catch (e) {
+        notes.push(`Not complete yet: ${e.message}`);
+      }
+    }
+    ctl.setNotes(notes);
+  });
+
+  if (!canEdit && files.length === 0) return null;
+  return (
+    <div className="rounded-xl border border-slate-200 bg-white shadow-sm overflow-hidden">
+      <button type="button" className="w-full flex items-center justify-between gap-3 px-4 py-3 bg-gradient-to-r from-slate-50 to-white text-left" onClick={() => setOpen((o) => !o)}>
+        <span className="flex items-center gap-3">
+          <span className="grid h-9 w-9 place-items-center rounded-lg bg-brand-50 text-brand-800"><Icon name="file" size={16} /></span>
+          <span className="leading-tight">
+            <span className="block text-sm font-semibold text-slate-800">Build from fastp HTML reports</span>
+            <span className="block text-xs text-slate-500">
+              {files.length ? `${files.length} file${files.length === 1 ? "" : "s"} uploaded · ${processed} processed · ${waiting.length} waiting` : "Upload the HTML reports, then choose the analysis type"}
+            </span>
+          </span>
+        </span>
+        <Icon name="chevronDown" size={16} className={`text-slate-400 transition ${open ? "rotate-180" : ""}`} />
+      </button>
+      {open && (
+        <div className="p-4 space-y-4 border-t border-slate-100">
+          {canEdit && (
+            <div className="max-w-xl mx-auto w-full">
+              <DropZone compact multiple accept=".html,.htm" disabled={busy}
+                title={files.length ? "Add more HTML files" : "Upload fastp HTML files"}
+                hint={files.length ? "Upload the balance samples whenever they are ready — earlier files are kept." : "40 or more at once is fine. You can add the remaining samples later in another batch."}
+                onFiles={upload} />
+              {progress !== null && (
+                <div className="mt-3" role="progressbar" aria-valuenow={Math.round(progress * 100)} aria-valuemin={0} aria-valuemax={100}>
+                  <div className="flex justify-between text-xs text-slate-600 mb-1"><span>Uploading…</span><span>{Math.round(progress * 100)}%</span></div>
+                  <div className="h-2 rounded-full bg-slate-200 overflow-hidden"><div className="h-full bg-brand-600 transition-all" style={{ width: `${progress * 100}%` }} /></div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {files.length > 0 && (
+            <>
+              <div>
+                <p className="text-xs font-semibold uppercase tracking-wide text-slate-500 mb-2">Analysis type</p>
+                <div className="grid gap-3 sm:grid-cols-3">
+                  {html.analyses.map((a) => {
+                    const on = a.available;
+                    return (
+                      <button key={a.id} type="button" disabled={!on || !canEdit || busy || waiting.length === 0}
+                        title={!on ? "Coming soon" : waiting.length === 0 ? "No files waiting — upload more HTML files" : `Run the ${a.label} script on ${waiting.length} file(s)`}
+                        onClick={() => analyse(a.id)}
+                        className={`relative text-left rounded-xl border-2 px-4 py-4 transition ${on
+                          ? "border-brand-600 bg-gradient-to-br from-brand-50 to-white shadow-sm hover:shadow-md disabled:opacity-70 disabled:hover:shadow-sm"
+                          : "border-slate-200 bg-slate-50 text-slate-400 cursor-not-allowed"}`}>
+                        <span className="flex items-center gap-2">
+                          <span className={`grid h-9 w-9 place-items-center rounded-lg ${on ? "bg-brand-600 text-white" : "bg-slate-200 text-slate-400"}`}>
+                            {ctl.busy === "html-process" && on ? <Spinner /> : <Icon name="dna" size={18} />}
+                          </span>
+                          <span className={`text-base font-bold ${on ? "text-slate-900" : "text-slate-400"}`}>{a.label}</span>
+                        </span>
+                        <span className="mt-2 block text-xs">{ANALYSIS_BLURB[a.id]}</span>
+                        {on ? (
+                          <span className="mt-2 inline-block rounded-full bg-brand-600 px-2.5 py-0.5 text-xs font-semibold text-white">
+                            {waiting.length ? `Run on ${waiting.length} waiting file${waiting.length === 1 ? "" : "s"}` : "Up to date"}
+                          </span>
+                        ) : (
+                          <span className="mt-2 inline-block rounded-full bg-slate-200 px-2.5 py-0.5 text-xs font-semibold text-slate-500">Coming Soon</span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="grid gap-3 md:grid-cols-2">
+                <div className="rounded-lg border border-emerald-200 bg-emerald-50/50 p-3">
+                  <p className="text-sm font-semibold text-emerald-800">{done.length} sample{done.length === 1 ? "" : "s"} completed</p>
+                  <p className="mt-1 text-xs text-emerald-900/80 max-h-20 overflow-auto font-mono">{done.map((r) => r.gen_id || r.sample_id).join(", ") || "—"}</p>
+                </div>
+                <div className="rounded-lg border border-amber-200 bg-amber-50/50 p-3">
+                  <p className="text-sm font-semibold text-amber-800">{pending.length} sample{pending.length === 1 ? "" : "s"} pending</p>
+                  <p className="mt-1 text-xs text-amber-900/80 max-h-20 overflow-auto font-mono">{pending.map((r) => r.gen_id || r.sample_id).join(", ") || "All samples have Fastp data"}</p>
+                </div>
+              </div>
+
+              <div className="border border-slate-200 rounded-lg overflow-auto max-h-64">
+                <table className="w-full text-sm">
+                  <thead className="sticky top-0 bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
+                    <tr><th className={TH}>File</th><th className={TH}>Sample</th><th className={TH}>Status</th></tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {files.map((f) => {
+                      const [label, cls] = HTML_STATUS[f.status] || [f.status, "bg-slate-100 text-slate-600"];
+                      return (
+                        <tr key={f.name}>
+                          <td className={`${TD} font-mono text-xs`}>{f.name}</td>
+                          <td className={`${TD} font-mono text-xs`}>{f.sample_id || "—"}</td>
+                          <td className={TD}>
+                            <span className={`inline-block rounded-full px-2.5 py-0.5 text-xs font-semibold ${cls}`}>{label}</span>
+                            {f.message && <span className="ml-2 text-xs text-slate-500">{f.message}</span>}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+
+              <div className="flex justify-end">
+                <button type="button" className="btn-ghost" disabled={processed === 0 || ctl.busy === "html-download"}
+                  onClick={() => ctl.run("html-download", () => downloadFastpHtmlExcel(runNumber))}>
+                  <Icon name="download" size={15} /> Download final Excel
+                </button>
+              </div>
+            </>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+const ROW_TINT = { green: "bg-emerald-50/70", yellow: "bg-yellow-50", red: "bg-red-50", grey: "bg-slate-50" };
+const CHIP = {
+  green: "bg-emerald-100 text-emerald-800", yellow: "bg-yellow-100 text-yellow-800",
+  red: "bg-red-100 text-red-800", grey: "bg-slate-200 text-slate-700",
+};
+
+/** Status of one sample from its AFTER-fastp values (colour-coded; hover for the per-parameter result). */
+function StatusChip({ status, config }) {
+  if (!status) return <span className="text-xs text-slate-400">—</span>;
+  const tierLabel = (k) => config?.tiers.find((t) => t.key === k)?.label.replace(/ Threshold$/, "") || "Undefined";
+  const why = config ? config.parameters.filter((p) => status.details[p.key]).map((p) => `${p.label}: ${tierLabel(status.details[p.key])}`).join("\n") : "";
+  return <span title={why} className={`inline-block rounded-full px-2.5 py-0.5 text-xs font-semibold ${CHIP[status.color] || CHIP.grey}`}>{status.label}</span>;
+}
+
+function FastpFilters({ state, fStatus, setFStatus, fReview, setFReview, shown, onConfigure }) {
+  const tiers = state.fastp_thresholds?.config?.tiers || [];
+  const sel = "rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs font-medium";
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+      <div className="flex flex-wrap items-center gap-3 text-xs text-slate-600">
+        <Icon name="filter" size={14} className="text-slate-400" />
+        <label className="flex items-center gap-1.5">Status
+          <select className={sel} value={fStatus} onChange={(e) => setFStatus(e.target.value)}>
+            <option value="all">All</option>
+            {tiers.map((t) => <option key={t.key} value={t.key}>{t.label}</option>)}
+            <option value="undefined">Undefined</option>
+          </select>
+        </label>
+        <label className="flex items-center gap-1.5">Review
+          <select className={sel} value={fReview} onChange={(e) => setFReview(e.target.value)}>
+            <option value="all">All</option>
+            <option value="reviewed">Reviewed (has text)</option>
+            <option value="pending">Pending Review (empty)</option>
+          </select>
+        </label>
+        <span className="text-slate-400">{shown} of {state.fastp.length} shown</span>
+        {(fStatus !== "all" || fReview !== "all") && <button className="font-semibold text-brand-800 hover:underline" onClick={() => { setFStatus("all"); setFReview("all"); }}>Clear filters</button>}
+      </div>
+      <button type="button" className="btn-ghost !px-2.5 !py-1 !text-xs" onClick={onConfigure}><Icon name="notepadPen" size={13} /> Configure Thresholds</button>
+    </div>
+  );
+}
+
+const numText = (v) => (v === null || v === undefined ? "" : String(v));
+
+/** Edit the Exome status thresholds and rules; the server validates before anything is saved. */
+function ThresholdDialog({ analysis, onClose, onSaved }) {
+  const [data, setData] = useState(null);
+  const [form, setForm] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(null);
+  const [details, setDetails] = useState([]);
+  useEffect(() => {
+    let live = true;
+    api.fastpThresholds.get(analysis)
+      .then((d) => { if (live) { setData(d); setForm(structuredClone(d.config)); } })
+      .catch((e) => live && setError(e.message));
+    return () => { live = false; };
+  }, [analysis]);
+
+  const setTier = (pi, tk, patch) => setForm((f) => {
+    const n = structuredClone(f);
+    n.parameters[pi].tiers[tk] = { ...n.parameters[pi].tiers[tk], ...patch };
+    return n;
+  });
+  const save = async () => {
+    setBusy(true); setError(null); setDetails([]);
+    try {
+      await api.fastpThresholds.save(analysis, {
+        gap_status: form.gap_status,
+        parameters: form.parameters.map((p) => ({ key: p.key, enabled: p.enabled, tiers: p.tiers })),
+      });
+      await onSaved();
+    } catch (e) {
+      setError(e.message); setDetails(e.details || []);
+    } finally { setBusy(false); }
+  };
+  const input = "w-20 rounded-md border border-slate-300 px-2 py-1 text-sm tabular-nums focus:border-brand-600 focus:outline-none";
+
+  return createPortal(
+    <div className="fixed inset-0 z-50 grid place-items-center bg-slate-900/50 p-4" role="dialog" aria-modal="true" aria-label="Configure thresholds">
+      <div className="flex max-h-[90vh] w-full max-w-4xl flex-col rounded-2xl bg-white shadow-2xl">
+        <div className="border-b border-slate-200 px-5 py-4">
+          <h3 className="text-lg font-bold text-slate-900">Configure thresholds — Exome</h3>
+          <p className="text-sm text-slate-500">Status uses After-fastp values only. Tiers are checked top to bottom; the first range that contains the value wins. Leave a bound empty for “no limit”.
+            {data && <span className="ml-1">{data.is_default ? "Currently the reference defaults." : `Last saved by ${data.updated_by}.`}</span>}</p>
+        </div>
+        <div className="space-y-4 overflow-auto px-5 py-4">
+          {!form && !error && <div className="flex items-center gap-2 text-sm text-slate-600"><Spinner /> Loading…</div>}
+          {error && <Alert kind="error">{error}</Alert>}
+          {details.length > 0 && <ul className="list-disc space-y-0.5 rounded-lg bg-red-50 px-8 py-2 text-sm text-red-800">{details.map((d, i) => <li key={i}>{d}</li>)}</ul>}
+          {form && form.parameters.map((p, pi) => (
+            <div key={p.key} className={`rounded-xl border border-slate-200 ${p.enabled ? "" : "opacity-60"}`}>
+              <div className="flex items-center justify-between rounded-t-xl border-b border-slate-100 bg-slate-50 px-4 py-2">
+                <span className="text-sm font-semibold text-slate-800">{p.label} <span className="font-normal text-slate-500">({p.unit})</span></span>
+                <label className="flex items-center gap-1.5 text-xs text-slate-600">
+                  <input type="checkbox" checked={p.enabled} onChange={(e) => setForm((f) => { const n = structuredClone(f); n.parameters[pi].enabled = e.target.checked; return n; })} />
+                  Use for status
+                </label>
+              </div>
+              <div className="divide-y divide-slate-100">
+                {form.tiers.map((t) => {
+                  const v = p.tiers[t.key];
+                  return (
+                    <div key={t.key} className="flex flex-wrap items-center gap-x-4 gap-y-1 px-4 py-2 text-sm">
+                      <span className={`w-52 rounded-full px-2.5 py-0.5 text-xs font-semibold ${CHIP[t.color]}`}>{t.label}</span>
+                      <span className="flex items-center gap-1.5">Min
+                        <input className={input} inputMode="decimal" aria-label={`${p.label} ${t.label} minimum`} value={numText(v.min)} disabled={!p.enabled} onChange={(e) => setTier(pi, t.key, { min: e.target.value })} />
+                        <label className="flex items-center gap-1 text-xs text-slate-500"><input type="checkbox" checked={!!v.min_inclusive} disabled={!p.enabled} onChange={(e) => setTier(pi, t.key, { min_inclusive: e.target.checked })} />incl.</label>
+                      </span>
+                      <span className="flex items-center gap-1.5">Max
+                        <input className={input} inputMode="decimal" aria-label={`${p.label} ${t.label} maximum`} value={numText(v.max)} disabled={!p.enabled} onChange={(e) => setTier(pi, t.key, { max: e.target.value })} />
+                        <label className="flex items-center gap-1 text-xs text-slate-500"><input type="checkbox" checked={!!v.max_inclusive} disabled={!p.enabled} onChange={(e) => setTier(pi, t.key, { max_inclusive: e.target.checked })} />incl.</label>
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          ))}
+          {form && (
+            <div className="rounded-xl border border-slate-200 px-4 py-3 text-sm">
+              <label className="flex flex-wrap items-center gap-3">
+                <span className="font-semibold text-slate-800">If a value falls outside every range (a boundary or gap)</span>
+                <select className="rounded-lg border border-slate-300 bg-white px-2 py-1 text-sm" value={form.gap_status} onChange={(e) => setForm((f) => ({ ...f, gap_status: e.target.value }))}>
+                  <option value="undefined">Mark the sample “Undefined” (nothing is assumed)</option>
+                  {form.tiers.map((t) => <option key={t.key} value={t.key}>Treat that parameter as: {t.label}</option>)}
+                </select>
+              </label>
+              <p className="mt-1 text-xs text-slate-500">A sample’s status is its worst parameter. A Fail always wins; an undefined parameter otherwise leaves the sample Undefined.</p>
+            </div>
+          )}
+        </div>
+        <div className="flex items-center justify-between gap-2 border-t border-slate-200 px-5 py-3">
+          <button type="button" className="btn-ghost" disabled={!data || busy} onClick={() => { setForm(structuredClone(data.defaults)); setDetails([]); setError(null); }}>Reset to reference defaults</button>
+          <div className="flex gap-2">
+            <button type="button" className="btn-ghost" onClick={onClose} disabled={busy}>Cancel</button>
+            <button type="button" className="btn-primary" onClick={save} disabled={!form || busy}>{busy ? "Saving…" : "Save"}</button>
+          </div>
+        </div>
+      </div>
+    </div>,
+    document.body
+  );
+}
+
 function FastpStage({ state, setState, runNumber, continueRef }) {
   const ctl = useStage(state, setState, runNumber, "fastp");
   const [edits, setEdits] = useState({});
   const [manual, setManual] = useState(false);
+  const [fStatus, setFStatus] = useState("all");
+  const [sort, setSort] = useState({ part: null, dir: "asc" }); // sort by before/after reads
+  const [fReview, setFReview] = useState("all");
+  const [cfgOpen, setCfgOpen] = useState(false);
+  const [rDraft, setRDraft] = useState({}); // review text being typed, per sample
   const [editing, setEditing] = useState(false);
   const canEdit = state.editable;
   const locked = !canEdit || !editing;
@@ -768,22 +1090,49 @@ function FastpStage({ state, setState, runNumber, continueRef }) {
 
   // Paste a block from Excel: rows = samples, columns = before reads/size/Q30, after reads/size/Q30.
   const FP_COLS = [["before", "reads"], ["before", "size"], ["before", "q30"], ["after", "reads"], ["after", "size"], ["after", "q30"]];
+  const readsNum = (r, p) => { const n = parseFloat(String(val(r, p, "reads")).replace(/[^\d.]/g, "")); return Number.isNaN(n) ? null : n; };
+  const toggleSort = (part) => setSort((s) => (s.part !== part ? { part, dir: "asc" } : s.dir === "asc" ? { part, dir: "desc" } : { part: null, dir: "asc" }));
+  const view = sort.part
+    ? state.fastp.map((r, i) => [r, i]).sort(([a, ai], [b, bi]) => {
+        const x = readsNum(a, sort.part), y = readsNum(b, sort.part);
+        if (x === null && y === null) return ai - bi;
+        if (x === null) return 1; // empty values always last
+        if (y === null) return -1;
+        return (sort.dir === "asc" ? x - y : y - x) || ai - bi;
+      }).map(([r]) => r)
+    : state.fastp;
   const pasteBlock = (r0, c0, text) => {
     parseClipboard(text).forEach((cells, dr) => {
-      const row = state.fastp[r0 + dr];
+      const row = view[r0 + dr];
       if (!row) return;
       cells.forEach((v, dc) => { const col = FP_COLS[c0 + dc]; if (col) set(row.sample_id, col[0], col[1], normFastp(col[1], v)); });
     });
   };
 
+  const matchFilters = (r) => (fStatus === "all" || r.status?.key === fStatus) && (fReview === "all" || (fReview === "reviewed") === !!r.review.trim());
   const noGen = state.sample_info.every((r) => !r.gen_id);
   const hasData = state.fastp.some((r) => ["before", "after"].some((p) => ["reads", "size", "q30"].some((f) => r[p][f])));
   const rowReady = (r) => ["before", "after"].every((p) => ["reads", "size", "q30"].every((f) => val(r, p, f)));
   const ready = state.fastp.filter(rowReady).length;
 
+  // Balance samples may still be on their way: after a confirmation, finish the stage with the samples
+  // that have values (partial) so the next stage can start; the rest are added later.
+  const baseContinue = continueRef.current;
+  continueRef.current = async () => {
+    const pendingRows = state.fastp.filter((r) => !rowReady(r));
+    if (!state.editable || !hasData || pendingRows.length === 0) return baseContinue();
+    const list = `${pendingRows.slice(0, 8).map((r) => r.gen_id || r.sample_id).join(", ")}${pendingRows.length > 8 ? ", …" : ""}`;
+    if (!window.confirm(`${pendingRows.length} of ${state.fastp.length} samples still have no Fastp values (${list}).
+
+Save and move to the next stage anyway? You can come back to add the remaining HTML files later; the final Excel can only be submitted once every sample has Fastp values.`)) return false;
+    if (dirty && !(await save())) return false;
+    return ctl.run("complete", async () => setState(await api.consolidated.complete(runNumber, "fastp", true)));
+  };
+
   return (
     <StageShell ctl={ctl} title="2. Primary QC (Fastp)">
       {noGen && <Alert kind="warn">Go back to step 1 and add the Gen_IDs first — fastp files are matched to samples by Gen_ID.</Alert>}
+      <FastpHtmlPanel state={state} setState={setState} runNumber={runNumber} ctl={ctl} canEdit={canEdit} />
       {!hasData && !manual && !dirty ? (
         <>
           <div className="max-w-xl mx-auto">
@@ -799,6 +1148,10 @@ function FastpStage({ state, setState, runNumber, continueRef }) {
             {canEdit && <EditToggle editing={editing} onToggle={() => setEditing((v) => !v)} />}
             {!locked && hasData && <button className="btn-ghost" onClick={ctl.clear} disabled={!!ctl.busy}><Icon name="x" size={15} /> Remove uploaded data</button>}
           </Summary>
+          <FastpFilters state={state} fStatus={fStatus} setFStatus={setFStatus} fReview={fReview} setFReview={setFReview}
+            shown={state.fastp.filter(matchFilters).length} onConfigure={() => setCfgOpen(true)} />
+          {cfgOpen && <ThresholdDialog analysis={state.fastp_thresholds?.analysis || "exome"} onClose={() => setCfgOpen(false)}
+            onSaved={async () => { setState(await api.consolidated.get(runNumber)); setCfgOpen(false); ctl.setNotes(["Thresholds saved — statuses recalculated."]); }} />}
           <div className="table-scroll border border-slate-200 rounded-lg overflow-auto max-h-[calc(100vh-22rem)] min-h-[16rem]">
             <table className="w-full text-sm">
               <thead className="sticky top-0 z-10 bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
@@ -806,18 +1159,33 @@ function FastpStage({ state, setState, runNumber, continueRef }) {
                   <th className={TH} rowSpan={2}>#</th><th className={TH} rowSpan={2}>Sample_ID</th><th className={TH} rowSpan={2}>Gen_ID</th>
                   <th className={`${TH} text-center border-l`} colSpan={4}>Before fastp</th>
                   <th className={`${TH} text-center border-l`} colSpan={4}>After fastp</th>
+                  <th className={`${TH} border-l`} rowSpan={2}>Status</th>
+                  <th className={TH} rowSpan={2}>Review</th>
                 </tr>
                 <tr>
-                  {["Reads", "Size", "Q30", "Total"].map((h) => <th key={"b" + h} className={`${TH} ${h === "Reads" ? "border-l" : ""}`}>{h}</th>)}
-                  {["Reads", "Size", "Q30", "Total"].map((h) => <th key={"a" + h} className={`${TH} ${h === "Reads" ? "border-l" : ""}`}>{h}</th>)}
+                  {["before", "after"].map((p) => ["Reads", "Size", "Q30", "Total"].map((h) => h === "Reads" ? (
+                    <th key={p + h} className={`${TH} border-l`} aria-sort={sort.part === p ? (sort.dir === "asc" ? "ascending" : "descending") : "none"}>
+                      <button type="button" onClick={() => toggleSort(p)} title="Sort by reads (click: low→high, again: high→low, again: reset)"
+                        className={`group inline-flex items-center gap-2 rounded-full pl-3 pr-2 py-1 text-[11px] font-bold uppercase tracking-wider shadow-sm ring-1 transition-all duration-150 active:scale-95 ${sort.part === p ? "bg-gradient-to-r from-brand-800 to-brand-600 text-white ring-brand-800 shadow-md" : "bg-white text-slate-600 ring-slate-300 hover:ring-brand-600 hover:text-brand-800 hover:shadow"}`}>
+                        {h}
+                        <span className={`flex flex-col items-center justify-center gap-px rounded-full px-1 py-0.5 ${sort.part === p ? "bg-white/20" : "bg-slate-100 group-hover:bg-brand-50"}`}>
+                          <svg width="9" height="6" viewBox="0 0 10 6" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"
+                            className={sort.part === p && sort.dir === "asc" ? "opacity-100" : sort.part === p ? "opacity-30" : "opacity-60"}><path d="M1 5l4-4 4 4" /></svg>
+                          <svg width="9" height="6" viewBox="0 0 10 6" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"
+                            className={sort.part === p && sort.dir === "desc" ? "opacity-100" : sort.part === p ? "opacity-30" : "opacity-60"}><path d="M1 1l4 4 4-4" /></svg>
+                        </span>
+                      </button>
+                    </th>
+                  ) : <th key={p + h} className={TH}>{h}</th>))}
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {state.fastp.map((row, i) => {
+                {view.map((row, i) => {
+                  if (!matchFilters(row)) return null;
                   const bTotal = totalGb(val(row, "before", "reads"), val(row, "before", "size"));
                   const aTotal = totalGb(val(row, "after", "reads"), val(row, "before", "size"));
                   return (
-                    <tr key={row.sample_id} className="hover:bg-slate-50">
+                    <tr key={row.sample_id} className={`hover:bg-slate-50 ${ROW_TINT[row.status?.color] || ""}`}>
                       <td className={`${TD} text-slate-400`}>{i + 1}</td>
                       <td className={`${TD} font-mono text-xs whitespace-nowrap`}>{row.sample_id}</td>
                       <td className={`${TD} font-mono text-xs whitespace-nowrap`}>{row.gen_id}</td>
@@ -831,6 +1199,20 @@ function FastpStage({ state, setState, runNumber, continueRef }) {
                           </td>
                         )).concat(<td key={part + "t"} className={`${TD} text-xs tabular-nums whitespace-nowrap`}>{part === "before" ? bTotal : aTotal}</td>)
                       ))}
+                      <td className={`${TD} border-l whitespace-nowrap`}><StatusChip status={row.status} config={state.fastp_thresholds?.config} /></td>
+                      <td className={TD}>
+                        <input type="text" maxLength={500}
+                          className="w-44 rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs disabled:bg-slate-50 disabled:opacity-70"
+                          value={rDraft[row.sample_id] ?? row.review} disabled={locked} aria-label={`Review of ${row.sample_id}`}
+                          onChange={(e) => setRDraft((d) => ({ ...d, [row.sample_id]: e.target.value }))}
+                          onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); if (e.key === "Escape") { setRDraft((d) => { const n = { ...d }; delete n[row.sample_id]; return n; }); e.currentTarget.blur(); } }}
+                          onBlur={() => {
+                            const v = rDraft[row.sample_id];
+                            if (v === undefined) return;
+                            setRDraft((d) => { const n = { ...d }; delete n[row.sample_id]; return n; });
+                            if (v.trim() !== row.review) ctl.run("review", async () => setState(await api.consolidated.saveFastpReview(runNumber, [{ sample_id: row.sample_id, review: v }])));
+                          }} />
+                      </td>
                     </tr>
                   );
                 })}
@@ -880,7 +1262,7 @@ function ChecklistStage({ state, setState, runNumber, continueRef }) {
   );
 
   return (
-    <StageShell ctl={ctl} title="3. Gender Checklist">
+    <StageShell ctl={ctl} title="3. Gender">
       {blocked.length > 0 && (
         <Alert kind="warn">
           Finish {blocked.map((id) => state.stages[id].title).join(" and ")} first — the checklist is built from {blocked.length > 1 ? "them" : "it"}.
@@ -994,85 +1376,88 @@ function HsStage({ state, setState, runNumber, continueRef }) {
   );
 }
 
-/** One sample at a time: pick a sample on the left, fill its metrics on the right. */
-function HsManual({ state, busy, onSave, onClose, embedded, readOnly }) {
-  const first = state.hs.find((h) => !h.present || h.missing?.length)?.sample_id || state.hs[0]?.sample_id;
-  const [sid, setSid] = useState(first);
-  const [edits, setEdits] = useState({});
-  const labels = state.hs_metric_labels;
-  const genIds = useMemo(() => Object.fromEntries(state.sample_info.map((r) => [r.sample_id, r.gen_id])), [state.sample_info]);
-  const stored = state.hs_values[sid] || {};
-  const val = (l) => (edits[l] !== undefined ? edits[l] : stored[l] ?? "");
-  const filled = labels.filter((l) => String(val(l)).trim() !== "").length;
-  const dirty = Object.keys(edits).length > 0;
+const HS_SHOWN = [
+  "MEAN_TARGET_COVERAGE", "PCT_TARGET_BASES_20X", "PCT_TARGET_BASES_30X", "PCT_TARGET_BASES_50X", "PCT_TARGET_BASES_100X",
+  "PCT_TARGET_BASES_1X", "PCT_TARGET_BASES_0X", "PCT_PF_UQ_READS_ALIGNED", "PCT_EXC_MAPQ", "PCT_EXC_BASEQ",
+  "PCT_EXC_DUPE", "PCT_OFF_BAIT", "PCT_SELECTED_BASES", "FOLD_ENRICHMENT",
+];
+const HS_CALC = "PCT_TARGET_BASES_0X"; // = 100 - 1X*100, calculated
 
-  const pick = (id) => {
-    if (dirty && !window.confirm("Discard the unsaved values for this sample?")) return;
-    setEdits({}); setSid(id);
+/** Spreadsheet-style grid: one row per sample, one column per metric. */
+function HsManual({ state, busy, onSave, onClose, embedded, readOnly }) {
+  const [edits, setEdits] = useState({}); // { sample_id: { label: value } }
+  const [notes, setNotes] = useState({}); // { sample_id: { status, review } } — typed by hand
+  const genIds = useMemo(() => Object.fromEntries(state.sample_info.map((r) => [r.sample_id, r.gen_id])), [state.sample_info]);
+  const cols = HS_SHOWN;
+  const val = (sid, l) => (edits[sid]?.[l] !== undefined ? edits[sid][l] : state.hs_values[sid]?.[l] ?? "");
+  const calc0x = (sid) => {
+    const n = parseFloat(val(sid, "PCT_TARGET_BASES_1X"));
+    return Number.isFinite(n) ? +(100 - n * 100).toFixed(6) : "";
   };
-  async function save(next) {
-    await onSave([{ sample_id: sid, metrics: edits }]);
-    setEdits({});
-    if (next) {
-      const idx = state.hs.findIndex((h) => h.sample_id === sid);
-      const n = state.hs[idx + 1];
-      if (n) setSid(n.sample_id);
-    }
+  const note = (sid, f) => (notes[sid]?.[f] !== undefined ? notes[sid][f] : state.hs_notes?.[sid]?.[f] ?? "");
+  const dirty = Object.keys(edits).length > 0 || Object.keys(notes).length > 0;
+  const set = (sid, l, v) => setEdits((x) => ({ ...x, [sid]: { ...x[sid], [l]: v } }));
+  const setNote = (sid, f, v) => setNotes((x) => ({ ...x, [sid]: { ...x[sid], [f]: v } }));
+
+  async function save() {
+    const ids = new Set([...Object.keys(edits), ...Object.keys(notes)]);
+    await onSave([...ids].map((sample_id) => ({ sample_id, metrics: edits[sample_id] || {}, ...(notes[sample_id] || {}) })));
+    setEdits({}); setNotes({});
   }
 
   return (
     <div className="space-y-3">
-      {!embedded && (
-        <div className="flex items-center gap-2">
-          <button className="btn-ghost py-1.5 px-3 text-xs" onClick={onClose} disabled={busy}>← Back</button>
-          <span className="text-sm text-slate-500">Type each value as it appears in the Picard file. <span className="font-medium">PCT_TARGET_BASES_0X</span> is calculated for you.</span>
-        </div>
-      )}
-      <div className="grid lg:grid-cols-[27rem_1fr] gap-4">
-        <ul className="border border-slate-200 rounded-lg overflow-auto max-h-[calc(100vh-24rem)] min-h-[12rem] divide-y divide-slate-100">
-          <li className="sticky top-0 z-10 bg-slate-50 px-3 py-2 text-[11px] font-semibold uppercase tracking-wide text-slate-500 grid grid-cols-[0.5rem_minmax(0,1fr)_7rem_5.5rem] items-center gap-2">
-            <span /><span>Sample ID</span><span>Gen ID</span><span>Status</span>
-          </li>
-          {state.hs.map((h) => (
-            <li key={h.sample_id}>
-              <div role="button" tabIndex={0} onClick={() => { if (!window.getSelection()?.toString()) pick(h.sample_id); }}
-                onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); pick(h.sample_id); } }}
-                className={`w-full text-left px-3 py-2 text-xs grid grid-cols-[0.5rem_minmax(0,1fr)_7rem_5.5rem] items-center gap-2 cursor-pointer select-text ${h.sample_id === sid ? "bg-brand-50 font-semibold" : "hover:bg-slate-50"}`}>
-                <span className={`w-2 h-2 rounded-full shrink-0 ${!h.present ? "bg-red-400" : h.missing?.length ? "bg-amber-400" : "bg-emerald-500"}`} />
-                <span className="font-mono truncate">{h.sample_id}</span>
-                <span className="font-mono text-slate-500 truncate" title="Gen ID">
-                  {genIds[h.sample_id] || "—"}
-                </span>
-                {!h.present
-                  ? <span className="chip justify-self-start bg-red-50 text-red-700 whitespace-nowrap">No data</span>
-                  : h.missing?.length
-                    ? <span className="chip justify-self-start bg-amber-50 text-amber-700 whitespace-nowrap" title={h.missing.join(", ")}>{h.missing.length} missing</span>
-                    : <span className="chip justify-self-start bg-emerald-50 text-emerald-700 whitespace-nowrap">Complete</span>}
-              </div>
-            </li>
-          ))}
-        </ul>
-        <div className="space-y-3 min-w-0">
-          <div className="flex flex-wrap items-center gap-3">
-            <h4 className="font-mono font-bold text-sm">{sid}</h4>
-            <span className="text-xs text-slate-500">{filled} of {labels.length} metrics filled</span>
-            {!readOnly && <div className="ml-auto flex gap-2">
-              <button className="btn-ghost" onClick={() => save(false)} disabled={!dirty || busy}>Save</button>
-              <button className="btn-primary" onClick={() => save(true)} disabled={!dirty || busy}>
-                {busy ? <Spinner /> : null} Save &amp; next sample →
-              </button>
-            </div>}
-          </div>
-          <div className="grid sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4 gap-x-4 gap-y-2 max-h-[calc(100vh-30rem)] min-h-[10rem] overflow-auto pr-1">
-            {labels.map((l) => (
-              <label key={l} className="block">
-                <span className="block text-[10px] font-semibold uppercase tracking-wide text-slate-500 mb-0.5 truncate" title={l}>{l}</span>
-                <input className={`field !py-1 !px-2 text-xs font-mono ${String(val(l)).trim() === "" ? "!border-red-300 bg-red-50/40" : ""}`}
-                  inputMode="decimal" disabled={readOnly} value={val(l)} onChange={(e) => setEdits((x) => ({ ...x, [l]: e.target.value }))} />
-              </label>
+      <div className="flex flex-wrap items-center gap-2">
+        {!embedded && <button className="btn-ghost py-1.5 px-3 text-xs" onClick={onClose} disabled={busy}>← Back</button>}
+        {!readOnly && (
+          <button className="btn-primary ml-auto" onClick={save} disabled={!dirty || busy}>
+            {busy ? <Spinner /> : null} Save changes
+          </button>
+        )}
+      </div>
+      <div className="border border-slate-200 rounded-lg overflow-auto max-h-[calc(100vh-24rem)] min-h-[12rem]">
+        <table className="min-w-full text-xs border-collapse">
+          <thead className="sticky top-0 z-20">
+            <tr className="bg-slate-50 text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+              <th className="sticky left-0 z-30 bg-slate-50 border-b border-r border-slate-200 px-2 py-2 text-left">Sample ID</th>
+              <th className="border-b border-r border-slate-200 px-2 py-2 text-left">Gen ID</th>
+              {cols.map((l) => (
+                <th key={l} className="border-b border-r border-slate-200 px-2 py-2 text-left whitespace-nowrap">{l}</th>
+              ))}
+              <th className="border-b border-r border-slate-200 px-2 py-2 text-left whitespace-nowrap">Status</th>
+              <th className="border-b border-r border-slate-200 px-2 py-2 text-left whitespace-nowrap">Review</th>
+            </tr>
+          </thead>
+          <tbody>
+            {state.hs.map((h) => (
+              <tr key={h.sample_id} className="group odd:bg-white even:bg-slate-50 hover:bg-brand-50">
+                <td className="sticky left-0 z-10 bg-inherit group-hover:bg-brand-50 border-b border-r border-slate-200 px-2 py-1 font-mono whitespace-nowrap">{h.sample_id}</td>
+                <td className="border-b border-r border-slate-200 px-2 py-1 font-mono text-slate-500 whitespace-nowrap">{genIds[h.sample_id] || "—"}</td>
+                {cols.map((l) => {
+                  const isCalc = l === HS_CALC;
+                  const v = isCalc ? calc0x(h.sample_id) : val(h.sample_id, l);
+                  const empty = String(v).trim() === "";
+                  return (
+                    <td key={l} className={`border-b border-r border-slate-200 p-0 ${isCalc ? "bg-slate-100/70" : ""}`}>
+                      <input
+                        className={`w-full min-w-[7.5rem] bg-transparent px-2 py-1 font-mono text-xs outline-none focus:bg-white focus:ring-2 focus:ring-inset focus:ring-brand-500 disabled:text-slate-700 ${empty && !isCalc && !readOnly ? "bg-red-50/60" : ""}`}
+                        inputMode="decimal" disabled={readOnly || isCalc} value={v}
+                        onChange={(e) => set(h.sample_id, l, e.target.value)} />
+                    </td>
+                  );
+                })}
+                {["status", "review"].map((f) => (
+                  <td key={f} className="border-b border-r border-slate-200 p-0">
+                    <input
+                      className={`w-full ${f === "review" ? "min-w-[14rem]" : "min-w-[8rem]"} bg-transparent px-2 py-1 text-xs outline-none focus:bg-white focus:ring-2 focus:ring-inset focus:ring-brand-500 disabled:text-slate-700`}
+                      disabled={readOnly} maxLength={500} value={note(h.sample_id, f)}
+                      onChange={(e) => setNote(h.sample_id, f, e.target.value)} />
+                  </td>
+                ))}
+              </tr>
             ))}
-          </div>
-        </div>
+          </tbody>
+        </table>
       </div>
     </div>
   );
@@ -1086,6 +1471,9 @@ function ReviewStage({ state, runNumber, onSubmitted }) {
   const [busy, setBusy] = useState(null);
   const [error, setError] = useState(null);
   const pending = Object.values(state.stages).filter((s) => s.status !== "completed");
+  // Fastp was finished partially: samples with no Fastp data are left out of the generated Excel.
+  const hasFastp = (r) => ["before", "after"].some((p) => ["reads", "size", "q30"].some((f) => r[p][f]));
+  const leftOut = state.stages.fastp.partial ? state.fastp.filter((r) => !hasFastp(r)) : [];
 
   const load = useCallback(async () => {
     setBusy("preview"); setError(null);
@@ -1108,7 +1496,10 @@ function ReviewStage({ state, runNumber, onSubmitted }) {
     try { await downloadGeneratedConsolidated(runNumber); } catch (e) { setError(e.message); } finally { setBusy(null); }
   }
   async function submit() {
-    // The Submit button is the confirmation; no extra pop-up.
+    if (leftOut.length > 0 && !window.confirm(`${leftOut.length} sample${leftOut.length === 1 ? " has" : "s have"} no Fastp data and will be left BLANK (Fastp and HS columns) in this Excel:
+${leftOut.slice(0, 12).map((r) => r.gen_id || r.sample_id).join(", ")}${leftOut.length > 12 ? ", …" : ""}
+
+Submit anyway?`)) return;
     setBusy("submit"); setError(null);
     try { onSubmitted(await api.consolidated.submit(runNumber)); }
     catch (e) { setError(e.message); setBusy(null); }
@@ -1133,6 +1524,12 @@ function ReviewStage({ state, runNumber, onSubmitted }) {
         )}
       </div>
       {error && <Alert kind="error" onDismiss={() => setError(null)}>{error}</Alert>}
+      {leftOut.length > 0 && (
+        <Alert kind="warn">
+          {leftOut.length} sample{leftOut.length === 1 ? "" : "s"} with no Fastp data {leftOut.length === 1 ? "is" : "are"} left blank in this Excel:{" "}
+          <span className="font-mono text-xs">{leftOut.map((r) => r.gen_id || r.sample_id).join(", ")}</span>. Add their Fastp data first if you want them filled in.
+        </Alert>
+      )}
       {!state.all_complete ? (
         <Alert kind="warn">
           Complete these stages first: {pending.map((s) => s.title).join(", ")}.

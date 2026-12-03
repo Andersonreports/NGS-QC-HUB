@@ -235,7 +235,7 @@ function StatusSelect({ value, options, editable, busy, onChange, label }) {
 }
 
 const TH =
-  "sticky top-0 z-10 bg-slate-100/95 backdrop-blur text-left text-[11px] uppercase tracking-wider font-bold text-slate-500 px-4 py-3 border-b border-slate-200 whitespace-nowrap";
+  "sticky top-0 z-20 bg-slate-100 text-left text-[11px] uppercase tracking-wider font-bold text-slate-500 px-4 py-3 border-b border-slate-200 whitespace-nowrap";
 const TD = "px-4 py-3 border-b border-slate-100";
 
 function Chip({ active, disabled, onClick, block, children }) {
@@ -904,7 +904,7 @@ export default function SamplePreview({ runNumber, role, onDownload }) {
                       tabIndex={0}
                       onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && e.target === e.currentTarget && (e.preventDefault(), setOpenRow(row.row_index))}
                       className={`group cursor-pointer transition-colors hover:bg-brand-50 focus:outline-none focus:bg-brand-50 ${
-                        row.qc_pass === "Fail" ? "bg-accent-50/60" : i % 2 ? "bg-slate-50/50" : "bg-white"
+                        row.qc_pass === "Fail" ? "bg-accent-50" : i % 2 ? "bg-slate-50" : "bg-white"
                       }`}
                     >
                       {INFO_COLUMNS.map((c) => {
@@ -926,7 +926,7 @@ export default function SamplePreview({ runNumber, role, onDownload }) {
                           <td
                             key={c.key}
                             className={`${TD} max-w-[15rem] truncate text-slate-600 ${
-                              c.mono ? "sticky left-0 z-10 bg-inherit border-r border-r-slate-200" : ""
+                              c.mono ? "sticky left-0 z-10 bg-inherit group-hover:bg-brand-50 border-r border-r-slate-200" : ""
                             }`}
                             title={val || ""}
                           >

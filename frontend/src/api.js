@@ -202,6 +202,10 @@ export const api = {
     return request(`/api/runs/${encodeURIComponent(run)}/consolidated/standard-al`, { method: "POST", form });
   },
   consolidatedRuns: () => request("/api/consolidated/runs"),
+  fastpThresholds: {
+    get: (analysis) => request(`/api/consolidated/fastp-thresholds/${encodeURIComponent(analysis)}`),
+    save: (analysis, config) => request(`/api/consolidated/fastp-thresholds/${encodeURIComponent(analysis)}`, { method: "PUT", json: { config } }),
+  },
   consolidated: {
     base: (run) => `/api/runs/${encodeURIComponent(run)}/consolidated`,
     get(run) { return request(this.base(run)); },
@@ -216,8 +220,31 @@ export const api = {
       form.append("file", file);
       return request(`${this.base(run)}/stages/checklist/gender/upload`, { method: "POST", form });
     },
+    /** One batch of fastp .html reports (XHR so the page can show upload progress). */
+    uploadFastpHtml(run, files, onProgress) {
+      return new Promise((resolve, reject) => {
+        const form = new FormData();
+        [].concat(files).forEach((f) => form.append("files", f));
+        const xhr = new XMLHttpRequest();
+        xhr.open("POST", `${BASE}${this.base(run)}/stages/fastp/html/upload`);
+        Object.entries(authHeaders()).forEach(([k, v]) => xhr.setRequestHeader(k, v));
+        xhr.upload.onprogress = (e) => { if (e.lengthComputable && onProgress) onProgress(e.loaded / e.total); };
+        xhr.onerror = () => reject(new Error("Upload failed — check your connection."));
+        xhr.onload = () => {
+          let data = null;
+          try { data = JSON.parse(xhr.responseText); } catch { /* not JSON */ }
+          if (xhr.status >= 200 && xhr.status < 300 && data) return resolve(data);
+          reject(new Error(typeof data?.detail === "string" ? data.detail : `Upload failed (${xhr.status})`));
+        };
+        xhr.send(form);
+      });
+    },
+    saveFastpReview(run, rows) { return request(`${this.base(run)}/stages/fastp/review`, { method: "PUT", json: { rows } }); },
+    processFastpHtml(run, analysis, reprocess = false) {
+      return request(`${this.base(run)}/stages/fastp/html/process`, { method: "POST", json: { analysis, reprocess } });
+    },
     clearGender(run) { return request(`${this.base(run)}/stages/checklist/gender`, { method: "DELETE" }); },
-    complete(run, stage) { return request(`${this.base(run)}/stages/${stage}/complete`, { method: "POST" }); },
+    complete(run, stage, partial = false) { return request(`${this.base(run)}/stages/${stage}/complete${partial ? "?partial=true" : ""}`, { method: "POST" }); },
     reopen(run, stage) { return request(`${this.base(run)}/stages/${stage}/reopen`, { method: "POST" }); },
     clear(run, stage) { return request(`${this.base(run)}/stages/${stage}/data`, { method: "DELETE" }); },
     preview(run) { return request(`${this.base(run)}/preview`); },
@@ -447,6 +474,25 @@ export async function downloadGeneratedConsolidated(runNumber) {
   const a = document.createElement("a");
   a.href = url;
   a.download = `${runNumber}_consolidated.xlsx`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
+
+/** Download the Fastp Excel built from the HTML reports processed so far. */
+export async function downloadFastpHtmlExcel(runNumber) {
+  const res = await fetch(`${BASE}/api/runs/${encodeURIComponent(runNumber)}/consolidated/stages/fastp/html/download`, { headers: authHeaders() });
+  if (!res.ok) {
+    let msg = "Could not download the Fastp Excel.";
+    try { const d = await res.json(); if (typeof d.detail === "string") msg = d.detail; } catch { /* ignore */ }
+    throw new Error(msg);
+  }
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `${runNumber}_Fastp_QC_Total_Data.xlsx`;
   document.body.appendChild(a);
   a.click();
   a.remove();

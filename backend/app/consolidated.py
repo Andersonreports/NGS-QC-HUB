@@ -778,7 +778,7 @@ def _inject_cached_values(data: bytes, wb, formula_values: dict) -> bytes:
     return out.getvalue()
 
 
-def validate_generated(data: bytes, ordered: list[dict]) -> list[str]:
+def validate_generated(data: bytes, ordered: list[dict], no_fastp: frozenset = frozenset()) -> list[str]:
     """Checks the finished workbook before it is handed to the normal consolidated-Excel
     workflow: sheet names, one row per sample on every sheet, same unique IDs everywhere,
     formulas present."""
@@ -806,7 +806,9 @@ def validate_generated(data: bytes, ordered: list[dict]) -> list[str]:
     ck_gen = [wb["Checklist"].cell(r, 6).value for r in range(2, 2 + N)]
     if ck_gen != [wb["Sample-Info"].cell(r, 5).value for r in range(3, 3 + N)]:
         problems.append("Checklist order differs from Sample-Info")
-    for r in range(4, 4 + N):
+    for r, s in zip(range(4, 4 + N), ordered):
+        if s["sample_id"] in no_fastp:  # Fastp not added yet: the row is left blank on purpose
+            continue
         for col in "HL":
             if not str(wb["Fastp"][f"{col}{r}"].value or "").startswith("="):
                 problems.append(f"Fastp {col}{r} lost its formula")
