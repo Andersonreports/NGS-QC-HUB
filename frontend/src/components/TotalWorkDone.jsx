@@ -1,10 +1,10 @@
 import { useEffect, useState } from "react";
 import { api, downloadTotalWorkDone } from "../api";
-import DashArt from "./DashArt";
 import PeriodFilter, { periodLabel } from "./PeriodFilter";
 import RunListDialog from "./RunListDialog";
 import SampleListDialog from "./SampleListDialog";
 import { Alert, Icon, Spinner } from "./ui";
+import Art3D from "./Art3D";
 
 // Formats the Export menu offers — keep in sync with EXPORT_FORMATS in
 // backend/app/routers/dashboard.py. Add an entry here once the backend supports it.
@@ -65,7 +65,10 @@ export default function TotalWorkDone({ refreshKey }) {
     <section className="space-y-6">
       <header className="flex flex-wrap items-center gap-3">
         <div className="flex-1 min-w-[14rem]">
-          <h2 className="text-2xl font-extrabold tracking-tight text-slate-900 label-on-bg">Total work done</h2>
+          <h2 className="font-display inline-flex items-center gap-3 text-3xl sm:text-4xl font-black tracking-tight leading-none">
+            <span aria-hidden className="w-1.5 h-9 rounded-full bg-gradient-to-b from-accent-400 to-brand-600 shadow-[0_0_14px_rgba(240,150,104,.55)]" />
+            <span className="bg-gradient-to-r from-brand-950 via-brand-700 to-brand-500 bg-clip-text text-transparent [filter:drop-shadow(0_2px_0_rgba(255,255,255,.8))]">Total work done</span>
+          </h2>
         </div>
 
         {loading && data && <Spinner className="text-slate-400" />}
@@ -191,7 +194,7 @@ function Block({ title, children }) {
   return (
     <div className="space-y-3">
       <div className="flex items-center gap-3">
-        <h3 className="text-xs font-bold uppercase tracking-widest text-slate-800 label-on-bg">{title}</h3>
+        <h3 className="font-display text-xs font-bold uppercase tracking-[0.18em] text-brand-900 label-on-bg">{title}</h3>
         <span className="h-px flex-1 bg-slate-400/60" />
       </div>
       {children}
@@ -209,8 +212,8 @@ function BigCard({ label, art, tone, value, caption, onOpen, noun = "samples" })
       className={`dcard tone-${tone} group w-full text-left ${onOpen ? "cursor-pointer" : ""} px-5 py-5 flex items-center justify-between gap-4 focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-slate-400`}
     >
       <div className="min-w-0">
-        <div className="text-sm font-semibold text-slate-700">{label}</div>
-        <div className="dnum text-5xl font-extrabold mt-1 tabular-nums tracking-tight leading-none">
+        <div className="font-display text-sm font-semibold tracking-tight text-slate-700">{label}</div>
+        <div className="font-display dnum text-5xl font-extrabold mt-1 tabular-nums tracking-tight leading-none">
           {value.toLocaleString()}
         </div>
         <div className="text-xs text-slate-500 mt-2.5 flex items-center gap-1">
@@ -218,7 +221,7 @@ function BigCard({ label, art, tone, value, caption, onOpen, noun = "samples" })
           {onOpen && <Icon name="chevronRight" size={13} className="dicon opacity-60 transition-transform group-hover:translate-x-0.5" />}
         </div>
       </div>
-      <DashArt name={art} size={68} className="dicon shrink-0" />
+      <Art3D name={art} size={78} className="shrink-0" />
     </Tag>
   );
 }
@@ -232,15 +235,13 @@ function SmallCard({ label, icon, tone, value, note, onOpen }) {
       className={`dcard tone-${tone} p-4 flex items-start justify-between gap-3 w-full text-left ${onOpen ? "cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-slate-400" : ""}`}
     >
       <div className="min-w-0">
-        <div className="text-sm font-semibold text-slate-700">{label}</div>
-        <div className="dnum text-3xl font-bold mt-0.5 tabular-nums tracking-tight leading-tight">
+        <div className="font-display text-sm font-semibold tracking-tight text-slate-700">{label}</div>
+        <div className="font-display dnum text-3xl font-bold mt-0.5 tabular-nums tracking-tight leading-tight">
           {value.toLocaleString()}
         </div>
         {note && <div className="text-[0.7rem] leading-snug text-slate-500 mt-1">{note}</div>}
       </div>
-      <span className="dtile w-10 h-10 rounded-xl flex items-center justify-center shrink-0">
-        <Icon name={icon} size={20} strokeWidth={1.7} />
-      </span>
+      <Art3D name={icon} size={52} className="shrink-0" />
     </Tag>
   );
 }

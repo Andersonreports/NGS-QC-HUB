@@ -59,12 +59,8 @@
     inset: -24px; /* bleed so the blur has no soft edge */
     z-index: -1;
     pointer-events: none;
-    background: url("./assets/bg.jpg") center center / cover no-repeat;
-    filter: blur(1.5px) saturate(1.05);
-    opacity: 0.85;
-  }
-  @media (max-width: 768px) {
-    body::before { background-position: 30% center; }
+    /* base layer under the smoke artwork (same orange -> white -> blue sweep) */
+    background: linear-gradient(160deg, #f7fafe 0%, #eaf2fb 55%, #e1ecf8 100%);
   }
 }
 
@@ -107,7 +103,8 @@
      background (dashboard section headers, the page subtitle) instead of on a
      white card, so they stay legible over the image without a heavy panel. */
   .label-on-bg {
-    text-shadow: 0 1px 1px rgba(255, 255, 255, 0.95), 0 0 8px rgba(255, 255, 255, 0.8);
+    color: #0f172a;
+    text-shadow: none;
   }
 }
 
@@ -184,6 +181,29 @@
 }
 .dicon {
   color: var(--accent);
+}
+/* 3D card art: shades derived from the card's accent, lifted on hover */
+.art3d {
+  --a-lt: color-mix(in srgb, var(--accent) 38%, #fff);
+  --a-md: var(--accent);
+  --a-dk: color-mix(in srgb, var(--accent) 72%, #000);
+  --a-dk2: color-mix(in srgb, var(--accent) 45%, #000);
+  overflow: visible;
+  filter: drop-shadow(0 8px 8px color-mix(in srgb, var(--accent) 35%, transparent));
+  transition: transform 0.3s cubic-bezier(.2,.8,.2,1);
+}
+.art3d-body { animation: art3d-float 5s ease-in-out infinite; transform-box: fill-box; }
+.art3d-shadow { animation: art3d-shadow 5s ease-in-out infinite; transform-box: fill-box; transform-origin: center; }
+.dcard:nth-child(2n) .art3d-body, .dcard:nth-child(2n) .art3d-shadow { animation-delay: -1.7s; }
+.dcard:nth-child(3n) .art3d-body, .dcard:nth-child(3n) .art3d-shadow { animation-delay: -3.2s; }
+@keyframes art3d-float { 0%,100% { transform: translateY(0); } 50% { transform: translateY(-2.5px); } }
+@keyframes art3d-shadow { 0%,100% { transform: scaleX(1); opacity: .28; } 50% { transform: scaleX(.86); opacity: .18; } }
+.dcard:hover .art3d {
+  transform: translateY(-4px) rotate(-5deg) scale(1.08);
+}
+@media (prefers-reduced-motion: reduce) {
+  .dcard:hover .art3d { transform: none; }
+  .art3d-body, .art3d-shadow { animation: none; }
 }
 .dtile {
   color: var(--accent);

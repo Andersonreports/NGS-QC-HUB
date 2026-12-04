@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 import App from "./App.jsx";
 import Landing from "./components/Landing";
+import Backdrop3D from "./components/Backdrop3D";
 import { ORGS, currentOrgId } from "./orgs";
 
 /** Entry point: "/" is the organization picker; each organization is its own site. */
@@ -18,6 +19,6 @@ export default function Root() {
   }, [org]);
 
   if (external) return null;
-  if (org) return <App />;
+  if (org) return (<><Backdrop3D /><App /></>);
   return <Landing />;
 }

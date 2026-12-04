@@ -175,7 +175,7 @@ export default function TopBar({
 
       {/* ---------- admin role switcher ---------- */}
       {isAdmin && (
-        <div className="bg-brand-800 text-white border-b border-white/10">
+        <div className="bg-gradient-to-r from-brand-900 via-brand-800 to-brand-700 text-white border-b border-white/10">
           <div className="w-full px-4 sm:px-6 lg:px-8 py-2 flex items-center sm:justify-center gap-2 overflow-x-auto whitespace-nowrap">
             {Object.keys(ROLES).filter((rid) => !switchRoles || switchRoles.includes(rid)).map((rid) => {
               const r = ROLES[rid];
@@ -202,9 +202,9 @@ export default function TopBar({
 
       {/* ---------- tab bar (skipped when a role has only one screen) ---------- */}
       {tabs.length > 1 && (
-      <div className="relative z-10 bg-white/70 backdrop-blur-xl border-b border-slate-200/70 shadow-sm">
+      <div className="relative z-10 bg-gradient-to-r from-brand-50/95 via-white/90 to-brand-100/90 backdrop-blur-xl border-b border-brand-200/70 shadow-sm">
         <nav className="w-full px-4 sm:px-6 lg:px-8 py-2 sm:py-2.5 flex sm:justify-center overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-          <div className="flex gap-1 p-1 rounded-full bg-slate-100/90 ring-1 ring-slate-200/80 shadow-inner">
+          <div className="flex gap-1 p-1 rounded-full bg-brand-100/80 ring-1 ring-brand-200 shadow-inner">
             {tabs.map((t) => {
               const active = activeTab === t.id;
               return (
@@ -214,7 +214,7 @@ export default function TopBar({
                   className={`group relative shrink-0 inline-flex items-center gap-1.5 px-3.5 sm:px-5 py-1.5 sm:py-2 text-[13px] sm:text-sm font-bold whitespace-nowrap rounded-full transition-all duration-200 ${
                     active
                       ? "bg-gradient-to-r from-brand-800 via-brand-700 to-brand-500 text-white shadow-lg shadow-brand-700/30 -translate-y-px"
-                      : "text-slate-600 hover:text-brand-800 hover:bg-white hover:shadow-sm"
+                      : "text-brand-800/80 hover:text-brand-900 hover:bg-white hover:shadow-sm"
                   }`}
                 >
                   {t.icon && <Icon name={t.icon} size={15} />}
