@@ -202,6 +202,10 @@ def edit_qc(
         row.resequencing = payload.resequencing
 
     sheet.updated_at = models.now_utc()
+    # Touch the run too: the dashboard refetches when a run's updated_at changes.
+    run = db.get(models.Run, sheet.run_id)
+    if run:
+        run.updated_at = models.now_utc()
     db.commit()
     db.refresh(sheet)
 

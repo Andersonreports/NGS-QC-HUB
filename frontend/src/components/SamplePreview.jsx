@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { api, downloadSampleReport } from "../api";
-import { Alert, ClientChip, GenderChip, Icon, Spinner } from "./ui";
+import { Alert, ClientChip, SampleTypeChips, sampleTypeCell, GenderChip, Icon, Spinner } from "./ui";
 
 const QC_OPTIONS = ["Pass", "Fail"];
 const RESEQ_OPTIONS = ["Yes", "No"];
@@ -906,11 +906,14 @@ export default function SamplePreview({ runNumber, role, onDownload }) {
                         const val = c.date ? formatDate(raw) : isBlank(raw) ? null : String(raw);
                         if (c.key === "samplename") {
                           return (
-                            <td key={c.key} className={`${TD} max-w-[17rem]`} title={val || ""}>
+                            <td key={c.key} className={`${TD} max-w-[17rem] ${sampleTypeCell(val, valueOf(row, "description"))}`} title={val || ""}>
                               {val === null ? (
                                 <span className="text-slate-300">—</span>
                               ) : (
-                                <span className="block truncate font-semibold text-slate-900">{val}</span>
+                                <span className="flex items-center gap-1.5">
+                                  <span className="truncate font-semibold text-slate-900">{val}</span>
+                                  <SampleTypeChips name={val} id={valueOf(row, "description")} className="shrink-0" />
+                                </span>
                               )}
                             </td>
                           );
@@ -976,7 +979,10 @@ export default function SamplePreview({ runNumber, role, onDownload }) {
                   >
                     <div className="flex items-start gap-3">
                       <div className="min-w-0 flex-1">
-                        <div className="font-semibold text-slate-900 truncate">{name ?? "—"}</div>
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span className="font-semibold text-slate-900 truncate">{name ?? "—"}</span>
+                          <SampleTypeChips name={name} id={valueOf(row, "description")} className="shrink-0" />
+                        </div>
                         <div className="mt-1 flex items-center gap-1.5 flex-wrap">
                           <CellValue col={INFO_COLUMNS[0]} val={valueOf(row, "sampleid")} />
                           {test && <TestTag value={test} />}

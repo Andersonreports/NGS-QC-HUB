@@ -8,6 +8,7 @@ import ApprovalStatus from "./components/ApprovalStatus";
 import MonthlyReport from "./components/MonthlyReport";
 import Overview from "./components/Overview";
 import BuildExcel from "./components/BuildExcel";
+import Preprocessing from "./components/preprocessing/Preprocessing";
 import { BuildNavContext } from "./buildNav";
 import QCReport from "./components/QCReport";
 import PendingRuns from "./components/PendingRuns";
@@ -292,6 +293,7 @@ export default function App() {
   const tabs = [
     ...(OVERVIEW_ROLES.includes(effUser.role) ? [{ id: "overview", label: "Dashboard", icon: "flask" }] : []),
     { id: "work", label: "My work", badge: pendingCount, icon: "clock" },
+    ...(effUser.role !== "wetlab" ? [{ id: "preprocessing", label: "Pre-processing", icon: "dna" }] : []),
     ...(effUser.role === "primary_team" ? [{ id: "build", label: "Build Excel", icon: "layers" }] : []),
     ...(effUser.role !== "wetlab"
       ? [
@@ -355,6 +357,8 @@ export default function App() {
             onChanged={afterChange}
             pushToast={pushToast}
           />
+        ) : tab === "preprocessing" && effUser.role !== "wetlab" ? (
+          <Preprocessing runs={runs} />
         ) : tab === "build" && effUser.role === "primary_team" ? (
           <BuildExcel refreshKey={refreshKey} autoOpenRun={buildRun} onAutoOpened={() => setBuildRun(null)} onSubmitted={() => afterChange("Consolidated Excel submitted for review.")} />
         ) : tab === "analysis" && effUser.role !== "wetlab" ? (

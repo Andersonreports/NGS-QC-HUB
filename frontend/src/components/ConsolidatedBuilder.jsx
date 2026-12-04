@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { api, downloadFastpHtmlExcel, downloadGeneratedConsolidated, downloadStageExcel, downloadStandardAl } from "../api";
-import { Alert, ClientChip, GenderChip, Icon, Spinner, formatDateTime } from "./ui";
+import { Alert, ClientChip, SampleTypeChips, sampleTypeCell, GenderChip, Icon, Spinner, formatDateTime } from "./ui";
 import { TestTag } from "./SamplePreview";
 import { BuildNavContext } from "../buildNav";
 import { useFileDrop } from "../dropFiles";
@@ -644,6 +644,7 @@ function SampleInfoStage({ state, setState, runNumber, continueRef }) {
   const ctl = useStage(state, setState, runNumber, "sample_info");
   const [edits, setEdits] = useState({});
   const [manual, setManual] = useState(false);
+  const [typeFilter, setTypeFilter] = useState([]); // selected tags: "af" | "cvs" | "pb" | "poc" (empty = all)
   const [editing, setEditing] = useState(false);
   const canEdit = state.editable;
   const locked = !canEdit || !editing;
@@ -686,6 +687,8 @@ function SampleInfoStage({ state, setState, runNumber, continueRef }) {
   const typeCount = (tag) => state.samples.filter((s) =>
     tag === "pb" ? !["poc", "af", "cvs"].some((t) => hasTag(s, t)) : hasTag(s, tag)).length;
   const total = state.samples.length;
+  const matchesType = (s, tag) => tag === "pb" ? !["poc", "af", "cvs"].some((t) => hasTag(s, t)) : hasTag(s, tag);
+  const shownSamples = typeFilter.length ? state.samples.filter((s) => typeFilter.some((t) => matchesType(s, t))) : state.samples;
   const testList = Object.entries(testCounts).sort((a, b) => b[1] - a[1]);
   const TYPE_TILES = [
     { tag: "af", label: "AF", bar: "bg-amber-500", text: "text-amber-700", bg: "bg-amber-50 border-amber-100" },
@@ -700,9 +703,11 @@ function SampleInfoStage({ state, setState, runNumber, continueRef }) {
         <span className="text-sm text-slate-900"><b className="text-base tabular-nums">{total}</b> samples</span>
         <span className="h-4 w-px bg-slate-300" />
         {TYPE_TILES.map((t) => (
-          <span key={t.tag} className="inline-flex items-center gap-1.5">
+          <button key={t.tag} type="button" title={typeFilter.includes(t.tag) ? `Remove ${t.label} from filter` : `Show ${t.label} samples (click more to combine)`}
+            onClick={() => setTypeFilter((v) => (v.includes(t.tag) ? v.filter((x) => x !== t.tag) : [...v, t.tag]))}
+            className={`inline-flex items-center gap-1.5 rounded-md px-1.5 py-0.5 transition hover:bg-slate-200 ${typeFilter.includes(t.tag) ? "bg-white ring-1 ring-slate-400 shadow-sm" : ""}`}>
             <i className={`h-2 w-2 rounded-full ${t.bar}`} />{t.label} <b className="text-slate-900 tabular-nums">{typeCount(t.tag)}</b>
-          </span>
+          </button>
         ))}
         <span className="h-4 w-px bg-slate-300" />
         {testList.length
@@ -724,15 +729,13 @@ function SampleInfoStage({ state, setState, runNumber, continueRef }) {
             {!locked && hasData && <button className="btn-ghost !px-2 !py-1 !text-xs" title="Remove uploaded data" onClick={ctl.clear} disabled={!!ctl.busy}><Icon name="x" size={13} /> Remove data</button>}
           </Summary>
           <Table head={["#", "Sample_ID", "Sample name", "Anderson ID", ...fields.map((f) => f.label + (f.required ? " *" : ""))]}>
-            {state.samples.map((s, i) => (
+            {shownSamples.map((s) => { const i = state.samples.indexOf(s); return (
               <tr key={s.sample_id} className="hover:bg-slate-50">
                 <td className={`${TD} text-slate-400 tabular-nums`}>{i + 1}</td>
                 <td className={`${TD} font-mono text-xs whitespace-nowrap`}>{s.sample_id}</td>
-                <td className={`${TD} text-xs min-w-[14rem]`}>
+                <td className={`${TD} text-xs min-w-[14rem] ${sampleTypeCell(s.sample_name, s.anderson_id)}`}>
                   {s.sample_name}
-                  {TYPE_TILES.filter((t) => t.tag !== "pb" && hasTag(s, t.tag)).map((t) => (
-                    <span key={t.tag} className={`ml-1.5 inline-block rounded-full border px-1.5 py-px align-middle text-[10px] font-bold ${t.text} ${t.bg}`}>{t.label}</span>
-                  ))}
+                  <SampleTypeChips name={s.sample_name} id={s.anderson_id} className="ml-1.5" />
                 </td>
                 <td className={`${TD} font-mono text-xs`}>{s.anderson_id}</td>
                 {fields.map((f) => (
@@ -747,7 +750,7 @@ function SampleInfoStage({ state, setState, runNumber, continueRef }) {
                   </td>
                 ))}
               </tr>
-            ))}
+            ); })}
           </Table>
         </>
       )}

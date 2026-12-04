@@ -211,3 +211,23 @@ export function ClientChip({ value, className = "" }) {
     </span>
   );
 }
+
+// Sample type from the sample name / Anderson ID: AF, CVS or POC. Anything else is PB, which gets no badge or colour.
+const TYPE_TONES = {
+  AF: "bg-amber-50 text-amber-700 border-amber-200",
+  CVS: "bg-violet-50 text-violet-700 border-violet-200",
+  POC: "bg-emerald-50 text-emerald-700 border-emerald-200",
+};
+const TYPE_CELL = { AF: "bg-amber-50", CVS: "bg-violet-50", POC: "bg-emerald-50" };
+export function sampleTypes(...texts) {
+  const s = texts.map((t) => t ?? "").join(" ");
+  return ["AF", "CVS", "POC"].filter((t) => new RegExp(`(^|[^a-z])${t}([^a-z]|$)`, "i").test(s));
+}
+/** Background class for the sample-name cell ("" for PB / unknown). */
+export const sampleTypeCell = (name, id) => TYPE_CELL[sampleTypes(name, id)[0]] || "";
+
+export function SampleTypeChips({ name, id, className = "" }) {
+  return sampleTypes(name, id).map((t) => (
+    <span key={t} className={`inline-block align-middle rounded-full border px-1.5 py-px text-[10px] font-bold ${TYPE_TONES[t]} ${className}`}>{t}</span>
+  ));
+}

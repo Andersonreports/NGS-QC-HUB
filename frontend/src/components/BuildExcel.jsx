@@ -4,13 +4,14 @@ import { STAGE_BY_ID } from "../workflow";
 import { Alert, Icon, Spinner } from "./ui";
 import { ConsolidatedBuilder, StandardALPanel } from "./ConsolidatedBuilder";
 
-const STAGE_LABELS = [["sample_info", "Sample Info"], ["fastp", "Fastp"], ["checklist", "Checklist"], ["hs_metrics", "BAM QC - HS metrics"]];
+const STAGE_LABELS = [["sample_info", "Sample Info"], ["fastp", "Fastp"], ["checklist", "Gender Info"], ["hs_metrics", "BAM QC - HS"], ["vcf_qc", "VCF QC"], ["checklist_sheet", "Checklist"], ["review", "Review"]];
 
-/** One run as a full-width row: identity | four-stage progress | action. */
+/** One run as a full-width row: identity | seven-step progress | action. */
 function RunRow({ item, onOpen, onChanged }) {
   const al = item.standard_al;
   const started = item.done_count > 0 || (item.stages && Object.values(item.stages).some((v) => v !== "pending"));
-  const allDone = item.done_count === 4;
+  const allDone = !!item.all_complete;
+  const total = item.total_count || 6;
 
   return (
     <article className="px-5 sm:px-8 py-4 border-b border-brand-200/60 last:border-b-0 hover:bg-brand-100/50 transition-colors">
@@ -28,16 +29,18 @@ function RunRow({ item, onOpen, onChanged }) {
         {al ? (
           <ol className="flex items-center min-w-0">
             {STAGE_LABELS.map(([key, label], i) => {
-              const done = item.stages?.[key] === "completed";
+              const status = item.stages?.[key];
+              const done = status === "completed";
+              const soon = status === "placeholder";
               return (
                 <li key={key} className={`flex items-center ${i < STAGE_LABELS.length - 1 ? "flex-1" : ""} min-w-0`}>
                   <span className="flex items-center gap-2 shrink-0">
-                    <span className={`w-7 h-7 rounded-full text-xs font-bold grid place-items-center ${done ? "bg-emerald-600 text-white" : "bg-white border-2 border-slate-300 text-slate-400"}`}>
+                    <span className={`w-7 h-7 rounded-full text-xs font-bold grid place-items-center ${done ? "bg-emerald-600 text-white" : soon ? "bg-slate-50 border-2 border-dashed border-slate-300 text-slate-400" : status === "in_progress" ? "bg-white border-2 border-brand-500 text-brand-600" : "bg-white border-2 border-slate-300 text-slate-400"}`}>
                       {done ? "✓" : i + 1}
                     </span>
-                    <span className={`text-sm whitespace-nowrap ${done ? "font-semibold text-emerald-700" : "text-slate-600"}`}>{label}</span>
+                    <span className={`text-sm whitespace-nowrap ${done ? "font-semibold text-emerald-700" : soon ? "text-slate-400" : "text-slate-600"}`} title={soon ? "Coming soon" : undefined}>{label}</span>
                   </span>
-                  {i < STAGE_LABELS.length - 1 && <span className={`flex-1 h-0.5 mx-3 min-w-[1rem] ${done ? "bg-emerald-300" : "bg-slate-200"}`} />}
+                  {i < STAGE_LABELS.length - 1 && <span className={`flex-1 h-0.5 mx-2 min-w-[0.5rem] ${done ? "bg-emerald-300" : "bg-slate-200"}`} />}
                 </li>
               );
             })}
@@ -48,7 +51,7 @@ function RunRow({ item, onOpen, onChanged }) {
 
         {al && (
           <div className="flex items-center gap-3 lg:justify-end">
-            <span className="text-xs font-semibold text-slate-500 whitespace-nowrap">{item.done_count} of 4 done</span>
+            <span className="text-xs font-semibold text-slate-500 whitespace-nowrap">{item.done_count} of {total} done</span>
             <button className="btn-primary whitespace-nowrap" onClick={() => onOpen(item.run_number)}>
               <Icon name={allDone ? "upload" : "layers"} size={15} />
               {allDone ? "Review & submit" : started ? "Continue building" : "Start building"}
@@ -134,7 +137,7 @@ function BuildExcelInner({ refreshKey, autoOpenRun, onAutoOpened, onSubmitted, f
         <header className="px-5 sm:px-8 py-5 bg-gradient-to-r from-brand-50 to-white border-b border-brand-200 flex flex-wrap items-start justify-between gap-3">
           <div>
             <h2 className="font-bold text-brand-900 text-xl">Build consolidated Excel</h2>
-            <p className="text-sm text-brand-800/70 mt-1">Pick a run to build its consolidated Excel in four stages. Progress is saved automatically.</p>
+            <p className="text-sm text-brand-800/70 mt-1">Pick a run to build its consolidated Excel step by step. Progress is saved automatically.</p>
           </div>
           {toolbar(true)}
         </header>

@@ -305,12 +305,16 @@ def _scan(db: Session, run: str | None = None) -> dict:
     seen_hashes: dict[str, str] = {}
 
     approved = _approved_run_numbers(db)
+    # Folder names can differ in case from the run number (folder "Run1" vs run "run1");
+    # match case-insensitively and report the run by its canonical number.
+    canon = {r.lower(): r for r in approved}
     _root = uploads_dir()
     folders = sorted(p for p in _root.iterdir() if p.is_dir()) if _root.exists() else []
     if run:  # the dashboard's Run filter: look at that one run only
-        folders = [p for p in folders if p.name == run]
+        folders = [p for p in folders if p.name.lower() == run.lower()]
     for folder in folders:
-        if folder.name not in approved:
+        name = canon.get(folder.name.lower())
+        if name is None:
             skipped.append({"folder": folder.name, "reason": "pending approval"})
             continue
         try:
@@ -329,11 +333,11 @@ def _scan(db: Session, run: str | None = None) -> dict:
         except OSError:
             skipped.append({"folder": folder.name, "reason": "file could not be read"})
             continue
-        seen_hashes[digest] = folder.name
-        processed.append(folder.name)
+        seen_hashes[digest] = name
+        processed.append(name)
         tests.extend(file_tests)
         gen_ids.extend(file_gen_ids)
-        samples.extend({**s, "run": folder.name} for s in file_samples)
+        samples.extend({**s, "run": name} for s in file_samples)
 
     return {
         "tests": tests, "gen_ids": gen_ids, "samples": samples,

@@ -1040,8 +1040,17 @@ def list_buildable_runs(db: Session = Depends(get_db), user: models.User = Depen
             item["standard_al"] = {"filename": d.standard_al_filename, "source": d.standard_al_source,
                                    "uploaded_by": d.standard_al_by, "uploaded_at": d.standard_al_at,
                                    "sample_count": len(samples)}
-            item["stages"] = {sid: _status(sid, data) for sid in C.STAGE_IDS}
-            item["done_count"] = sum(1 for v in item["stages"].values() if v == "completed")
+            stages = {sid: _status(sid, data) for sid in C.STAGE_IDS}
+            all_done = all(v == "completed" for v in stages.values())
+            # Builder steps 5-7 have no stored state of their own: VCF QC is a placeholder,
+            # the Checklist sheet is ready once the four data stages are done, Review once submitted.
+            stages["vcf_qc"] = "placeholder"
+            stages["checklist_sheet"] = "completed" if all_done else "pending"
+            stages["review"] = "completed" if submitted else "pending"
+            item["stages"] = stages
+            item["all_complete"] = all_done
+            item["done_count"] = sum(1 for k, v in stages.items() if k != "vcf_qc" and v == "completed")
+            item["total_count"] = len(stages) - 1
             item["updated_at"] = d.updated_at
         out.append(item)
     # received RAW Excel files first, then the rest
