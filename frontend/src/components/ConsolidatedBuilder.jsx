@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { api, downloadFastpHtmlExcel, downloadGeneratedConsolidated, downloadStageExcel, downloadStandardAl } from "../api";
+import { api, downloadFastpHtmlExcel, downloadGeneratedConsolidated, downloadStageExcel, downloadStandardAl, downloadVcfExcel } from "../api";
 import { Alert, ClientChip, SampleTypeChips, sampleTypeCell, GenderChip, Icon, Spinner, formatDateTime } from "./ui";
 import { TestTag } from "./SamplePreview";
 import { BuildNavContext } from "../buildNav";
@@ -241,7 +241,7 @@ const STEPS = [
 
 /** Step bar: white frosted track in the site palette; active tab is a brand-to-sky gradient with a soft glow, done tabs are emerald. */
 function Stepper({ state, step, onStep }) {
-  const doneOf = (s) => (s.id === "review" || s.id === "checklist_sheet" ? state.all_complete : s.id === "vcf_qc" ? false : state.stages[s.id].status === "completed");
+  const doneOf = (s) => (s.id === "review" || s.id === "checklist_sheet" ? state.all_complete : s.id === "vcf_qc" ? (state.vcf || []).some((r) => r.present) : state.stages[s.id].status === "completed");
   const cur = STEPS.find((s) => s.id === step);
   const doneCount = STEPS.filter(doneOf).length;
   return (
@@ -341,7 +341,7 @@ export function ConsolidatedBuilder({ runNumber, onClose, onSubmitted, fs = fals
                 {step === "fastp" && <FastpStage {...stageProps} />}
                 {step === "checklist" && <ChecklistStage {...stageProps} />}
                 {step === "hs_metrics" && <HsStage {...stageProps} />}
-                {step === "vcf_qc" && <VcfQcStage continueRef={continueRef} />}
+                {step === "vcf_qc" && <VcfQcStage {...stageProps} />}
                 {step === "checklist_sheet" && <ChecklistSheetStage state={state} setState={setState} runNumber={runNumber} continueRef={continueRef} />}
                 {step === "review" && <ReviewStage state={state} setState={setState} runNumber={runNumber} onSubmitted={onSubmitted} />}
               </div>
@@ -1501,18 +1501,159 @@ function HsManual({ state, busy, onSave, onClose, embedded, readOnly }) {
 
 /* ------------------------------------------------------------- VCF QC (placeholder) / Checklist */
 
-/** VCF QC: placeholder stage, no processing yet. Never blocks progress. */
-function VcfQcStage({ continueRef }) {
+const VCF_FILE_STATUS = {
+  processed: ["Matched", "bg-emerald-100 text-emerald-800"], unmatched: ["No matching Gen_ID", "bg-amber-100 text-amber-800"],
+  error: ["Unreadable", "bg-red-100 text-red-800"], superseded: ["Replaced", "bg-slate-100 text-slate-600"],
+};
+const fmtNum = (v) => (v == null ? "" : Number(v).toLocaleString("en-US", { maximumFractionDigits: 2 }));
+
+/** VCF QC: one "<Gen_ID>_variant_summary_averages.txt" per sample; the Gen_ID in the file name picks the sample.
+ *  Optional — never blocks progress. */
+function VcfQcStage({ state, setState, runNumber, continueRef }) {
+  const [busy, setBusy] = useState(null);
+  const [error, setError] = useState(null);
+  const [notes, setNotes] = useState([]);
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState({}); // {sample_id: {key: typed text}} — only cells that were changed
+  const [full, setFull] = useState(false);
+  const locked = !state.editable;
+  const rows = state.vcf || [];
+  useEffect(() => {
+    if (!full) return undefined;
+    const onKey = (e) => e.key === "Escape" && setFull(false);
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [full]);
+  const dirty = Object.keys(draft).length > 0;
+  const cellVal = (r, k) => draft[r.sample_id]?.[k] ?? (r[k] == null ? "" : String(r[k]));
+  const setCell = (sid, k, v) => setDraft((d) => ({ ...d, [sid]: { ...d[sid], [k]: v } }));
+  const saveEdits = () => run("save", async () => {
+    const payload = Object.entries(draft).map(([sample_id, vals]) => ({ sample_id, ...vals }));
+    setState(await api.consolidated.saveVcf(runNumber, payload));
+    setDraft({}); setEditing(false);
+  });
+  const cancelEdits = () => { setDraft({}); setEditing(false); };
+  const files = state.vcf_files || [];
+  const have = rows.filter((r) => r.present).length;
   continueRef.current = async () => true;
+
+  const run = async (key, fn) => {
+    setBusy(key); setError(null);
+    try { await fn(); } catch (e) { setError(e.message); } finally { setBusy(null); }
+  };
+  const upload = (list) => run("upload", async () => {
+    const r = await api.consolidated.uploadVcf(runNumber, list);
+    setState(r.state);
+    setNotes([`${r.added} file${r.added === 1 ? "" : "s"} read — ${r.state.vcf.filter((x) => x.present).length} of ${r.state.vcf.length} samples matched.`, ...r.notes]);
+  });
+  const remove = (name) => run("remove", async () => {
+    if (!name && !window.confirm("Remove every uploaded VCF summary file?")) return;
+    setState(await api.consolidated.clearVcf(runNumber, name));
+  });
+  // Gen_IDs may have been filled in after the files were uploaded: match again when the stage opens.
+  useEffect(() => {
+    if (!locked && files.some((f) => f.status === "unmatched")) api.consolidated.rematchVcf(runNumber).then(setState).catch(() => {});
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   return (
     <section className="stage-shell space-y-3">
-      <div className="border-b border-slate-200 pb-2">
-        <h3 className="text-lg font-bold text-slate-900 leading-tight">5. VCF QC</h3>
+      <div className="border-b border-slate-200 pb-2 flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h3 className="text-lg font-bold text-slate-900 leading-tight">5. VCF QC</h3>
+          <p className="text-sm text-slate-500 mt-0.5 max-w-3xl">Upload the <span className="font-mono text-xs">&lt;Gen_ID&gt;_variant_summary_averages.txt</span> files — each is matched to its sample by the Gen_ID in the file name. Optional: samples without a file stay blank.</p>
+        </div>
+        <div className="flex items-center gap-2">
+          <span className={`text-xs font-semibold ${have === rows.length && have > 0 ? "text-emerald-700" : "text-slate-700"}`}>{have} of {rows.length} samples matched</span>
+          <button type="button" className="btn-ghost !px-2.5 !py-1 !text-xs" disabled={have === 0 || busy === "download"}
+            onClick={() => run("download", () => downloadVcfExcel(runNumber))}><Icon name="download" size={13} /> Download</button>
+        </div>
       </div>
-      <div className="rounded-xl border-2 border-dashed border-slate-300 bg-slate-50 px-6 py-14 text-center">
-        <div className="text-sm font-semibold text-slate-700">VCF QC is coming soon</div>
-        <p className="text-xs text-slate-500 mt-1">Nothing to enter here yet. Continue to the next step.</p>
-      </div>
+      {error && <Alert kind="error" onDismiss={() => setError(null)}>{error}</Alert>}
+      {notes.length > 0 && (
+        <Alert kind="info" onDismiss={() => setNotes([])}><ul className="space-y-0.5 max-h-28 overflow-auto">{notes.map((n, i) => <li key={i}>{n}</li>)}</ul></Alert>
+      )}
+      {!locked && (
+        <div className="max-w-xl mx-auto w-full">
+          <DropZone compact multiple accept=".txt" busy={busy === "upload"}
+            title={files.length ? "Add more VCF summary files" : "Upload VCF summary files"}
+            hint="Text (.txt) files. Earlier files are kept." onFiles={upload} />
+        </div>
+      )}
+
+      {files.length > 0 && (
+        <div className="border border-slate-200 rounded-lg overflow-auto max-h-56">
+          <table className="w-full text-sm">
+            <thead className="sticky top-0 bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
+              <tr><th className={TH}>File</th><th className={TH}>Gen_ID in name</th><th className={TH}>Sample</th><th className={TH}>Status</th><th className={TH} /></tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {files.map((f) => {
+                const [label, cls] = VCF_FILE_STATUS[f.status] || [f.status, "bg-slate-100 text-slate-600"];
+                return (
+                  <tr key={f.name}>
+                    <td className={`${TD} font-mono text-xs`}>{f.name}</td>
+                    <td className={`${TD} font-mono text-xs`}>{f.genid || "—"}</td>
+                    <td className={`${TD} font-mono text-xs`}>{f.sample_id || "—"}</td>
+                    <td className={TD}>
+                      <span className={`inline-block rounded-full px-2.5 py-0.5 text-xs font-semibold ${cls}`}>{label}</span>
+                      {f.message && <span className="ml-2 text-xs text-slate-500">{f.message}</span>}
+                    </td>
+                    <td className={TD}>{!locked && <button type="button" className="text-slate-400 hover:text-red-600" title="Remove this file" disabled={!!busy} onClick={() => remove(f.name)}><Icon name="x" size={14} /></button>}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {(full ? (n) => createPortal(n, document.body) : (n) => n)(
+        <div className={full ? "fixed inset-0 z-[100] bg-white p-4 flex flex-col gap-2" : "space-y-2"}>
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            {full && <span className="mr-auto text-sm font-bold text-slate-800">VCF QC · {have} of {rows.length} samples matched</span>}
+            {!locked && !editing && <button type="button" className="btn-ghost !px-3 !py-1 !text-xs" onClick={() => setEditing(true)}><Icon name="notepadPen" size={14} /> Edit</button>}
+            {editing && (
+              <>
+                <button type="button" className="btn-ghost !px-3 !py-1 !text-xs" onClick={cancelEdits} disabled={busy === "save"}>Cancel</button>
+                <button type="button" className="btn-primary !px-3 !py-1 !text-xs" onClick={saveEdits} disabled={busy === "save" || !dirty}>
+                  {busy === "save" ? <Spinner /> : null} Save changes
+                </button>
+              </>
+            )}
+            <button type="button" className="btn-ghost !px-2.5 !py-1 !text-xs" onClick={() => setFull((v) => !v)} title={full ? "Exit full screen (Esc)" : "View table full screen"}>
+              <Icon name={full ? "x" : "expand"} size={13} /> {full ? "Exit full screen" : "Full screen"}
+            </button>
+          </div>
+          {full && error && <Alert kind="error" onDismiss={() => setError(null)}>{error}</Alert>}
+          <div className={`border border-slate-200 rounded-lg overflow-auto ${full ? "flex-1" : "max-h-[calc(100vh-24rem)]"}`}>
+            <table className="w-full text-sm">
+              <thead className="sticky top-0 bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
+                <tr><th className={TH}>Sample_ID</th><th className={TH}>Gen_ID</th>{(state.vcf_columns || []).map((c) => <th key={c.key} className={`${TH} text-right`}>{c.label}</th>)}</tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {rows.map((r) => (
+                  <tr key={r.sample_id} className={r.present || editing ? "" : "bg-slate-50/60 text-slate-400"}>
+                    <td className={`${TD} font-mono text-xs`}>{r.sample_id}</td>
+                    <td className={`${TD} font-mono text-xs`}>{r.gen_id || "—"}</td>
+                    {(state.vcf_columns || []).map((c) => (
+                      <td key={c.key} className={`${TD} text-right tabular-nums`}>
+                        {editing
+                          ? <input inputMode="decimal" className={`w-full min-w-[7rem] rounded px-2 py-1 text-right text-sm outline-none ring-1 ring-inset focus:ring-2 focus:ring-brand-500 ${draft[r.sample_id]?.[c.key] !== undefined ? "ring-brand-400 bg-brand-50/50" : "ring-slate-200"}`}
+                              value={cellVal(r, c.key)} onChange={(e) => setCell(r.sample_id, c.key, e.target.value)} />
+                          : r.present ? fmtNum(r[c.key]) : "—"}
+                      </td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+      {files.length > 0 && !locked && (
+        <div className="flex justify-end"><button type="button" className="btn-ghost !text-xs" disabled={!!busy} onClick={() => remove(null)}><Icon name="x" size={14} /> Remove all files</button></div>
+      )}
     </section>
   );
 }
@@ -1662,10 +1803,9 @@ function ReviewStage({ state, setState, runNumber, onSubmitted }) {
     rows: [gCols, ...(state.checklist || []).map((r) => gIdx.map((i) => (i >= 0 ? r.values[i] : "")))],
   };
   // Same order as the builder steps: Sample Info, Fastp, Gender Info, BAM QC - HS, VCF QC, Checklist.
-  const vcfSheet = { name: "VCF QC", isGender: true, rows: [["VCF QC"], ["Placeholder — not implemented yet"]] };
   const byName = (n) => preview?.sheets.find((x) => x.name === n);
   const sheets = preview
-    ? [byName("Standard AL"), byName("Sample-Info"), byName("Fastp"), genderSheet, byName("BAM QC - HS metrics"), vcfSheet, byName("Checklist")].filter(Boolean)
+    ? [byName("Standard AL"), byName("Sample-Info"), byName("Fastp"), genderSheet, byName("BAM QC - HS metrics"), byName("VCF QC"), byName("Checklist")].filter(Boolean)
     : [];
   const cur = sheets[sheet] || sheets[0];
 
@@ -1728,7 +1868,7 @@ Submit anyway?`)) return;
           <FastpStage state={state} setState={setState} runNumber={runNumber} continueRef={refs.fastp} />
           <ChecklistStage state={state} setState={setState} runNumber={runNumber} continueRef={refs.checklist} />
           <HsStage state={state} setState={setState} runNumber={runNumber} continueRef={refs.hs_metrics} />
-          <VcfQcStage continueRef={{ current: null }} />
+          <VcfQcStage state={state} setState={setState} runNumber={runNumber} continueRef={{ current: null }} />
           <ChecklistSheetStage state={state} setState={setState} runNumber={runNumber} continueRef={{ current: null }} />
         </div>
       ) : !state.all_complete ? (
@@ -1755,7 +1895,7 @@ Submit anyway?`)) return;
                   <table className="text-xs">
                     <tbody>
                       {(sheets[sheet] || sheets[0]).rows.map((row, r) => (
-                        <tr key={r} className={r < (sheets[sheet]?.isGender ? 1 : 4) ? "bg-slate-50 font-semibold" : ""}>
+                        <tr key={r} className={r < (sheets[sheet]?.isGender ? 1 : sheets[sheet]?.name === "VCF QC" ? 2 : 4) ? "bg-slate-50 font-semibold" : ""}>
                           <td className="px-2 py-1 text-slate-400 border-r sticky left-0 bg-white">{r + 1}</td>
                           {row.map((v, c) => <td key={c} className="px-2 py-1 whitespace-nowrap border-b border-slate-100 max-w-[18rem] overflow-hidden text-ellipsis">{isGenderCell((sheets[sheet] || sheets[0]).rows, r, c) ? <GenderChip value={v} /> : (v ?? "")}</td>)}
                         </tr>

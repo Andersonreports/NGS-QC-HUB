@@ -171,6 +171,21 @@ export const api = {
   changePassword: (old_password, new_password) =>
     request("/api/auth/password", { method: "PATCH", json: { old_password, new_password } }),
 
+  mailConfig: () => request("/api/mail/config"),
+  sendMail: (payload) => request("/api/mail", { method: "POST", json: payload }),
+
+  // Saved pre-processing files (per run + workflow).
+  ppStatus: () => request("/api/preprocessing/status"),
+  ppList: (run, wf) => request(`/api/preprocessing/${encodeURIComponent(run)}/${wf}`),
+  ppSave: (run, wf, blob, name) => {
+    const form = new FormData();
+    form.append("file", blob, name);
+    return request(`/api/preprocessing/${encodeURIComponent(run)}/${wf}/files`, { method: "PUT", form });
+  },
+  ppDelete: (run, wf, name) =>
+    request(`/api/preprocessing/${encodeURIComponent(run)}/${wf}/files/${encodeURIComponent(name)}`, { method: "DELETE" }),
+  ppFileUrl: (run, wf, name) => `${BASE}/api/preprocessing/${encodeURIComponent(run)}/${wf}/files/${encodeURIComponent(name)}`,
+
   listRuns: () => request("/api/runs"),
   getRun: (runNumber) => request(`/api/runs/${encodeURIComponent(runNumber)}`),
   createRun: (run_number) => request("/api/runs", { method: "POST", json: { run_number } }),
@@ -239,6 +254,14 @@ export const api = {
         xhr.send(form);
       });
     },
+    uploadVcf(run, files) {
+      const form = new FormData();
+      [].concat(files).forEach((f) => form.append("files", f));
+      return request(`${this.base(run)}/stages/vcf/upload`, { method: "POST", form });
+    },
+    saveVcf(run, rows) { return request(`${this.base(run)}/stages/vcf`, { method: "PUT", json: { rows } }); },
+    rematchVcf(run) { return request(`${this.base(run)}/stages/vcf/rematch`, { method: "POST" }); },
+    clearVcf(run, name) { return request(`${this.base(run)}/stages/vcf/files${name ? `?name=${encodeURIComponent(name)}` : ""}`, { method: "DELETE" }); },
     saveFastpReview(run, rows) { return request(`${this.base(run)}/stages/fastp/review`, { method: "PUT", json: { rows } }); },
     processFastpHtml(run, analysis, reprocess = false) {
       return request(`${this.base(run)}/stages/fastp/html/process`, { method: "POST", json: { analysis, reprocess } });
@@ -474,6 +497,24 @@ export async function downloadGeneratedConsolidated(runNumber) {
   const a = document.createElement("a");
   a.href = url;
   a.download = `${runNumber}_consolidated.xlsx`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
+
+/** Download the VCF QC sheet (matched summary files) as Excel. */
+export async function downloadVcfExcel(runNumber) {
+  const res = await fetch(`${BASE}/api/runs/${encodeURIComponent(runNumber)}/consolidated/stages/vcf/download`, { headers: authHeaders() });
+  if (!res.ok) {
+    let msg = "Could not download the VCF QC Excel.";
+    try { const d = await res.json(); if (typeof d.detail === "string") msg = d.detail; } catch { /* ignore */ }
+    throw new Error(msg);
+  }
+  const url = URL.createObjectURL(await res.blob());
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `${runNumber}_VCF_QC.xlsx`;
   document.body.appendChild(a);
   a.click();
   a.remove();

@@ -13,6 +13,7 @@ import { BuildNavContext } from "./buildNav";
 import QCReport from "./components/QCReport";
 import PendingRuns from "./components/PendingRuns";
 import RunHistory from "./components/RunHistory";
+import SendMail from "./components/SendMail";
 import Toasts from "./components/Toasts";
 import TopBar from "./components/TopBar";
 import TransferForm from "./components/TransferForm";
@@ -294,7 +295,7 @@ export default function App() {
     ...(OVERVIEW_ROLES.includes(effUser.role) ? [{ id: "overview", label: "Dashboard", icon: "flask" }] : []),
     { id: "work", label: "My work", badge: pendingCount, icon: "clock" },
     ...(effUser.role !== "wetlab" ? [{ id: "preprocessing", label: "Pre-processing", icon: "dna" }] : []),
-    ...(effUser.role === "primary_team" ? [{ id: "build", label: "Build Excel", icon: "layers" }] : []),
+    ...(effUser.role === "primary_team" ? [{ id: "build", label: "Build QC info", icon: "layers" }] : []),
     ...(effUser.role !== "wetlab"
       ? [
           { id: "analysis", label: "Histogram", icon: "flask" },
@@ -302,6 +303,7 @@ export default function App() {
         ]
       : []),
     ...(QC_REPORT_ROLES.includes(effUser.role) ? [{ id: "qcreport", label: "QC Report", icon: "file" }] : []),
+    ...(effUser.role === "bioinfo_head" ? [{ id: "mail", label: "Send Mail", icon: "mail" }] : []),
     ...(canManageUsers(user) ? [{ id: "admin", label: "User Management", icon: "users" }] : []),
   ];
   return (
@@ -367,6 +369,8 @@ export default function App() {
           <MonthlyReport user={effUser} onViewRun={setViewingRun} />
         ) : tab === "qcreport" && QC_REPORT_ROLES.includes(effUser.role) ? (
           <QCReport onViewRun={setViewingRun} />
+        ) : tab === "mail" && effUser.role === "bioinfo_head" ? (
+          <SendMail user={effUser} runs={runs} />
         ) : tab === "admin" && canManageUsers(user) ? (
           <AdminUsers actorRole={user.real_role || user.role} />
         ) : (

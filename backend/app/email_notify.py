@@ -35,6 +35,32 @@ def _send(to_addr: str, subject: str, body: str) -> None:
         logger.exception("Failed to send email %r to %s", subject, to_addr)
 
 
+def send_user_email(to: list[str], cc: list[str], subject: str, body: str, reply_to: str = "") -> None:
+    """Send a hand-written mail composed by a user. Unlike the best-effort notices
+    above this RAISES (RuntimeError) so the composer can tell the user it failed."""
+    if not config.SMTP_HOST:
+        raise RuntimeError("Mail is not configured on this server (SMTP_HOST is not set).")
+    msg = EmailMessage()
+    msg["Subject"] = subject
+    msg["From"] = config.SMTP_FROM
+    msg["To"] = ", ".join(to)
+    if cc:
+        msg["Cc"] = ", ".join(cc)
+    if reply_to:
+        msg["Reply-To"] = reply_to
+    msg.set_content(body)
+    try:
+        with smtplib.SMTP(config.SMTP_HOST, config.SMTP_PORT, timeout=15) as server:
+            if config.SMTP_USE_TLS:
+                server.starttls()
+            if config.SMTP_USERNAME:
+                server.login(config.SMTP_USERNAME, config.SMTP_PASSWORD)
+            server.send_message(msg, to_addrs=to + cc)
+    except Exception as exc:
+        logger.exception("Failed to send user email %r to %s", subject, to)
+        raise RuntimeError("The mail server rejected or could not send the message.") from exc
+
+
 def send_new_transfer_email(run_number: str, marked_at: datetime) -> None:
     date_str = marked_at.strftime("%d-%b-%Y")
     body = (

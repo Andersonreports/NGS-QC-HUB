@@ -51,7 +51,7 @@ export function Steps({ steps, current }) {
 }
 
 /** Card chrome used by every workflow: icon badge, title, status, steps, body. */
-export function WorkflowCard({ icon, tone = "brand", title, subtitle, status, steps, current, children }) {
+export function WorkflowCard({ icon, tone = "brand", title, subtitle, status, steps, current, hideSteps, children }) {
   const tones = {
     brand: "from-brand-500 to-brand-700",
     violet: "from-violet-500 to-fuchsia-600",
@@ -68,18 +68,30 @@ export function WorkflowCard({ icon, tone = "brand", title, subtitle, status, st
         </div>
         <StatusPill status={status} />
       </header>
-      <div className="px-5 sm:px-6 py-4 bg-slate-50/70 border-b border-slate-100 overflow-x-auto">
-        <Steps steps={steps} current={current} />
-      </div>
+      {!hideSteps && (
+        <div className="px-5 sm:px-6 py-4 bg-slate-50/70 border-b border-slate-100 overflow-x-auto">
+          <Steps steps={steps} current={current} />
+        </div>
+      )}
       <div className="p-5 sm:p-6 space-y-4 flex-1">{children}</div>
     </section>
   );
 }
 
 /** Drag-and-drop + click-to-browse area. */
-export function Dropzone({ accept, multiple = false, hint, disabled, onFiles }) {
+export function Dropzone({ accept, multiple = false, hint, disabled, onFiles, compact }) {
   const input = useRef(null);
   const { over, dropProps, rejected } = useFileDrop({ accept, multiple, disabled, onFiles });
+  if (compact)
+    return (
+      <div {...dropProps} className={`flex items-center gap-3 rounded-xl border border-dashed px-4 py-2 text-sm ${over ? "border-brand-500 bg-brand-50" : "border-slate-300"}`}>
+        <button type="button" className="btn-ghost" onClick={() => input.current?.click()}>
+          <Icon name="upload" size={15} /> Add another file
+        </button>
+        <span className="text-xs text-slate-500">or drop it here</span>
+        <input ref={input} type="file" className="hidden" accept={accept} multiple={multiple} onChange={(e) => { const files = [...e.target.files]; e.target.value = ""; if (files.length) onFiles(multiple ? files : files.slice(0, 1)); }} />
+      </div>
+    );
   return (
     <div>
       <div

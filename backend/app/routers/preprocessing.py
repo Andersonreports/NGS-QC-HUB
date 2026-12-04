@@ -1,0 +1,94 @@
+"""Saved pre-processing files, kept per run and per workflow in the organization's upload
+folder: uploads/preprocessing/<run>/<workflow>/<file>. Saving a file with the same name
+replaces it, so the saved copy is always the latest edited version."""
+import re
+from datetime import datetime, timezone
+from pathlib import Path
+
+from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
+from fastapi.responses import FileResponse
+
+from .. import config, models
+from ..deps import get_current_user
+
+router = APIRouter(prefix="/api/preprocessing", tags=["preprocessing"])
+
+MAX_BYTES = 50 * 1024 * 1024
+WORKFLOWS = {"wetlab-input", "md5-verification"}
+_RUN = re.compile(r"^[\w][\w.\- ]{0,63}$")
+
+
+def _dir(run: str, workflow: str, create: bool = False) -> Path:
+    if workflow not in WORKFLOWS:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Unknown pre-processing workflow")
+    if not _RUN.match(run) or ".." in run:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Invalid run number")
+    d = config.uploads_dir() / "preprocessing" / run / workflow
+    if create:
+        d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def _safe_name(name: str) -> str:
+    n = re.sub(r"[^\w.\- ]", "_", Path(name or "").name).strip(" .")
+    if not n:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Invalid file name")
+    return n[:150]
+
+
+def _info(p: Path) -> dict:
+    st = p.stat()
+    return {"name": p.name, "size": st.st_size, "saved_at": datetime.fromtimestamp(st.st_mtime, timezone.utc).isoformat()}
+
+
+@router.get("/status")
+def status_all(_user: models.User = Depends(get_current_user)):
+    """{run: {workflow: saved file count}} read from disk, so completion reflects what is really saved."""
+    root = config.uploads_dir() / "preprocessing"
+    out: dict = {}
+    if not root.is_dir():
+        return out
+    for run_dir in root.iterdir():
+        if not run_dir.is_dir():
+            continue
+        out[run_dir.name] = {
+            wf: sum(1 for p in (run_dir / wf).iterdir() if p.is_file()) if (run_dir / wf).is_dir() else 0
+            for wf in WORKFLOWS
+        }
+    return out
+
+
+@router.get("/{run}/{workflow}")
+def list_files(run: str, workflow: str, _user: models.User = Depends(get_current_user)):
+    d = _dir(run, workflow)
+    if not d.is_dir():
+        return []
+    return sorted((_info(p) for p in d.iterdir() if p.is_file()), key=lambda i: i["saved_at"])
+
+
+@router.put("/{run}/{workflow}/files")
+async def save_file(run: str, workflow: str, file: UploadFile = File(...), _user: models.User = Depends(get_current_user)):
+    name = _safe_name(file.filename)
+    data = await file.read(MAX_BYTES + 1)
+    if not data:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "File is empty")
+    if len(data) > MAX_BYTES:
+        raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "File is larger than 50 MB")
+    path = _dir(run, workflow, create=True) / name
+    path.write_bytes(data)
+    return _info(path)
+
+
+@router.get("/{run}/{workflow}/files/{name}")
+def get_file(run: str, workflow: str, name: str, _user: models.User = Depends(get_current_user)):
+    path = _dir(run, workflow) / _safe_name(name)
+    if not path.is_file():
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "File not found")
+    return FileResponse(path, filename=path.name)
+
+
+@router.delete("/{run}/{workflow}/files/{name}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_file(run: str, workflow: str, name: str, _user: models.User = Depends(get_current_user)):
+    path = _dir(run, workflow) / _safe_name(name)
+    if path.is_file():
+        path.unlink()

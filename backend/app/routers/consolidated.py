@@ -110,6 +110,8 @@ def _data(d: models.ConsolidatedDraft) -> dict:
     data.setdefault("only_processed", False)  # Fastp finished partially: later stages / submit cover only samples with Fastp data
     data.setdefault("fastp_review", {})  # {sample_id: review text} — survives re-uploads
     data.setdefault("fastp_html", {})  # {file name: {sha, size, status, sample_id, genid, values, ...}}
+    data.setdefault("vcf", {})  # {sample_id: {total_records, alt_variants, merged_vcf_mb, deduped_bam_gb}} — optional stage
+    data.setdefault("vcf_files", {})  # {file name: {name, sha, genid, status, sample_id, message, values, samples, ...}}
     return data
 
 
@@ -256,6 +258,12 @@ def _state(run: models.Run, d: models.ConsolidatedDraft) -> dict:
         "hs_values": {sid: m for sid, m in data["hs"].items()},
         "hs_notes": data["hs_notes"],
         "fastp_html": _html_summary(data),
+        "vcf": [{"sample_id": s["sample_id"], "gen_id": data["sample_info"].get(s["sample_id"], {}).get("gen_id"),
+                 "present": s["sample_id"] in data["vcf"], **{k: (data["vcf"].get(s["sample_id"]) or {}).get(k) for k in C.VCF_KEYS}}
+                for s in ordered],
+        "vcf_columns": [{"key": f[1], "label": f[2]} for f in C.VCF_FIELDS],
+        "vcf_files": [{k: m.get(k) for k in ("name", "size", "genid", "status", "sample_id", "message", "samples", "values", "uploaded_at", "uploaded_by")}
+                      for m in sorted(data["vcf_files"].values(), key=lambda m: m["name"].lower())],
         "fastp_thresholds": {"analysis": fp_analysis, "config": fp_cfg},
     }
     return out
@@ -286,7 +294,7 @@ def _generate(run: models.Run, d: models.ConsolidatedDraft):
     xlsx, preview, _ = C.build_workbook(
         d.standard_al_path, ordered, data["sample_info"], data["fastp"], data["hs"], data["tat"],
         al.get("run_label"), al.get("platform"), run.run_number,
-        review=data["review"],
+        review=data["review"], vcf=data["vcf"],
     )
     problems = C.validate_generated(xlsx, ordered, frozenset(s["sample_id"] for s in ordered if not data["fastp"].get(s["sample_id"])))
     if problems:
@@ -680,6 +688,162 @@ def download_fastp_html(run_number: str, db: Session = Depends(get_db), user: mo
                     headers={"Content-Disposition": f'attachment; filename="{run.run_number}_Fastp_QC_Total_Data.xlsx"'})
 
 
+# ---- VCF QC: one "<Gen_ID>_variant_summary_averages.txt" per sample (optional stage, never blocks submit) ----
+
+def _match_vcf_files(data: dict, samples: list[dict]):
+    """(Re)matches every stored summary file to a sample by the Gen_ID in its name and rebuilds data['vcf'].
+    Cheap, so it runs after every upload / change: files that were unmatched resolve once Gen_IDs are filled in.
+    One file per sample — when several match, the most recently uploaded wins."""
+    sids = [s["sample_id"] for s in samples]
+    gens = {data["sample_info"].get(sid, {}).get("gen_id"): sid for sid in sids if data["sample_info"].get(sid, {}).get("gen_id")}
+    latest: dict[str, dict] = {}
+    for m in sorted(data["vcf_files"].values(), key=lambda m: m["uploaded_at"]):
+        if m["status"] == "error":
+            continue
+        m["genid"] = C.vcf_genid(m["name"])
+        sid = gens.get(C.match_sample(m["name"], list(gens))) or C.match_sample(m["name"], sids)
+        if not sid:
+            m.update(status="unmatched", sample_id=None, message="File name has no Gen_ID or Sample_ID of this run")
+            continue
+        if sid in latest:
+            latest[sid].update(status="superseded", message=f"Replaced by {m['name']}")
+        latest[sid] = m
+        m.update(status="processed", sample_id=sid, message=None)
+        if m.get("samples") not in (None, 1):
+            m["message"] = f"Averages of {m['samples']} samples, not a single sample — check the file"
+    data["vcf"] = {sid: dict(m["values"]) for sid, m in latest.items()}
+    # Hand-typed values (the table's Edit mode) win over the file's and survive re-uploads / re-matching.
+    for sid, over in data.setdefault("vcf_manual", {}).items():
+        if sid in sids and over:
+            data["vcf"].setdefault(sid, {}).update(over)
+
+
+@router.post("/stages/vcf/upload")
+async def upload_vcf(run_number: str, files: List[UploadFile] = File(...), db: Session = Depends(get_db),
+                     user: models.User = Depends(primary)):
+    """Adds a batch of variant-summary .txt files. A file with the same name replaces the old one."""
+    run = _run(db, run_number)
+    _editable(run)
+    d = _draft(db, run)
+    data = _data(d)
+    store = data["vcf_files"]
+    notes: list[str] = []
+    added = 0
+    for f in files:
+        name = Path(f.filename or "summary.txt").name
+        if Path(name).suffix.lower() != ".txt":
+            notes.append(f"{name}: not a .txt file — skipped")
+            continue
+        raw = await _read_upload(f)
+        meta = {"name": name, "sha": hashlib.sha256(raw).hexdigest(), "size": len(raw), "genid": C.vcf_genid(name),
+                "status": "uploaded", "sample_id": None, "message": None, "values": None, "samples": None,
+                "uploaded_at": datetime.utcnow().isoformat(), "uploaded_by": user.full_name}
+        try:
+            vals = C.parse_vcf_summary(raw.decode("utf-8-sig", errors="replace"))
+            meta["samples"] = vals.pop("samples")
+            meta["values"] = vals
+        except C.StageError as e:
+            meta.update(status="error", message=e.message)
+            notes.append(f"{name}: {e.message}")
+        store[name] = meta
+        added += 1
+    _match_vcf_files(data, _samples(d)["samples"])
+    for m in store.values():
+        if m["status"] == "unmatched" and m["uploaded_by"] == user.full_name:
+            notes.append(f"{m['name']}: {m['message']}")
+    _save(db, d, data, user)
+    return {"added": added, "notes": notes[:60], "state": _state(run, d)}
+
+
+class VcfRows(BaseModel):
+    rows: List[dict]  # {sample_id, total_records, alt_variants, merged_vcf_mb, deduped_bam_gb}; blank = use the file's value
+
+
+@router.put("/stages/vcf")
+def save_vcf(run_number: str, body: VcfRows, db: Session = Depends(get_db), user: models.User = Depends(primary)):
+    """Saves values typed in the table. They are kept as overrides on top of the uploaded files."""
+    run = _run(db, run_number)
+    _editable(run)
+    d = _draft(db, run)
+    data = _data(d)
+    samples = _samples(d)["samples"]
+    ids = {s["sample_id"] for s in samples}
+    manual = data.setdefault("vcf_manual", {})
+    _match_vcf_files(data, samples)
+    file_by_sid = {m["sample_id"]: m["values"] for m in data["vcf_files"].values() if m["status"] == "processed" and m.get("values")}
+    for row in body.rows:
+        sid = row.get("sample_id")
+        if sid not in ids:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, f"Unknown sample '{sid}'")
+        over = manual.setdefault(sid, {})
+        file_vals = file_by_sid.get(sid) or {}
+        for label, key, _, is_int in C.VCF_FIELDS:
+            raw = str(row.get(key) if row.get(key) is not None else "").strip().replace(",", "")
+            if not raw:
+                over.pop(key, None)
+                continue
+            try:
+                num = float(raw)
+                if num < 0 or num != num:
+                    raise ValueError
+            except ValueError:
+                raise HTTPException(status.HTTP_400_BAD_REQUEST, f"{sid}: '{row.get(key)}' is not a valid number for {label.replace('Avg ', '')}")
+            num = int(round(num)) if is_int else round(num, 2)
+            if file_vals.get(key) == num:
+                over.pop(key, None)
+            else:
+                over[key] = num
+        if not over:
+            manual.pop(sid, None)
+    _match_vcf_files(data, samples)
+    _save(db, d, data, user)
+    return _state(run, d)
+
+
+@router.post("/stages/vcf/rematch")
+def rematch_vcf(run_number: str, db: Session = Depends(get_db), user: models.User = Depends(primary)):
+    """Re-runs the Gen_ID matching (use after filling in or changing Gen_IDs in Sample Info)."""
+    run = _run(db, run_number)
+    _editable(run)
+    d = _draft(db, run)
+    data = _data(d)
+    _match_vcf_files(data, _samples(d)["samples"])
+    _save(db, d, data, user)
+    return _state(run, d)
+
+
+@router.delete("/stages/vcf/files")
+def clear_vcf(run_number: str, name: Optional[str] = None, db: Session = Depends(get_db), user: models.User = Depends(primary)):
+    """Removes one uploaded summary file (?name=) or all of them."""
+    run = _run(db, run_number)
+    _editable(run)
+    d = _draft(db, run)
+    data = _data(d)
+    if name:
+        data["vcf_files"].pop(name, None)
+    else:
+        data["vcf_files"] = {}
+    _match_vcf_files(data, _samples(d)["samples"])
+    _save(db, d, data, user)
+    return _state(run, d)
+
+
+@router.get("/stages/vcf/download")
+def download_vcf(run_number: str, db: Session = Depends(get_db), user: models.User = Depends(primary)):
+    """The VCF QC sheet alone, in the Standard AL's sample order."""
+    run = _run(db, run_number)
+    d = _draft(db, run)
+    al, data = _samples(d), _data(d)
+    if not data["vcf"]:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "No VCF summary has been matched to a sample yet")
+    ordered = C.ordered_samples(al["samples"], data["sample_info"])
+    xlsx, _, _ = C.build_workbook(
+        d.standard_al_path, ordered, data["sample_info"], data["fastp"], data["hs"], data["tat"],
+        al.get("run_label"), al.get("platform"), run.run_number, only_sheets=["VCF QC"], vcf=data["vcf"])
+    return Response(xlsx, media_type=XLSX_TYPE,
+                    headers={"Content-Disposition": f'attachment; filename="{run.run_number}_VCF_QC.xlsx"'})
+
+
 class FastpReviewRows(BaseModel):
     rows: List[dict]  # {sample_id, review: free text; empty = pending review}
 
@@ -927,7 +1091,7 @@ def download_stage(run_number: str, stage: str, with_previous: bool = False,
     xlsx, _, _ = C.build_workbook(
         d.standard_al_path, ordered, data["sample_info"], data["fastp"], data["hs"], data["tat"],
         al.get("run_label"), al.get("platform"), run.run_number,
-        only_sheets=[_STAGE_SHEETS[x] for x in stages], review=data["review"],
+        only_sheets=[_STAGE_SHEETS[x] for x in stages], review=data["review"], vcf=data["vcf"],
     )
     suffix = f"{stage}_with_previous" if with_previous else stage
     return Response(xlsx, media_type=XLSX_TYPE,

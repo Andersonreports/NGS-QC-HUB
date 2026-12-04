@@ -1,4 +1,6 @@
 import { WorkflowCard, Dropzone, FileItem } from "./shared";
+import SheetViewer, { readSheets } from "./SheetViewer";
+import { fileActions } from "./persist";
 
 export const WETLAB_ACCEPT = ".csv,.tsv,.xlsx,.xls";
 const MAX_BYTES = 50 * 1024 * 1024;
@@ -27,13 +29,16 @@ async function validate(f) {
 
 /** `files`/`setFiles` are owned per run by the Pre-processing page. */
 export default function WetLabInput({ runNumber, files, setFiles }) {
+  const actions = fileActions(runNumber, "wetlab-input", setFiles);
 
   const add = async (picked) => {
     const items = picked.map((f) => ({ id: ++seq, name: f.name, size: f.size, status: "validating", raw: f }));
     setFiles((cur) => [...cur, ...items]);
     for (const it of items) {
       const res = await validate(it.raw).catch(() => ({ status: "invalid", message: "Could not read this file." }));
-      setFiles((cur) => cur.map((x) => (x.id === it.id ? { ...x, ...res } : x)));
+      let sheets;
+      if (res.status === "valid") sheets = await readSheets(it.raw).catch(() => undefined);
+      setFiles((cur) => cur.map((x) => (x.id === it.id ? { ...x, ...res, sheets } : x)));
     }
   };
 
@@ -50,12 +55,21 @@ export default function WetLabInput({ runNumber, files, setFiles }) {
       status={status}
       steps={STEPS}
       current={current}
+      hideSteps={files.length > 0}
     >
-      <Dropzone accept={WETLAB_ACCEPT} multiple hint="Accepted: .csv, .tsv, .xlsx, .xls · up to 50 MB each" onFiles={add} />
+      {files.length === 0 && <Dropzone accept={WETLAB_ACCEPT} multiple hint="Accepted: .csv, .tsv, .xlsx, .xls · up to 50 MB each" onFiles={add} />}
       {files.length > 0 && (
-        <ul className="space-y-2">
+        <ul className="space-y-3">
           {files.map((f) => (
-            <FileItem key={f.id} file={f} onRemove={(id) => setFiles((cur) => cur.filter((x) => x.id !== id))} />
+            <li key={f.id} className="space-y-2">
+              {f.sheets ? (
+                <SheetViewer name={f.name} sheets={f.sheets} persisted={f.persisted} saveState={f.saveState} savedAt={f.savedAt} onSave={(sh) => actions.save(f, sh)} onRemove={() => actions.remove(f)} />
+              ) : (
+                <ul>
+                  <FileItem file={f} onRemove={(id) => setFiles((cur) => cur.filter((x) => x.id !== id))} />
+                </ul>
+              )}
+            </li>
           ))}
         </ul>
       )}

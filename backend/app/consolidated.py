@@ -58,7 +58,18 @@ RE_READS = re.compile(r"^\d+\.\d{6} M$")
 RE_SIZE = re.compile(r"^\d+bp$")
 RE_Q30 = re.compile(r"^\(\d+(\.\d+)?%\)$")
 
-SHEET_NAMES = ["Standard AL", "Sample-Info", "Fastp", "BAM QC - HS metrics", "Checklist"]
+SHEET_NAMES = ["Standard AL", "Sample-Info", "Fastp", "BAM QC - HS metrics", "VCF QC", "Checklist"]
+
+# VCF QC: one "<Gen_ID>_variant_summary_averages.txt" per sample, lines of "Label : value".
+# (label as written in the file, key, header in the workbook, integer?)
+VCF_FIELDS = [
+    ("Avg total records per VCF", "total_records", "Total records per VCF", True),
+    ("Avg ALT variants per VCF", "alt_variants", "ALT variants per VCF", True),
+    ("Avg merged VCF size (MB)", "merged_vcf_mb", "Merged VCF size (MB)", False),
+    ("Avg deduped BAM size (GB)", "deduped_bam_gb", "Deduped BAM size (GB)", False),
+]
+VCF_KEYS = [f[1] for f in VCF_FIELDS]
+RE_VCF_SUFFIX = re.compile(r"(_?variant_summary_averages)?$", re.IGNORECASE)
 
 
 class StageError(Exception):
@@ -111,6 +122,43 @@ def match_sample(filename: str, candidates: list[str]) -> str | None:
             if best is None or len(c) > len(best):
                 best = c
     return best
+
+
+# --------------------------------------------------------------------------- VCF QC
+
+def vcf_genid(filename: str) -> str:
+    """Gen_ID part of a VCF summary file name: GEN_T_2.0.spik_5332_variant_summary_averages.txt -> GEN_T_2.0.spik_5332"""
+    return RE_VCF_SUFFIX.sub("", Path(filename).stem, count=1)
+
+
+def parse_vcf_summary(text: str) -> dict:
+    """Parses one variant-summary-averages file ('Label : value' lines). Returns the four values plus
+    `samples` (the 'Samples summarised' count). Raises StageError when a value is missing or not a number.
+    The file is the average over the samples it summarises, so it is per-sample only when that count is 1."""
+    found: dict[str, str] = {}
+    for line in text.replace("﻿", "").splitlines():
+        if ":" in line:
+            label, _, val = line.partition(":")
+            found[re.sub(r"\s+", " ", label).strip().lower()] = val.strip()
+    out: dict = {}
+    bad = []
+    for label, key, _, is_int in VCF_FIELDS:
+        raw = found.get(label.lower())
+        try:
+            num = float(raw)
+            if num < 0 or num != num or num in (float("inf"),):
+                raise ValueError
+        except (TypeError, ValueError):
+            bad.append(label if raw is None else f"{label} ('{raw}' is not a number)")
+            continue
+        out[key] = int(round(num)) if is_int else round(num, 2)
+    if bad:
+        raise StageError("Missing or invalid: " + "; ".join(bad))
+    try:
+        out["samples"] = int(float(found.get("samples summarised", "")))
+    except ValueError:
+        out["samples"] = None
+    return out
 
 
 # --------------------------------------------------------------------------- Standard AL
@@ -587,7 +635,7 @@ def _cell_range(rng):
 
 def build_workbook(standard_al_path: str, ordered: list[dict], info: dict, fastp: dict, hs: dict,
                    tat: dict, run_label: str | None, platform: str | None, run_number: str,
-                   only_sheets: list[str] | None = None, review: dict | None = None):
+                   only_sheets: list[str] | None = None, review: dict | None = None, vcf: dict | None = None):
     """Returns (xlsx bytes, preview dict, formula_values dict).
     `only_sheets` (a subset of SHEET_NAMES) builds a partial workbook for the per-stage downloads:
     missing values are left blank instead of being required."""
@@ -700,6 +748,21 @@ def build_workbook(standard_al_path: str, ordered: list[dict], info: dict, fastp
             ws.merge_cells(start_row=r1, start_column=c1, end_row=r2, end_column=c2)
     assert t.cell(55, 1).value is not None
 
+    # ---- VCF QC (one row per sample; samples without a summary file stay blank)
+    t = tpl["Fastp"]
+    ws = wb.create_sheet("VCF QC")
+    head = ["S.No", "Sample_ID", "Sample_Name", "Gen_ID"] + [f[2] for f in VCF_FIELDS]
+    ws.cell(1, 1, f"{plat}Run-{label} VCF QC")
+    _copy_style(t.cell(1, 1), ws.cell(1, 1))
+    for c, h in enumerate(head, 1):
+        _copy_style(t.cell(3, min(c, 12)), ws.cell(2, c, h), plain_fill=True)
+        ws.column_dimensions[openpyxl.utils.get_column_letter(c)].width = 14 if c == 1 else 24
+    for i, s in enumerate(ordered, 1):
+        v = (vcf or {}).get(s["sample_id"]) or {}
+        row = [i, s["sample_id"], s["sample_name"], (info.get(s["sample_id"]) or {}).get("gen_id")] + [v.get(k) for k in VCF_KEYS]
+        for c, val in enumerate(row, 1):
+            _copy_style(t.cell(4, min(c, 12)), ws.cell(2 + i, c, val), plain_fill=True)
+
     # ---- Checklist
     t = tpl["Checklist"]
     ws = wb.create_sheet("Checklist")
@@ -803,6 +866,8 @@ def validate_generated(data: bytes, ordered: list[dict], no_fastp: frozenset = f
     hs_ids = [wb["BAM QC - HS metrics"].cell(4, c).value for c in range(2, 2 + N)]
     if sorted(hs_ids) != sorted(ids) or wb["BAM QC - HS metrics"].cell(4, 2 + N).value:
         problems.append("BAM QC - HS metrics sample columns do not match the samples")
+    if [wb["VCF QC"].cell(r, 2).value for r in range(3, 3 + N)] != ids or wb["VCF QC"].cell(3 + N, 2).value:
+        problems.append("VCF QC rows do not match the samples")
     ck_gen = [wb["Checklist"].cell(r, 6).value for r in range(2, 2 + N)]
     if ck_gen != [wb["Sample-Info"].cell(r, 5).value for r in range(3, 3 + N)]:
         problems.append("Checklist order differs from Sample-Info")
