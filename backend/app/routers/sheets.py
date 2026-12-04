@@ -344,10 +344,10 @@ def _build_sample_pdf(run_number: str, info: list, qc_pass: str, resequencing: s
                 pdf.cell(col, 7, _pdf_text(_pdf_metric((fastp.get(part) or {}).get(key))), border=1)
             pdf.ln(7)
 
-    section("HS Metrics")
+    section("BAM QC - HS metrics")
     if not hs:
         pdf.set_font("Helvetica", "I", 9)
-        pdf.cell(0, 7, "No HS metrics found for this Sample_ID.", new_x="LMARGIN", new_y="NEXT")
+        pdf.cell(0, 7, "No BAM QC - HS metrics found for this Sample_ID.", new_x="LMARGIN", new_y="NEXT")
     else:
         pair_rows([(name, _pdf_metric(hs.get(name))) for name in hs_order])
 

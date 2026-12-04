@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { api, downloadSampleReport } from "../api";
-import { Alert, Icon, Spinner } from "./ui";
+import { Alert, ClientChip, GenderChip, Icon, Spinner } from "./ui";
 
 const QC_OPTIONS = ["Pass", "Fail"];
 const RESEQ_OPTIONS = ["Yes", "No"];
@@ -95,9 +95,10 @@ function hashOf(str) {
 
 // Tests are coloured by family, so "WES" and "WES+Mito" share a colour while WES, CES, a
 // hereditary-cancer panel and so on each get their own. The first matching rule wins; a test
-// that matches none is grouped by its first word and takes one of the spare colours.
+// that matches none takes one of the spare colours based on its full name.
 const TEST_FAMILIES = [
-  { id: "wes", match: /^WES/i },
+  { id: "wes", match: /^WES|WHOLE\s*EXOME/i },
+  { id: "carrier", match: /CARRIER/i },
   { id: "wgs", match: /\bWGS\b/i },
   { id: "ces", match: /\bCES\b/i },
   { id: "point", match: /POINT\s*MUTATION/i },
@@ -119,21 +120,23 @@ const FAMILY_TONES = {
   fh: "bg-orange-50 text-orange-700 border-orange-200",
   mito: "bg-amber-50 text-amber-800 border-amber-200",
   panel: "bg-cyan-50 text-cyan-700 border-cyan-200",
+  carrier: "bg-emerald-50 text-emerald-700 border-emerald-200",
 };
 const SPARE_TONES = [
   "bg-lime-50 text-lime-800 border-lime-200",
   "bg-fuchsia-50 text-fuchsia-700 border-fuchsia-200",
   "bg-sky-50 text-sky-700 border-sky-200",
-  "bg-emerald-50 text-emerald-700 border-emerald-200",
   "bg-slate-100 text-slate-600 border-slate-300",
+  "bg-yellow-50 text-yellow-800 border-yellow-200",
+  "bg-red-50 text-red-700 border-red-200",
+  "bg-stone-100 text-stone-700 border-stone-300",
 ];
 
 function testTone(name) {
   const text = String(name).trim();
   const family = TEST_FAMILIES.find((f) => f.match.test(text));
   if (family) return FAMILY_TONES[family.id];
-  const firstWord = text.toUpperCase().split(/[^A-Z0-9]+/).filter(Boolean)[0] || text;
-  return SPARE_TONES[hashOf(firstWord) % SPARE_TONES.length];
+  return SPARE_TONES[hashOf(text.toUpperCase().replace(/\s+/g, " ")) % SPARE_TONES.length];
 }
 
 function Tag({ children, tone }) {
@@ -147,20 +150,8 @@ function Tag({ children, tone }) {
   );
 }
 
-function TestTag({ value }) {
+export function TestTag({ value }) {
   return <Tag tone={testTone(value)}>{value}</Tag>;
-}
-
-function GenderChip({ value }) {
-  const v = String(value);
-  const male = /^m/i.test(v);
-  const female = /^f/i.test(v);
-  const tone = male ? "bg-sky-50 text-sky-700 border-sky-200" : female ? "bg-pink-50 text-pink-700 border-pink-200" : "bg-slate-50 text-slate-600 border-slate-200";
-  return (
-    <span className={`inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded-md border ${tone}`}>
-      {male ? "♂" : female ? "♀" : ""} {v}
-    </span>
-  );
 }
 
 /** Renders one sample-info cell the way it should look, wherever it appears. */
@@ -179,6 +170,8 @@ function CellValue({ col, val }) {
       return <span className="font-mono text-xs text-slate-500">{val}</span>;
     case "test":
       return <TestTag value={val} />;
+    case "client":
+      return <ClientChip value={val} />;
     case "gendertrf":
     case "genderigv":
       return <GenderChip value={val} />;
@@ -1315,13 +1308,13 @@ export function SampleModal({ row, colFor, idCol, metrics, canEditQC, saving, on
             )}
           </Section>
 
-          <Section icon="layers" title="HS Metrics" hint={hs ? `${hsOrder.length} metrics` : undefined}>
+          <Section icon="layers" title="BAM QC - HS metrics" hint={hs ? `${hsOrder.length} metrics` : undefined}>
             {!metrics ? (
               <div className="flex justify-center py-4 text-brand-700">
                 <Spinner />
               </div>
             ) : !hs ? (
-              <p className="text-sm text-slate-400">No HS metrics found for this Sample_ID in the workbook.</p>
+              <p className="text-sm text-slate-400">No BAM QC - HS metrics found for this Sample_ID in the workbook.</p>
             ) : (
               <div className="space-y-4">
                 {highlights.length > 0 && (

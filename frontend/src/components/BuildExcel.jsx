@@ -4,7 +4,7 @@ import { STAGE_BY_ID } from "../workflow";
 import { Alert, Icon, Spinner } from "./ui";
 import { ConsolidatedBuilder, StandardALPanel } from "./ConsolidatedBuilder";
 
-const STAGE_LABELS = [["sample_info", "Sample Info"], ["fastp", "Fastp"], ["checklist", "Checklist"], ["hs_metrics", "HS Metrics"]];
+const STAGE_LABELS = [["sample_info", "Sample Info"], ["fastp", "Fastp"], ["checklist", "Checklist"], ["hs_metrics", "BAM QC - HS metrics"]];
 
 /** One run as a full-width row: identity | four-stage progress | action. */
 function RunRow({ item, onOpen, onChanged }) {

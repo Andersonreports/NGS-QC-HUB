@@ -158,3 +158,56 @@ export function formatBytes(bytes) {
   if (bytes < 1024 * 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
   return `${(bytes / 1024 / 1024 / 1024).toFixed(1)} GB`;
 }
+
+/** Male/Female identifier (blue ♂ / pink ♀). Unknown values render as neutral text; empty renders nothing. */
+export function genderKind(value) {
+  const v = String(value ?? "").trim().toLowerCase();
+  if (v === "m" || v === "male") return "male";
+  if (v === "f" || v === "female") return "female";
+  return null;
+}
+
+export function GenderChip({ value, className = "" }) {
+  const raw = String(value ?? "").trim();
+  if (!raw) return null;
+  const kind = genderKind(raw);
+  const tone = kind === "male" ? "bg-sky-50 text-sky-700 border-sky-200"
+    : kind === "female" ? "bg-pink-50 text-pink-700 border-pink-200"
+    : "bg-slate-50 text-slate-600 border-slate-200";
+  return (
+    <span className={`inline-flex items-center gap-1 whitespace-nowrap text-[11px] font-bold px-2 py-0.5 rounded-md border ${tone} ${className}`}>
+      {kind && <span aria-hidden="true" className="text-sm leading-none">{kind === "male" ? "♂" : "♀"}</span>}
+      {raw}
+    </span>
+  );
+}
+
+const CLIENT_TONES = [
+  "bg-violet-50 text-violet-700 border-violet-200",
+  "bg-amber-50 text-amber-800 border-amber-200",
+  "bg-emerald-50 text-emerald-700 border-emerald-200",
+  "bg-cyan-50 text-cyan-700 border-cyan-200",
+  "bg-rose-50 text-rose-700 border-rose-200",
+  "bg-lime-50 text-lime-800 border-lime-200",
+  "bg-fuchsia-50 text-fuchsia-700 border-fuchsia-200",
+  "bg-orange-50 text-orange-800 border-orange-200",
+  "bg-teal-50 text-teal-700 border-teal-200",
+  "bg-indigo-50 text-indigo-700 border-indigo-200",
+];
+const clientKey = (v) => String(v ?? "").trim().toLowerCase().replace(/\s+/g, " ");
+// Same client (case/space-insensitive) always maps to the same colour.
+const clientTone = (v) => {
+  let h = 0;
+  for (const ch of clientKey(v)) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+  return CLIENT_TONES[h % CLIENT_TONES.length];
+};
+
+export function ClientChip({ value, className = "" }) {
+  const raw = String(value ?? "").trim();
+  if (!raw) return null;
+  return (
+    <span title={raw} className={`inline-block max-w-[14rem] truncate align-middle text-[11px] font-bold px-2 py-0.5 rounded-md border ${clientTone(raw)} ${className}`}>
+      {raw}
+    </span>
+  );
+}

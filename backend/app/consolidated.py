@@ -27,7 +27,7 @@ STAGE_TITLES = {
     "sample_info": "Sample Info",
     "fastp": "Primary QC (Fastp)",
     "checklist": "Gender Checklist",
-    "hs_metrics": "HS Metrics",
+    "hs_metrics": "BAM QC - HS metrics",
 }
 
 # Sample-Info columns that are NOT in Standard AL (key, header, required)
@@ -58,7 +58,7 @@ RE_READS = re.compile(r"^\d+\.\d{6} M$")
 RE_SIZE = re.compile(r"^\d+bp$")
 RE_Q30 = re.compile(r"^\(\d+(\.\d+)?%\)$")
 
-SHEET_NAMES = ["Standard AL", "Sample-Info", "Fastp", "HS-Metrices", "Checklist"]
+SHEET_NAMES = ["Standard AL", "Sample-Info", "Fastp", "BAM QC - HS metrics", "Checklist"]
 
 
 class StageError(Exception):
@@ -123,9 +123,9 @@ def parse_standard_al(path: str) -> dict:
     except Exception:
         raise StageError("This file could not be read as an Excel workbook (.xlsx).")
     names = {_name_key(n) for n in wb.sheetnames}
-    if names & {"fastp", "hsmetrices", "hsmetrics", "checklist", "sampleinfo"}:
+    if names & {"fastp", "hsmetrices", "hsmetrics", "bamqchsmetrics", "checklist", "sampleinfo"}:
         raise StageError(
-            "This looks like a completed consolidated Excel (it has Sample-Info / Fastp / HS-Metrices / "
+            "This looks like a completed consolidated Excel (it has Sample-Info / Fastp / BAM QC - HS metrics / "
             "Checklist sheets), not the original RAW Excel file. Use 'Upload consolidated XLSX' for that."
         )
     ws = next((wb[n] for n in wb.sheetnames if _name_key(n) == "standardal"), None)
@@ -466,7 +466,7 @@ def parse_hs_files(files: list[tuple[str, bytes]], samples: list[dict], gens: di
                 except OSError:
                     pass
             if not hs:
-                notes.append(f"{name}: no HS-Metrices sheet (metrics down column A, one column per Sample_ID) found")
+                notes.append(f"{name}: no BAM QC - HS metrics sheet (metrics down column A, one column per Sample_ID) found")
                 continue
             for sid, m in hs.items():
                 if sid in sids:
@@ -497,7 +497,7 @@ def validate_hs(samples: list[dict], hs: dict, fastp: dict) -> tuple[list[str], 
     for s in samples:
         m = hs.get(s["sample_id"])
         if not m:
-            errors.append(f"{s['sample_id']}: no HS metrics")
+            errors.append(f"{s['sample_id']}: no BAM QC - HS metrics")
             continue
         missing = [l for l in labels if m.get(l) is None]
         bad = [l for l in labels if m.get(l) is not None and not isinstance(m[l], (int, float))]
@@ -654,7 +654,7 @@ def build_workbook(standard_al_path: str, ordered: list[dict], info: dict, fastp
 
     # ---- HS-Metrices (metrics down, one column per sample)
     t = tpl["HS-Metrices"]
-    ws = wb.create_sheet("HS-Metrices")
+    ws = wb.create_sheet("BAM QC - HS metrics")
     labels = hs_metric_labels()
     last_col = N + 1
     for r in range(1, 56):
@@ -686,7 +686,7 @@ def build_workbook(standard_al_path: str, ordered: list[dict], info: dict, fastp
             if name == HS_FORMULA_METRIC:
                 if m.get("PCT_TARGET_BASES_1X") is not None:
                     ws.cell(r, c, f"=100-({col}38*100)")
-                    formula_values[("HS-Metrices", f"{col}{r}")] = 100 - (m["PCT_TARGET_BASES_1X"] * 100)
+                    formula_values[("BAM QC - HS metrics", f"{col}{r}")] = 100 - (m["PCT_TARGET_BASES_1X"] * 100)
             else:
                 ws.cell(r, c, m.get(name))
         f = fastp.get(sid) or {}
@@ -800,9 +800,9 @@ def validate_generated(data: bytes, ordered: list[dict], no_fastp: frozenset = f
         problems.append("Sample order differs between Sample-Info and Fastp")
     if wb["Sample-Info"].cell(3 + N, 2).value or wb["Fastp"].cell(4 + N, 2).value or wb["Checklist"].cell(2 + N, 2).value:
         problems.append("Extra rows below the last sample")
-    hs_ids = [wb["HS-Metrices"].cell(4, c).value for c in range(2, 2 + N)]
-    if sorted(hs_ids) != sorted(ids) or wb["HS-Metrices"].cell(4, 2 + N).value:
-        problems.append("HS-Metrices sample columns do not match the samples")
+    hs_ids = [wb["BAM QC - HS metrics"].cell(4, c).value for c in range(2, 2 + N)]
+    if sorted(hs_ids) != sorted(ids) or wb["BAM QC - HS metrics"].cell(4, 2 + N).value:
+        problems.append("BAM QC - HS metrics sample columns do not match the samples")
     ck_gen = [wb["Checklist"].cell(r, 6).value for r in range(2, 2 + N)]
     if ck_gen != [wb["Sample-Info"].cell(r, 5).value for r in range(3, 3 + N)]:
         problems.append("Checklist order differs from Sample-Info")

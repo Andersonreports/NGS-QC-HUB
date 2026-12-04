@@ -162,7 +162,7 @@ def _stage_errors(stage: str, al: dict, data: dict) -> tuple[list, list]:
         for prior in ("sample_info", "fastp"):
             if not data["done"].get(prior):
                 errs.append(f"Complete the '{C.STAGE_TITLES[prior]}' stage first — the checklist is built from it.")
-        warns = [] if data["hs"] else ["1X and 20X are filled from the HS Metrics stage (not uploaded yet)."]
+        warns = [] if data["hs"] else ["1X and 20X are filled from the BAM QC - HS metrics stage (not uploaded yet)."]
         return errs, warns
     raise HTTPException(status.HTTP_404_NOT_FOUND, "Unknown stage")
 
@@ -801,7 +801,7 @@ async def upload_hs(run_number: str, files: List[UploadFile] = File(...), db: Se
                                      {k: v.get("gen_id") for k, v in data["sample_info"].items()})
     if not result:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, {
-            "message": "No HS metrics were read from this file — no sample matched.",
+            "message": "No BAM QC - HS metrics were read from this file — no sample matched.",
             "details": notes or ["Make sure the Gen_IDs are filled in (Sample Info) and match the column headers of the file."]})
     for sid, m in result.items():
         data["hs"][sid] = m
@@ -907,7 +907,7 @@ def download(run_number: str, db: Session = Depends(get_db), user: models.User =
 
 
 # Sheets each stage contributes, in stage order. "with previous" adds every earlier stage's sheets.
-_STAGE_SHEETS = {"sample_info": "Sample-Info", "fastp": "Fastp", "checklist": "Checklist", "hs_metrics": "HS-Metrices"}
+_STAGE_SHEETS = {"sample_info": "Sample-Info", "fastp": "Fastp", "checklist": "Checklist", "hs_metrics": "BAM QC - HS metrics"}
 
 
 @router.get("/stages/{stage}/download")

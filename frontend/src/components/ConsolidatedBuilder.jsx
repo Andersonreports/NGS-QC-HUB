@@ -1,7 +1,8 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { api, downloadFastpHtmlExcel, downloadGeneratedConsolidated, downloadStageExcel, downloadStandardAl } from "../api";
-import { Alert, Icon, Spinner, formatDateTime } from "./ui";
+import { Alert, ClientChip, GenderChip, Icon, Spinner, formatDateTime } from "./ui";
+import { TestTag } from "./SamplePreview";
 import { BuildNavContext } from "../buildNav";
 import { useFileDrop } from "../dropFiles";
 
@@ -230,15 +231,17 @@ export function RawStep({ run, onDone, uploadForm }) {
 
 const STEPS = [
   { id: "sample_info", n: 1, label: "Sample Info" },
-  { id: "fastp", n: 2, label: "Primary QC (Fastp)" },
-  { id: "checklist", n: 3, label: "Gender" },
-  { id: "hs_metrics", n: 4, label: "HS Metrics" },
-  { id: "review", n: 5, label: "Review & submit" },
+  { id: "fastp", n: 2, label: "Sample QC (Fastp)" },
+  { id: "checklist", n: 3, label: "Gender Info" },
+  { id: "hs_metrics", n: 4, label: "BAM QC - HS metrics" },
+  { id: "vcf_qc", n: 5, label: "VCF QC" },
+  { id: "checklist_sheet", n: 6, label: "Checklist" },
+  { id: "review", n: 7, label: "Review & submit" },
 ];
 
 /** Step bar: white frosted track in the site palette; active tab is a brand-to-sky gradient with a soft glow, done tabs are emerald. */
 function Stepper({ state, step, onStep }) {
-  const doneOf = (s) => (s.id === "review" ? state.all_complete : state.stages[s.id].status === "completed");
+  const doneOf = (s) => (s.id === "review" || s.id === "checklist_sheet" ? state.all_complete : s.id === "vcf_qc" ? false : state.stages[s.id].status === "completed");
   const cur = STEPS.find((s) => s.id === step);
   const doneCount = STEPS.filter(doneOf).length;
   return (
@@ -338,7 +341,9 @@ export function ConsolidatedBuilder({ runNumber, onClose, onSubmitted, fs = fals
                 {step === "fastp" && <FastpStage {...stageProps} />}
                 {step === "checklist" && <ChecklistStage {...stageProps} />}
                 {step === "hs_metrics" && <HsStage {...stageProps} />}
-                {step === "review" && <ReviewStage state={state} runNumber={runNumber} onSubmitted={onSubmitted} />}
+                {step === "vcf_qc" && <VcfQcStage continueRef={continueRef} />}
+                {step === "checklist_sheet" && <ChecklistSheetStage state={state} setState={setState} runNumber={runNumber} continueRef={continueRef} />}
+                {step === "review" && <ReviewStage state={state} setState={setState} runNumber={runNumber} onSubmitted={onSubmitted} />}
               </div>
             </div>
           </div>
@@ -349,7 +354,7 @@ export function ConsolidatedBuilder({ runNumber, onClose, onSubmitted, fs = fals
               <span className="text-sm font-semibold text-brand-700 hidden sm:inline">Step {idx + 1} of {STEPS.length}</span>
               <button className="btn-primary min-w-[11rem]" disabled={working} onClick={saveAndContinue}>
                 {working ? <Spinner /> : null}
-                {working ? "Checking…" : state.editable ? (idx === 3 ? "Save & review" : "Save & continue") : "Next"}
+                {working ? "Checking…" : state.editable ? (STEPS[idx + 1]?.id === "review" ? "Save & review" : "Save & continue") : "Next"}
                 {!working && <span aria-hidden="true">→</span>}
               </button>
             </footer>
@@ -580,6 +585,9 @@ function EditToggle({ editing, onToggle, disabled }) {
 
 const TH = "px-2 py-2 font-semibold text-left whitespace-nowrap";
 const TD = "px-2 py-1 align-middle";
+// A cell is a gender value when a "Gender_*" header sits above it in the same column (header rows are the first few).
+const isGenderCell = (rows, r, c) => r > 0 && rows.slice(0, Math.min(r, 4)).some((x) => /^gender_/i.test(String(x[c] ?? "")));
+
 function Cell({ value, onChange, disabled, wide, invalid, mono, onPaste, onBlur }) {
   return (
     <input
@@ -729,9 +737,13 @@ function SampleInfoStage({ state, setState, runNumber, continueRef }) {
                 <td className={`${TD} font-mono text-xs`}>{s.anderson_id}</td>
                 {fields.map((f) => (
                   <td key={f.key} className={TD}>
+                    {["gender_trf", "client", "test"].includes(f.key) && locked && String(val(s.sample_id, f.key) ?? "").trim() ? (
+                      f.key === "test" ? <TestTag value={String(val(s.sample_id, f.key)).trim()} /> : f.key === "client" ? <ClientChip value={val(s.sample_id, f.key)} /> : <GenderChip value={val(s.sample_id, f.key)} />
+                    ) : (
                     <Cell value={val(s.sample_id, f.key)} disabled={locked} wide={["gen_id", "test", "client", "repeat_results", "repeat_invalid"].includes(f.key)}
                       invalid={missing(s.sample_id, f)} onChange={(v) => set(s.sample_id, f.key, v)}
                       onPaste={(t) => pasteBlock(i, fields.findIndex((x) => x.key === f.key), t)} />
+                    )}
                   </td>
                 ))}
               </tr>
@@ -933,7 +945,7 @@ function StatusChip({ status, config }) {
   return <span title={why} className={`inline-block rounded-full px-2.5 py-0.5 text-xs font-semibold ${CHIP[status.color] || CHIP.grey}`}>{status.label}</span>;
 }
 
-function FastpFilters({ state, fStatus, setFStatus, fReview, setFReview, shown, onConfigure }) {
+function FastpFilters({ state, fStatus, setFStatus, fReview, setFReview, shown, onConfigure, editToggle }) {
   const tiers = state.fastp_thresholds?.config?.tiers || [];
   const sel = "rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs font-medium";
   return (
@@ -957,7 +969,10 @@ function FastpFilters({ state, fStatus, setFStatus, fReview, setFReview, shown, 
         <span className="text-slate-400">{shown} of {state.fastp.length} shown</span>
         {(fStatus !== "all" || fReview !== "all") && <button className="font-semibold text-brand-800 hover:underline" onClick={() => { setFStatus("all"); setFReview("all"); }}>Clear filters</button>}
       </div>
-      <button type="button" className="btn-ghost !px-2.5 !py-1 !text-xs" onClick={onConfigure}><Icon name="notepadPen" size={13} /> Configure Thresholds</button>
+      <div className="flex items-center gap-2">
+        {editToggle}
+        <button type="button" className="btn-ghost !px-2.5 !py-1 !text-xs" onClick={onConfigure}><Icon name="notepadPen" size={13} /> Configure Thresholds</button>
+      </div>
     </div>
   );
 }
@@ -1073,6 +1088,13 @@ function FastpStage({ state, setState, runNumber, continueRef }) {
   const [sort, setSort] = useState({ part: null, dir: "asc" }); // sort by before/after reads
   const [fReview, setFReview] = useState("all");
   const [cfgOpen, setCfgOpen] = useState(false);
+  const [full, setFull] = useState(false);
+  useEffect(() => {
+    if (!full) return;
+    const onKey = (e) => e.key === "Escape" && setFull(false);
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [full]);
   const [rDraft, setRDraft] = useState({}); // review text being typed, per sample
   const [editing, setEditing] = useState(false);
   const canEdit = state.editable;
@@ -1145,14 +1167,23 @@ Save and move to the next stage anyway? You can come back to add the remaining H
       ) : (
         <>
           <Summary ready={ready} total={state.fastp.length} label="have all fastp values">
-            {canEdit && <EditToggle editing={editing} onToggle={() => setEditing((v) => !v)} />}
             {!locked && hasData && <button className="btn-ghost" onClick={ctl.clear} disabled={!!ctl.busy}><Icon name="x" size={15} /> Remove uploaded data</button>}
           </Summary>
           <FastpFilters state={state} fStatus={fStatus} setFStatus={setFStatus} fReview={fReview} setFReview={setFReview}
-            shown={state.fastp.filter(matchFilters).length} onConfigure={() => setCfgOpen(true)} />
+            shown={state.fastp.filter(matchFilters).length} onConfigure={() => setCfgOpen(true)}
+            editToggle={canEdit && <EditToggle editing={editing} onToggle={() => setEditing((v) => !v)} />} />
           {cfgOpen && <ThresholdDialog analysis={state.fastp_thresholds?.analysis || "exome"} onClose={() => setCfgOpen(false)}
             onSaved={async () => { setState(await api.consolidated.get(runNumber)); setCfgOpen(false); ctl.setNotes(["Thresholds saved — statuses recalculated."]); }} />}
-          <div className="table-scroll border border-slate-200 rounded-lg overflow-auto max-h-[calc(100vh-22rem)] min-h-[16rem]">
+          {(full ? (n) => createPortal(n, document.body) : (n) => n)(
+          <div className={full ? "fixed inset-0 z-[100] bg-white p-4 flex flex-col gap-2" : "space-y-2"}>
+          <div className="flex items-center justify-end gap-2">
+            {full && <span className="mr-auto text-sm font-bold text-slate-800">Primary QC (Fastp) · {state.fastp.filter(matchFilters).length} samples</span>}
+            {full && canEdit && <EditToggle editing={editing} onToggle={() => setEditing((v) => !v)} />}
+            <button type="button" className="btn-ghost !px-2.5 !py-1 !text-xs" onClick={() => setFull((v) => !v)} title={full ? "Exit full screen (Esc)" : "View table full screen"}>
+              <Icon name={full ? "x" : "expand"} size={13} /> {full ? "Exit full screen" : "Full screen"}
+            </button>
+          </div>
+          <div className={`table-scroll border border-slate-200 rounded-lg overflow-auto min-h-[16rem] ${full ? "flex-1" : "max-h-[calc(100vh-22rem)]"}`}>
             <table className="w-full text-sm">
               <thead className="sticky top-0 z-10 bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
                 <tr>
@@ -1219,6 +1250,8 @@ Save and move to the next stage anyway? You can come back to add the remaining H
               </tbody>
             </table>
           </div>
+          </div>
+          )}
         </>
       )}
     </StageShell>
@@ -1262,7 +1295,7 @@ function ChecklistStage({ state, setState, runNumber, continueRef }) {
   );
 
   return (
-    <StageShell ctl={ctl} title="3. Gender">
+    <StageShell ctl={ctl} title="3. Gender Info">
       {blocked.length > 0 && (
         <Alert kind="warn">
           Finish {blocked.map((id) => state.stages[id].title).join(" and ")} first — the checklist is built from {blocked.length > 1 ? "them" : "it"}.
@@ -1319,7 +1352,7 @@ function ChecklistStage({ state, setState, runNumber, continueRef }) {
               </td>
             ) : (
               <td key={i} className={`${TD} text-xs whitespace-nowrap ${i === 2 ? "min-w-[14rem] whitespace-normal" : ""}`}>
-                {v === null || v === undefined ? "" : String(v)}
+                {/^gender_/i.test(cols[i]) ? <GenderChip value={v} /> : v === null || v === undefined ? "" : String(v)}
               </td>
             ))}
           </tr>
@@ -1351,12 +1384,12 @@ function HsStage({ state, setState, runNumber, continueRef }) {
   );
 
   return (
-    <StageShell ctl={ctl} title="4. HS Metrics">
+    <StageShell ctl={ctl} title="4. BAM QC - HS metrics">
       {mode === "manual" && <HsManual state={state} busy={ctl.busy === "save"} onSave={saveRows} onClose={() => setMode(null)} />}
       {mode === null && (have === 0 ? (
         <>
           <div className="max-w-xl mx-auto">
-            <DropZone compact title="Upload HS metrics" hint="Accepted formats: Text (.txt, .metrics), TSV (.tsv) or Excel (.xlsx, .xlsm)"
+            <DropZone compact title="Upload BAM QC - HS metrics" hint="Accepted formats: Text (.txt, .metrics), TSV (.tsv) or Excel (.xlsx, .xlsm)"
               accept=".txt,.metrics,.tsv,.xlsx,.xlsm" multiple busy={ctl.busy === "upload"} onFiles={ctl.upload} />
           </div>
           <div className="flex flex-wrap justify-center items-center gap-2 text-sm text-slate-500">
@@ -1365,7 +1398,7 @@ function HsStage({ state, setState, runNumber, continueRef }) {
         </>
       ) : (
         <>
-          <Summary ready={ready} total={state.hs.length} label="have all HS metrics">
+          <Summary ready={ready} total={state.hs.length} label="have all BAM QC - HS metrics">
             {!locked && <EditToggle editing={editing} onToggle={() => setEditing((v) => !v)} />}
             {!locked && editing && <button className="btn-ghost" onClick={ctl.clear} disabled={!!ctl.busy}><Icon name="x" size={15} /> Remove uploaded data</button>}
           </Summary>
@@ -1463,14 +1496,150 @@ function HsManual({ state, busy, onSave, onClose, embedded, readOnly }) {
   );
 }
 
+/* ------------------------------------------------------------- VCF QC (placeholder) / Checklist */
+
+/** VCF QC: placeholder stage, no processing yet. Never blocks progress. */
+function VcfQcStage({ continueRef }) {
+  continueRef.current = async () => true;
+  return (
+    <section className="stage-shell space-y-3">
+      <div className="border-b border-slate-200 pb-2">
+        <h3 className="text-lg font-bold text-slate-900 leading-tight">5. VCF QC</h3>
+      </div>
+      <div className="rounded-xl border-2 border-dashed border-slate-300 bg-slate-50 px-6 py-14 text-center">
+        <div className="text-sm font-semibold text-slate-700">VCF QC is coming soon</div>
+        <p className="text-xs text-slate-500 mt-1">Nothing to enter here yet. Continue to the next step.</p>
+      </div>
+    </section>
+  );
+}
+
+/** The Checklist sheet itself; while `editing`, its TAT and Review cells become inputs (Save / Cancel bar on top). */
+function ChecklistSheetView({ sheet, state, setState, runNumber, editing, onDone, headRows = 4, maxH = "52vh" }) {
+  const [edits, setEdits] = useState({}); // { sample_id: { tat?, review? } }
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(null);
+  const cols = state.checklist_columns || [];
+  const aIdx = cols.indexOf("Anderson_ID");
+  const bySample = Object.fromEntries(state.checklist.map((r) => [String(r.values[aIdx]), r.sample_id]));
+  const head = sheet.rows.slice(0, headRows).find((r) => r.includes("Review")) || [];
+  const F = { tat: head.indexOf("TAT"), review: head.indexOf("Review") };
+  const A = head.indexOf("Anderson_ID");
+  const close = () => { setEdits({}); setError(null); onDone(); };
+  async function save() {
+    setBusy(true); setError(null);
+    try {
+      const rows = Object.entries(edits).map(([sample_id, v]) => ({ sample_id, ...v }));
+      if (rows.length) setState(await api.consolidated.save(runNumber, "checklist", rows));
+      setEdits({}); onDone();
+    } catch (e) { setError(e.message); }
+    finally { setBusy(false); }
+  }
+  return (
+    <div className="space-y-2">
+      {editing && (
+        <div className="flex flex-wrap items-center gap-2 rounded-lg border border-brand-200 bg-brand-50/50 px-3 py-2">
+          <span className="text-xs text-slate-600"><b>Editing</b> — change the TAT and Review cells directly in the table below.</span>
+          <div className="ml-auto flex gap-2">
+            <button className="btn-ghost !py-1 !px-3 text-xs" onClick={close} disabled={busy}>Cancel</button>
+            <button className="btn-primary !py-1 !px-3 text-xs" onClick={save} disabled={busy || !Object.keys(edits).length}>{busy ? <Spinner /> : null} Save changes</button>
+          </div>
+        </div>
+      )}
+      {error && <Alert kind="error" onDismiss={() => setError(null)}>{error}</Alert>}
+      <div className="border border-slate-200 rounded-lg overflow-auto" style={{ maxHeight: maxH }}>
+        <table className="text-xs">
+          <tbody>
+            {sheet.rows.map((row, r) => {
+              const sid = r >= headRows && A >= 0 ? bySample[String(row[A])] : null;
+              return (
+                <tr key={r} className={r < headRows ? "bg-slate-50 font-semibold" : ""}>
+                  <td className="px-2 py-1 text-slate-400 border-r sticky left-0 bg-white">{r + 1}</td>
+                  {row.map((v, c) => {
+                    const f = sid && editing ? (c === F.tat ? "tat" : c === F.review ? "review" : null) : null;
+                    return f ? (
+                      <td key={c} className="p-0 border-b border-slate-100 bg-white">
+                        <input className={`w-full ${f === "review" ? "min-w-[16rem]" : "min-w-[5rem]"} px-2 py-1 text-xs outline-none ring-1 ring-inset ring-brand-200 focus:ring-2 focus:ring-brand-500`}
+                          maxLength={f === "review" ? 500 : 50} value={edits[sid]?.[f] ?? (v ?? "")}
+                          onChange={(e) => setEdits((x) => ({ ...x, [sid]: { ...x[sid], [f]: e.target.value } }))} />
+                      </td>
+                    ) : (
+                      <td key={c} className="px-2 py-1 whitespace-nowrap border-b border-slate-100 max-w-[18rem] overflow-hidden text-ellipsis">{v ?? ""}</td>
+                    );
+                  })}
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
+/** Checklist stage: the workbook's Checklist sheet, as it was previously only visible in Review & submit. */
+function ChecklistSheetStage({ state, setState, runNumber, continueRef }) {
+  continueRef.current = async () => true;
+  const [editing, setEditing] = useState(false);
+  const [sheet, setSheet] = useState(null);
+  const [error, setError] = useState(null);
+  useEffect(() => {
+    if (!state.all_complete) { setSheet(null); return; }
+    let live = true;
+    api.consolidated.preview(runNumber)
+      .then((pv) => { if (live) { setSheet(pv.sheets.find((x) => x.name === "Checklist") || null); setError(null); } })
+      .catch((e) => live && setError(e.message));
+    return () => { live = false; };
+  }, [runNumber, state.all_complete, state.updated_at]);
+  const pending = Object.values(state.stages).filter((x) => x.status !== "completed");
+  return (
+    <section className="stage-shell space-y-3">
+      <div className="border-b border-slate-200 pb-2 flex flex-wrap items-center gap-3">
+        <h3 className="text-lg font-bold text-slate-900 leading-tight">6. Checklist</h3>
+        {state.editable && state.all_complete && !editing && (
+          <button className="btn-ghost !py-1 !px-3 text-xs ml-auto" onClick={() => setEditing(true)}><Icon name="notepadPen" size={14} /> Edit</button>
+        )}
+      </div>
+      {error && <Alert kind="error" onDismiss={() => setError(null)}>{error}</Alert>}
+      {!state.all_complete ? (
+        <Alert kind="warn">Complete these stages first: {pending.map((x) => x.title).join(", ")}.</Alert>
+      ) : !sheet && !error ? <Spinner /> : sheet && (
+        <>
+          <ChecklistSheetView sheet={sheet} state={state} setState={setState} runNumber={runNumber} editing={editing} onDone={() => setEditing(false)} />
+          <p className="text-xs text-slate-500">Checklist sheet of the generated workbook, built from the previous stages.</p>
+        </>
+      )}
+    </section>
+  );
+}
+
 /* ------------------------------------------------------------- Review / submit */
 
-function ReviewStage({ state, runNumber, onSubmitted }) {
+function ReviewStage({ state, setState, runNumber, onSubmitted }) {
+  const [editing, setEditing] = useState(false);
+  const [editAll, setEditAll] = useState(false);
+  const [savingAll, setSavingAll] = useState(false);
+  // One "save & check" routine per stage, registered by the stage editors while Edit all is open.
+  const refs = {
+    sample_info: useRef(null), fastp: useRef(null), checklist: useRef(null), hs_metrics: useRef(null),
+  };
   const [preview, setPreview] = useState(null);
   const [sheet, setSheet] = useState(0);
   const [busy, setBusy] = useState(null);
   const [error, setError] = useState(null);
-  const pending = Object.values(state.stages).filter((s) => s.status !== "completed");
+  async function saveAll() {
+    setSavingAll(true); setError(null);
+    try {
+      for (const id of ["sample_info", "fastp", "checklist", "hs_metrics"]) {
+        const ok = (await refs[id].current?.()) !== false;
+        if (!ok) { window.scrollTo({ top: 0, behavior: "smooth" }); return; }
+        await new Promise((r) => setTimeout(r, 0)); // let the refreshed state re-render before the next stage
+      }
+      setEditAll(false); setEditing(false);
+    } catch (e) { setError(e.message); }
+    finally { setSavingAll(false); }
+  }
+  const pending =Object.values(state.stages).filter((s) => s.status !== "completed");
   // Fastp was finished partially: samples with no Fastp data are left out of the generated Excel.
   const hasFastp = (r) => ["before", "after"].some((p) => ["reads", "size", "q30"].some((f) => r[p][f]));
   const leftOut = state.stages.fastp.partial ? state.fastp.filter((r) => !hasFastp(r)) : [];
@@ -1489,7 +1658,13 @@ function ReviewStage({ state, runNumber, onSubmitted }) {
     name: "Gender", isGender: true,
     rows: [gCols, ...(state.checklist || []).map((r) => gIdx.map((i) => (i >= 0 ? r.values[i] : "")))],
   };
-  const sheets = preview ? [...preview.sheets, genderSheet] : [];
+  // Same order as the builder steps: Sample Info, Fastp, Gender Info, BAM QC - HS, VCF QC, Checklist.
+  const vcfSheet = { name: "VCF QC", isGender: true, rows: [["VCF QC"], ["Placeholder — not implemented yet"]] };
+  const byName = (n) => preview?.sheets.find((x) => x.name === n);
+  const sheets = preview
+    ? [byName("Standard AL"), byName("Sample-Info"), byName("Fastp"), genderSheet, byName("BAM QC - HS metrics"), vcfSheet, byName("Checklist")].filter(Boolean)
+    : [];
+  const cur = sheets[sheet] || sheets[0];
 
   async function download() {
     setBusy("download"); setError(null);
@@ -1514,6 +1689,11 @@ Submit anyway?`)) return;
             <button className="btn-ghost" onClick={download} disabled={!!busy}>
               {busy === "download" ? <Spinner /> : <Icon name="download" size={15} />} Download XLSX
             </button>
+            {state.editable && !editAll && (
+              <button className="btn-ghost" onClick={() => { setEditing(false); setEditAll(true); }} disabled={!!busy}>
+                <Icon name="notepadPen" size={15} /> Edit all
+              </button>
+            )}
             {state.editable && (
               <button className="btn-primary" onClick={submit} disabled={!!busy || !state.can_submit_now}
                >
@@ -1530,7 +1710,25 @@ Submit anyway?`)) return;
           <span className="font-mono text-xs">{leftOut.map((r) => r.gen_id || r.sample_id).join(", ")}</span>. Add their Fastp data first if you want them filled in.
         </Alert>
       )}
-      {!state.all_complete ? (
+      {editAll && state.editable ? (
+        <div className="space-y-6">
+          <div className="sticky top-0 z-30 flex flex-wrap items-center gap-2 rounded-xl border border-brand-200 bg-brand-50/95 backdrop-blur px-4 py-2.5">
+            <span className="text-sm text-slate-700"><b>Editing all stages</b> — change any value below, then save everything at once.</span>
+            <div className="ml-auto flex gap-2">
+              <button className="btn-ghost" onClick={() => setEditAll(false)} disabled={savingAll}>Cancel</button>
+              <button className="btn-primary" onClick={saveAll} disabled={savingAll}>
+                {savingAll ? <Spinner /> : null} Save all &amp; return to review
+              </button>
+            </div>
+          </div>
+          <SampleInfoStage state={state} setState={setState} runNumber={runNumber} continueRef={refs.sample_info} />
+          <FastpStage state={state} setState={setState} runNumber={runNumber} continueRef={refs.fastp} />
+          <ChecklistStage state={state} setState={setState} runNumber={runNumber} continueRef={refs.checklist} />
+          <HsStage state={state} setState={setState} runNumber={runNumber} continueRef={refs.hs_metrics} />
+          <VcfQcStage continueRef={{ current: null }} />
+          <ChecklistSheetStage state={state} setState={setState} runNumber={runNumber} continueRef={{ current: null }} />
+        </div>
+      ) : !state.all_complete ? (
         <Alert kind="warn">
           Complete these stages first: {pending.map((s) => s.title).join(", ")}.
         </Alert>
@@ -1541,24 +1739,28 @@ Submit anyway?`)) return;
             <div className="space-y-2">
               <div className="flex gap-1 overflow-x-auto">
                 {sheets.map((s, i) => (
-                  <button key={s.name} onClick={() => setSheet(i)}
+                  <button key={s.name} onClick={() => { setSheet(i); if (s.name !== "Checklist") setEditing(false); }}
                     className={`px-3 py-1.5 rounded-lg text-sm font-semibold whitespace-nowrap ${i === sheet ? "bg-brand-600 text-white" : "bg-slate-100 text-slate-700 hover:bg-slate-200"}`}>
                     {s.name}
                   </button>
                 ))}
               </div>
+              {cur.name === "Checklist" ? (
+                <ChecklistSheetView sheet={cur} state={state} setState={setState} runNumber={runNumber} editing={editing} onDone={() => setEditing(false)} />
+              ) : (
               <div className="border border-slate-200 rounded-lg overflow-auto max-h-[52vh]">
-                <table className="text-xs">
-                  <tbody>
-                    {(sheets[sheet] || sheets[0]).rows.map((row, r) => (
-                      <tr key={r} className={r < (sheets[sheet]?.isGender ? 1 : 4) ? "bg-slate-50 font-semibold" : ""}>
-                        <td className="px-2 py-1 text-slate-400 border-r sticky left-0 bg-white">{r + 1}</td>
-                        {row.map((v, c) => <td key={c} className="px-2 py-1 whitespace-nowrap border-b border-slate-100 max-w-[18rem] overflow-hidden text-ellipsis">{v ?? ""}</td>)}
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+                  <table className="text-xs">
+                    <tbody>
+                      {(sheets[sheet] || sheets[0]).rows.map((row, r) => (
+                        <tr key={r} className={r < (sheets[sheet]?.isGender ? 1 : 4) ? "bg-slate-50 font-semibold" : ""}>
+                          <td className="px-2 py-1 text-slate-400 border-r sticky left-0 bg-white">{r + 1}</td>
+                          {row.map((v, c) => <td key={c} className="px-2 py-1 whitespace-nowrap border-b border-slate-100 max-w-[18rem] overflow-hidden text-ellipsis">{isGenderCell((sheets[sheet] || sheets[0]).rows, r, c) ? <GenderChip value={v} /> : (v ?? "")}</td>)}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
               <p className="text-xs text-slate-500">Preview of the generated workbook — the same file that is downloaded and submitted.</p>
             </div>
           )}

@@ -195,7 +195,7 @@ def read_sample_metrics(file_path: str) -> dict:
 
         hs: dict = {}
         hs_metrics: list = []
-        ws = _find_sheet(wb, lambda k: k.startswith("hsmetric"))
+        ws = _find_sheet(wb, lambda k: k.startswith("hsmetric") or k.startswith("bamqchsmetric"))
         if ws is None:  # a standalone HS-metrics workbook: sheet may be called anything (e.g. Sheet1)
             for n in wb.sheetnames:
                 if any(_name_key(c) == "genomesize" for r in wb[n].iter_rows(max_row=15, max_col=3, values_only=True) for c in r if c is not None):
