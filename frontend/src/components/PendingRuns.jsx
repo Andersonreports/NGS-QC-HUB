@@ -1,6 +1,14 @@
 import { useContext, useEffect, useState } from "react";
 import { api, downloadStandardAl } from "../api";
-import { STAGE_BY_ID, isAwaiting, wasSentBack, wetlabCanReview } from "../workflow";
+import { STAGE_BY_ID, STAGE_INDEX, isAwaiting, wasSentBack, wetlabCanReview } from "../workflow";
+
+// Automatic overall status of the submitted consolidated Excel (same value the approvers see).
+const VALIDATION_CHIP = {
+  PASS: "bg-emerald-100 text-emerald-800",
+  FAIL: "bg-red-100 text-red-800",
+  PENDING: "bg-amber-100 text-amber-800",
+};
+const showValidation = (run) => !!run.validation_status && STAGE_INDEX[run.current_stage] > STAGE_INDEX.excel_uploaded;
 import RunActionForm from "./RunActionForm";
 import { BuildNavContext } from "../buildNav";
 import { useFileDrop } from "../dropFiles";
@@ -93,8 +101,14 @@ export default function PendingRuns({ runs, user, onChanged, onViewRun, title })
                   {user.role !== "primary_team" && stage.role !== "primary_team" && (
                     <p className="text-xs text-slate-500 mt-1 leading-relaxed">{info.hint}</p>
                   )}
-                  {info.chips.length > 0 && (
+                  {(info.chips.length > 0 || showValidation(run)) && (
                     <div className="flex flex-wrap gap-1.5 mt-2">
+                      {showValidation(run) && (
+                        <span className={`chip font-bold ${VALIDATION_CHIP[run.validation_status] || VALIDATION_CHIP.PENDING}`}
+                          title={run.validation_failing?.length ? `Failed: ${run.validation_failing.join(", ")}` : "Calculated automatically from the consolidated Excel"}>
+                          Validation: {run.validation_status}{run.validation_failing?.length ? ` · ${run.validation_failing.join(", ")}` : ""}
+                        </span>
+                      )}
                       {info.chips.map((c) => (
                         <span key={c.text} className={`chip ${c.cls}`}>{c.text}</span>
                       ))}

@@ -99,6 +99,9 @@ class RunOut(BaseModel):
     last_activity_by: Optional[str] = None
     standard_al_received: bool = False  # a Standard AL Excel was uploaded in the website (Wet Lab / Primary Team only)
     has_resequencing: bool = False  # any sample in this run's consolidated Excel marked Re-Sequencing = Yes
+    # Automatic overall status of the submitted consolidated Excel (PASS | FAIL | PENDING); not shown to Wet Lab.
+    validation_status: Optional[str] = None
+    validation_failing: List[str] = []
 
 
 class FileOut(BaseModel):
@@ -136,6 +139,7 @@ class SheetRowOut(BaseModel):
     cells: Dict[str, Any]
     qc_pass: str
     resequencing: str
+    qc_reason: str = ""  # why the automatic validation failed this sample (empty when it did not)
 
 
 class SheetOut(BaseModel):

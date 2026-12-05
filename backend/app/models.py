@@ -39,6 +39,9 @@ class Run(Base):
     created_by_id = Column(String, ForeignKey("users.id"), nullable=True)
     created_at = Column(DateTime(timezone=True), default=now_utc)
     updated_at = Column(DateTime(timezone=True), default=now_utc, onupdate=now_utc)
+    # Automatic stage statuses + overall PASS/FAIL/PENDING, calculated when the consolidated Excel
+    # is submitted (built stage by stage or uploaded) and saved so every approver sees the same result.
+    validation_json = Column(Text, nullable=True)
 
     created_by = relationship("User")
     history = relationship("HistoryEntry", back_populates="run", order_by="HistoryEntry.created_at",
@@ -191,5 +194,26 @@ class ConsolidatedDraft(Base):
     data_json = Column(Text, nullable=False, default="{}")  # stage data + completion flags
     updated_by = Column(String, nullable=True)
     updated_at = Column(DateTime(timezone=True), default=now_utc, onupdate=now_utc)
+
+    run = relationship("Run")
+
+
+class RunMail(Base):
+    """Send state of a run's completion-report email. One row per run, so the report can be
+    sent once no matter which head approved or how often Send is clicked."""
+    __tablename__ = "run_mails"
+
+    id = Column(String, primary_key=True, default=_uuid)
+    run_id = Column(String, ForeignKey("runs.id"), unique=True, nullable=False)
+    state = Column(String, nullable=False, default="pending")  # pending | sending | sent | failed
+    to_addr = Column(String, nullable=True)
+    subject = Column(String, nullable=True)
+    approved_by_role = Column(String, nullable=True)   # role that approved the run (from history)
+    approved_by_name = Column(String, nullable=True)
+    initiated_by_role = Column(String, nullable=True)  # role that clicked Send Mail
+    initiated_by_name = Column(String, nullable=True)
+    claimed_at = Column(DateTime(timezone=True), nullable=True)
+    sent_at = Column(DateTime(timezone=True), nullable=True)
+    error = Column(Text, nullable=True)
 
     run = relationship("Run")

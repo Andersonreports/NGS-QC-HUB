@@ -13,7 +13,7 @@ import { BuildNavContext } from "./buildNav";
 import QCReport from "./components/QCReport";
 import PendingRuns from "./components/PendingRuns";
 import RunHistory from "./components/RunHistory";
-import SendMail from "./components/SendMail";
+import ReportMailHost from "./components/ReportMail";
 import Toasts from "./components/Toasts";
 import TopBar from "./components/TopBar";
 import TransferForm from "./components/TransferForm";
@@ -303,12 +303,12 @@ export default function App() {
         ]
       : []),
     ...(QC_REPORT_ROLES.includes(effUser.role) ? [{ id: "qcreport", label: "QC Report", icon: "file" }] : []),
-    ...(effUser.role === "bioinfo_head" ? [{ id: "mail", label: "Send Mail", icon: "mail" }] : []),
     ...(canManageUsers(user) ? [{ id: "admin", label: "User Management", icon: "users" }] : []),
   ];
   return (
     <BuildNavContext.Provider value={goBuild}>
     <div className="min-h-screen">
+      <ReportMailHost user={effUser} />
       <TopBar
         user={effUser}
         isAdmin={isAdmin}
@@ -369,8 +369,6 @@ export default function App() {
           <MonthlyReport user={effUser} onViewRun={setViewingRun} />
         ) : tab === "qcreport" && QC_REPORT_ROLES.includes(effUser.role) ? (
           <QCReport onViewRun={setViewingRun} />
-        ) : tab === "mail" && effUser.role === "bioinfo_head" ? (
-          <SendMail user={effUser} runs={runs} />
         ) : tab === "admin" && canManageUsers(user) ? (
           <AdminUsers actorRole={user.real_role || user.role} />
         ) : (

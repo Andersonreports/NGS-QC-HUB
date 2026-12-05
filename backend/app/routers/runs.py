@@ -1,3 +1,4 @@
+import json
 import shutil
 import uuid
 from collections import defaultdict
@@ -125,6 +126,11 @@ def _detail_out(run: models.Run, viewer_role: str) -> schemas.RunDetailOut:
     visible = visible_history(full_history, viewer_role)
     extra = _send_back_state(full_history, run.status)  # send-back state uses the true history
     extra["file_count"] = sum(len(h.attachments) for h in visible)
+    if viewer_role != "wetlab":
+        saved = _saved_validation(run)
+        if saved:
+            extra["validation_status"] = saved.get("overall")
+            extra["validation_failing"] = saved.get("failing_stages") or []
     out = schemas.RunDetailOut.model_validate(run).model_copy(update=extra)
     out.history = [schemas.HistoryEntryOut.model_validate(h) for h in visible]
     return out
@@ -172,6 +178,11 @@ def list_runs(db: Session = Depends(get_db), user: models.User = Depends(get_cur
         extra["file_count"] = sum(len(h.attachments) for h in visible)
         extra["has_resequencing"] = run.id in resequencing_run_ids
         extra["standard_al_received"] = run.id in standard_al_run_ids
+        if user.role != "wetlab":
+            saved = _saved_validation(run)
+            if saved:
+                extra["validation_status"] = saved.get("overall")
+                extra["validation_failing"] = saved.get("failing_stages") or []
         out.append(schemas.RunOut.model_validate(run).model_copy(update=extra))
     return out
 
@@ -247,6 +258,45 @@ def create_run(
     return _detail_out(_run_or_404(db, run.run_number), user.role)
 
 
+def _apply_sample_qc(db: Session, run: models.Run, failed: dict):
+    """Sets every sample's QC Pass from the calculated stage results: Fail when any stage failed or
+    mismatched for it, otherwise Pass. The Primary Team Lead can still override a row afterwards."""
+    from ..sheet_ingest import _name_key
+    sheet = db.query(models.Sheet).filter(models.Sheet.run_id == run.id).first()
+    if not sheet:
+        return
+    cols = [c for c in json.loads(sheet.columns_json) if _name_key(c) in ("sampleid", "andersonid")]
+    if not cols:
+        return
+    for row in db.query(models.SheetRow).filter(models.SheetRow.sheet_id == sheet.id).all():
+        cells = json.loads(row.cells_json)
+        ids = [str(cells.get(c)).strip() for c in cols if cells.get(c)]
+        if ids:
+            row.qc_pass = "Fail" if any(i in failed for i in ids) else "Pass"
+
+
+def _save_validation(run: models.Run, path: str, filename: str, db: Optional[Session] = None) -> Optional[dict]:
+    """Calculates and saves the automatic validation of a submitted consolidated Excel on the run.
+    An unreadable workbook never blocks the submission — it just leaves no saved result."""
+    from .. import validation
+    try:
+        result = {"filename": filename, **validation.evaluate_workbook(path), "sample_qc_applied": db is not None}
+        run.validation_json = json.dumps(result)
+        if db is not None:
+            _apply_sample_qc(db, run, result.get("failed_samples") or {})
+        return result
+    except Exception:
+        run.validation_json = None
+        return None
+
+
+def _saved_validation(run: models.Run) -> Optional[dict]:
+    try:
+        return json.loads(run.validation_json) if run.validation_json else None
+    except ValueError:
+        return None
+
+
 @router.get("/{run_number}/validation")
 def get_validation(
     run_number: str,
@@ -254,10 +304,14 @@ def get_validation(
     user: models.User = Depends(require_role("primary_team", "primary_head", "bioinfo_head")),
 ):
     """Automatic stage statuses + overall PASS/FAIL/PENDING of the submitted consolidated Excel.
-    Computed from the current file with the existing QC rules, so the Primary Team Lead and the
-    Bioinfo Head always see the identical result."""
-    from .. import validation
+    Calculated once at submission with the existing QC rules and saved, so the Primary Team Lead and
+    the Bioinfo Head always see the identical result. Runs submitted before this existed are
+    calculated on first view and saved then."""
     run = _run_or_404(db, run_number)
+    saved = _saved_validation(run)
+    # A run submitted before per-sample QC was automated is recalculated once (unless already completed).
+    if saved and (saved.get("sample_qc_applied") or run.status == "completed"):
+        return {"available": True, **saved}
     atts = sorted(
         (a for h in run.history if h.stage_id == "excel_uploaded" and h.action == "completed" for a in h.attachments
          if looks_like_excel(a.filename)),
@@ -265,11 +319,11 @@ def get_validation(
     )
     if not atts or not Path(atts[-1].stored_path).exists():
         return {"available": False}
-    try:
-        result = validation.evaluate_workbook(atts[-1].stored_path)
-    except Exception as e:  # unreadable workbook: never block the review, just say so
-        return {"available": False, "error": f"Could not validate the workbook: {e}"}
-    return {"available": True, "filename": atts[-1].filename, **result}
+    result = _save_validation(run, atts[-1].stored_path, atts[-1].filename, db)
+    if result is None:
+        return {"available": False, "error": "Could not validate the workbook"}
+    db.commit()
+    return {"available": True, **result}
 
 
 @router.get("/{run_number}", response_model=schemas.RunDetailOut)
@@ -421,6 +475,8 @@ async def advance_run(
         if excel_file:
             name, dest, attachment_id = excel_file
             ingest_consolidated_excel(db, run, str(dest), name, attachment_id=attachment_id)
+            # Same calculation whether the workbook was built stage by stage or uploaded finished.
+            _save_validation(run, str(dest), name, db)
 
     next_stage_id = next_stage_after(run.current_stage, action)
     run.current_stage = next_stage_id

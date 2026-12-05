@@ -7,6 +7,7 @@ import FileRow from "./FileRow";
 import FilePreview from "./FilePreview";
 import { PrimaryExcelStep, RawStep } from "./ConsolidatedBuilder";
 import { Alert, Icon, Spinner, formatBytes } from "./ui";
+import { openReportMail } from "./ReportMail";
 
 /** Picks the right action for whatever step a run is sitting on. `inlinePreview`
  * lets the file(s) up for review be previewed right here — used from the compact
@@ -19,9 +20,16 @@ export default function RunActionForm({ run, user, onDone, inlinePreview = false
 
   if (run.status === "completed") {
     return (
-      <Alert kind="success">
-        This run is fully approved. The final status has been delivered to the Primary Team.
-      </Alert>
+      <div className="space-y-2">
+        <Alert kind="success">
+          This run is fully approved. The final status has been delivered to the Primary Team.
+        </Alert>
+        {(user.role === "primary_head" || user.role === "bioinfo_head") && (
+          <button type="button" className="btn-ghost py-1.5 px-3 text-sm" onClick={() => openReportMail(run.run_number)}>
+            <Icon name="mail" size={14} /> Report email
+          </button>
+        )}
+      </div>
     );
   }
 
@@ -231,6 +239,8 @@ export function ReviewForm({ run, stage, user, onDone, hideFiles = false, inline
       const updated = await api.advanceRun(run.run_number, { note, action });
       setNote("");
       onDone(updated);
+      // Approval by either head: pop up the report email for review (never auto-sent).
+      if (action === "approved") openReportMail(run.run_number);
     } catch (err) {
       setError(err.message);
     } finally {

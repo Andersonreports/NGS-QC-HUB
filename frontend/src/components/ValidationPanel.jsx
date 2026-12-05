@@ -32,12 +32,13 @@ export default function ValidationPanel({ runNumber, version }) {
   if (!data.available) return null;
 
   const o = OVERALL[data.overall] || OVERALL.PENDING;
-  const expanded = open ?? data.overall !== "PASS";
+  // Auto-open only on tall screens; on a short laptop the header already names the failing stages.
+  const expanded = open ?? (data.overall !== "PASS" && window.innerHeight >= 900);
   const problem = data.stages.filter((s) => ["fail", "mismatch", "pending"].includes(s.status));
 
   return (
     <section className={`rounded-2xl border-2 ${o.box} shrink-0 overflow-hidden`}>
-      <button onClick={() => setOpen(!expanded)} className="w-full flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2.5 text-left">
+      <button onClick={() => setOpen(!expanded)} className="w-full flex flex-wrap items-center gap-x-3 gap-y-1 px-3 sm:px-4 py-2 text-left">
         <Icon name={o.icon} size={20} className={o.text} />
         <span className="text-sm font-bold text-slate-700">Overall validation status</span>
         <span className={`rounded-lg px-2.5 py-0.5 text-sm font-extrabold tracking-wide ${o.chip}`}>{o.label}</span>
@@ -55,11 +56,11 @@ export default function ValidationPanel({ runNumber, version }) {
       </button>
 
       {expanded && (
-        <div className="bg-white/80 border-t border-black/5 px-4 py-3 overflow-y-auto max-h-64">
-          <table className="w-full text-sm">
+        <div className="bg-white/80 border-t border-black/5 px-4 py-3 overflow-auto max-h-[30vh] min-h-[6rem]">
+          <table className="w-full min-w-[34rem] text-sm">
             <thead>
               <tr className="text-left text-xs uppercase tracking-wide text-slate-500">
-                <th className="py-1 pr-3 w-52">Stage</th>
+                <th className="py-1 pr-3 w-40 sm:w-52">Stage</th>
                 <th className="py-1 pr-3 w-28">Status</th>
                 <th className="py-1">Reason / affected samples</th>
               </tr>

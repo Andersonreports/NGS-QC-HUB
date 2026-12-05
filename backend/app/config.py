@@ -78,3 +78,5 @@ SMTP_PASSWORD = os.environ.get("SMTP_PASSWORD", "")
 SMTP_USE_TLS = os.environ.get("SMTP_USE_TLS", "true").lower() not in ("false", "0", "no")
 SMTP_FROM = os.environ.get("SMTP_FROM", SMTP_USERNAME)
 BIOINFO_NOTIFY_EMAIL = os.environ.get("BIOINFO_NOTIFY_EMAIL", "bioinfo@andersondiagnostics.in")
+# Recipient of the Run Completion Report (sent when a head approves a run). Defaults to the Bioinfo address.
+RUN_REPORT_EMAIL = os.environ.get("RUN_REPORT_EMAIL", BIOINFO_NOTIFY_EMAIL)

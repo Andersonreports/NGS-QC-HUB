@@ -171,8 +171,8 @@ export const api = {
   changePassword: (old_password, new_password) =>
     request("/api/auth/password", { method: "PATCH", json: { old_password, new_password } }),
 
-  mailConfig: () => request("/api/mail/config"),
-  sendMail: (payload) => request("/api/mail", { method: "POST", json: payload }),
+  reportMailPreview: (run) => request(`/api/mail/report/${encodeURIComponent(run)}`),
+  reportMailSend: (run) => request(`/api/mail/report/${encodeURIComponent(run)}/send`, { method: "POST" }),
 
   // Saved pre-processing files (per run + workflow).
   ppStatus: () => request("/api/preprocessing/status"),

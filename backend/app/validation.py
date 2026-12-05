@@ -22,7 +22,7 @@ from .sheet_ingest import _cell_value, _find_sheet, _name_key, read_sample_metri
 
 TITLES = {**C.STAGE_TITLES, "vcf_qc": "VCF QC"}
 ORDER = ["sample_info", "fastp", "checklist", "hs_metrics", "vcf_qc"]
-MAX_REASONS = 200
+MAX_REASONS = 5000
 
 
 def _table(wb, predicate, header_key):
@@ -88,8 +88,8 @@ def evaluate_workbook(path: str) -> dict:
                 reasons.append({"sample": who, "reason": res["label"], "kind": "pending"})
             elif res["pass"] is False:
                 bad += 1
-                det = ", ".join(f"{p}: {t}" for p, t in res["details"].items() if t == "unusable")
-                reasons.append({"sample": who, "reason": f"{res['label']}" + (f" ({det})" if det else ""), "kind": "fail"})
+                why = FT.explain(fp_cfg, (m["fastp"].get(sid) or {}).get("after") or {}, res)
+                reasons.append({"sample": who, "reason": why or res["label"], "kind": "fail", "sid": sid})
             else:
                 ok += 1
         if not fastp_ids:
@@ -103,11 +103,12 @@ def evaluate_workbook(path: str) -> dict:
         reasons, mism, pend, ok = [], 0, 0, 0
         for r in rows:
             who = _col(keys, r, "andersonid") or _col(keys, r, "samplename") or "—"
+            sid_ = _col(keys, r, "sampleid") or _col(keys, r, "andersonid")
             trf, igv = _col(keys, r, "gendertrf"), _col(keys, r, "genderigv")
             st = C.gender_status(trf, igv)
             if st == "Mismatch":
                 mism += 1
-                reasons.append({"sample": str(who), "reason": f"Gender mismatch — TRF: {trf}, IGV: {igv}", "kind": "mismatch"})
+                reasons.append({"sample": str(who), "reason": f"Gender mismatch — TRF: {trf}, IGV: {igv}", "kind": "mismatch", "sid": str(sid_) if sid_ else None})
             elif st == "Pending":
                 pend += 1
                 reasons.append({"sample": str(who), "reason": "Gender_TRF / Gender_IGV not both filled", "kind": "pending"})
@@ -146,7 +147,24 @@ def evaluate_workbook(path: str) -> dict:
 
     stages = [{"sample_info": sample_info, "fastp": fastp, "checklist": checklist, "hs_metrics": hs, "vcf_qc": vcf}[s]
               for s in ORDER]
-    return {"overall": overall(stages), "stages": stages, "failing_stages": [s["title"] for s in stages if s["status"] in ("fail", "mismatch")]}
+    return {"overall": overall(stages), "stages": stages,
+            "failing_stages": [s["title"] for s in stages if s["status"] in ("fail", "mismatch")],
+            "failed_samples": failed_samples(stages, names)}
+
+
+def failed_samples(stages: list[dict], names: dict) -> dict:
+    """{identifier: ["Stage: reason", ...]} of samples with a FAIL or MISMATCH in any stage. Each sample is listed under
+    its Sample_ID and its Anderson ID, so the sheet row can be matched by either column."""
+    out: dict = {}
+    for st in stages:
+        for r in st["reasons"]:
+            if r.get("kind") not in ("fail", "mismatch") or not r.get("sid"):
+                continue
+            for key in {r["sid"], (names.get(r["sid"]) or {}).get("anderson_id")}:
+                if key:
+                    out.setdefault(str(key), [])
+                    out[str(key)].append(f'{st["title"]}: {r["reason"]}')
+    return out
 
 
 def _rule_stage(sid, cfg, values_by_sample, names):
@@ -170,7 +188,7 @@ def _rule_stage(sid, cfg, values_by_sample, names):
             bad += 1
         else:
             pend += 1
-        reasons.append({"sample": who, "reason": "; ".join(parts) or res["label"], "kind": "fail" if res["key"] == "fail" else "pending"})
+        reasons.append({"sample": who, "reason": "; ".join(parts) or res["label"], "kind": "fail" if res["key"] == "fail" else "pending", "sid": str(s)})
     return _stage(sid, "fail" if bad else ("pending" if pend else "pass"), reasons, f"{ok} pass · {bad} fail · {pend} incomplete")
 
 

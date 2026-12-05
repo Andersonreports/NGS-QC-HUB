@@ -886,6 +886,7 @@ export default function SamplePreview({ runNumber, role, onDownload }) {
                       </th>
                     ))}
                     <th className={`${TH} !bg-brand-50 !text-brand-800`}>QC Pass</th>
+                    <th className={TH}>QC Reason</th>
                     <th className={TH}>Re-Sequencing</th>
                   </tr>
                 </thead>
@@ -940,6 +941,15 @@ export default function SamplePreview({ runNumber, role, onDownload }) {
                           onChange={(v) => updateQC(row.row_index, "qc_pass", v)}
                         />
                       </td>
+                      <td className={`${TD} min-w-[16rem] max-w-[26rem]`} title={row.qc_reason || ""}>
+                        {row.qc_reason ? (
+                          <span className="block text-xs font-medium text-red-700 whitespace-normal leading-snug">
+                            {row.qc_reason.split(" | ").map((r, k) => <span key={k} className="block">{r}</span>)}
+                          </span>
+                        ) : (
+                          <span className="text-slate-300">—</span>
+                        )}
+                      </td>
                       <td className={`${TD} whitespace-nowrap`}>
                         <StatusSelect
                           label="Re-Sequencing"
@@ -954,7 +964,7 @@ export default function SamplePreview({ runNumber, role, onDownload }) {
                   ))}
                   {visibleRows.length === 0 && (
                     <tr>
-                      <td colSpan={INFO_COLUMNS.length + 2}>{emptyState}</td>
+                      <td colSpan={INFO_COLUMNS.length + 3}>{emptyState}</td>
                     </tr>
                   )}
                 </tbody>

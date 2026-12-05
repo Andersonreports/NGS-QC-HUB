@@ -119,6 +119,27 @@ def evaluate(config: dict | None, after: dict) -> dict | None:
     return {"key": t["key"], "label": t["label"], "color": t["color"], "pass": t["pass"], "details": details}
 
 
+def explain(config: dict | None, after: dict, res: dict | None) -> str:
+    """Why a sample failed: the parameters that landed in a failing range, with their values,
+    e.g. "Read Length 100 bp (Unusable); Q30 78 % (Unusable)". Empty when it did not fail."""
+    if not config or not res or res.get("pass") is not False:
+        return ""
+    tiers = {t["key"]: t for t in config["tiers"]}
+    parts = []
+    for p in config["parameters"]:
+        t = tiers.get(res["details"].get(p["key"]))
+        if not p.get("enabled", True) or not t or t["pass"]:
+            continue
+        try:
+            v = METRICS[p["key"]](after)
+            shown = f"{v:g}" if isinstance(v, (int, float)) else str(v)
+        except (KeyError, ValueError, TypeError):
+            shown = "?"
+        name = t["label"].split("–")[-1].replace("Threshold", "").strip()
+        parts.append(f"{p['label']} {shown} {p.get('unit') or ''}".rstrip() + f" ({name})")
+    return "; ".join(parts)
+
+
 # ----------------------------------------------------------------------- validation
 
 def _num(x):

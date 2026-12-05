@@ -68,13 +68,32 @@ def _sheet_or_404(db: Session, run_number: str) -> models.Sheet:
 
 def _sheet_out(sheet: models.Sheet, user: models.User, db: Session) -> schemas.SheetOut:
     columns = json.loads(sheet.columns_json)
-    rows = [
-        schemas.SheetRowOut(
-            row_index=r.row_index, cells=json.loads(r.cells_json),
-            qc_pass=r.qc_pass, resequencing=r.resequencing,
-        )
-        for r in sorted(sheet.rows, key=lambda r: r.row_index)
-    ]
+    # Reasons the automatic validation failed a sample (saved on the run at submission).
+    failed: dict = {}
+    run = db.get(models.Run, sheet.run_id)
+    if run and run.validation_json and user.role != "wetlab":
+        try:
+            failed = json.loads(run.validation_json).get("failed_samples") or {}
+        except ValueError:
+            failed = {}
+    id_cols = [c for c in columns if _name_key(c) in ("sampleid", "andersonid")]
+
+    def reason_for(cells: dict, qc_pass: str) -> str:
+        if qc_pass != "Fail":
+            return ""
+        for c in id_cols:
+            v = str(cells.get(c) or "").strip()
+            if v in failed:
+                return " | ".join(failed[v])
+        return ""
+
+    rows = []
+    for r in sorted(sheet.rows, key=lambda r: r.row_index):
+        cells = json.loads(r.cells_json)
+        rows.append(schemas.SheetRowOut(
+            row_index=r.row_index, cells=cells, qc_pass=r.qc_pass, resequencing=r.resequencing,
+            qc_reason=reason_for(cells, r.qc_pass),
+        ))
     annotations = [
         schemas.SheetAnnotationOut(
             id=a.id, scope=a.scope, row_index=a.row_index, column=a.column_name,

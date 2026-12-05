@@ -1315,6 +1315,7 @@ Save and move to the next stage anyway? You can come back to add the remaining H
                   <th className={`${TH} text-center border-l`} colSpan={4}>Before fastp</th>
                   <th className={`${TH} text-center border-l`} colSpan={4}>After fastp</th>
                   <th className={`${TH} border-l`} rowSpan={2}>Status</th>
+                  <th className={TH} rowSpan={2}>Reason</th>
                   <th className={TH} rowSpan={2}>Review</th>
                 </tr>
                 <tr>
@@ -1355,6 +1356,9 @@ Save and move to the next stage anyway? You can come back to add the remaining H
                         )).concat(<td key={part + "t"} className={`${TD} text-xs tabular-nums whitespace-nowrap`}>{part === "before" ? bTotal : aTotal}</td>)
                       ))}
                       <td className={`${TD} border-l whitespace-nowrap`}><StatusChip status={row.status} config={state.fastp_thresholds?.config} /></td>
+                      <td className={`${TD} text-xs min-w-[14rem] max-w-[22rem] whitespace-normal ${row.reason ? "font-semibold text-red-700" : "text-slate-300"}`} title={row.reason || ""}>
+                        {row.reason || "—"}
+                      </td>
                       <td className={TD}>
                         <input type="text" maxLength={500}
                           className="w-44 rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs disabled:bg-slate-50 disabled:opacity-70"

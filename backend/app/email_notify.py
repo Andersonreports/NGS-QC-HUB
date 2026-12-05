@@ -35,7 +35,7 @@ def _send(to_addr: str, subject: str, body: str) -> None:
         logger.exception("Failed to send email %r to %s", subject, to_addr)
 
 
-def send_user_email(to: list[str], cc: list[str], subject: str, body: str, reply_to: str = "") -> None:
+def send_user_email(to: list[str], cc: list[str], subject: str, body: str, reply_to: str = "", html: str = "") -> None:
     """Send a hand-written mail composed by a user. Unlike the best-effort notices
     above this RAISES (RuntimeError) so the composer can tell the user it failed."""
     if not config.SMTP_HOST:
@@ -49,6 +49,8 @@ def send_user_email(to: list[str], cc: list[str], subject: str, body: str, reply
     if reply_to:
         msg["Reply-To"] = reply_to
     msg.set_content(body)
+    if html:
+        msg.add_alternative(html, subtype="html")
     try:
         with smtplib.SMTP(config.SMTP_HOST, config.SMTP_PORT, timeout=15) as server:
             if config.SMTP_USE_TLS:

@@ -11,6 +11,9 @@ from sqlalchemy.engine import Engine
 
 # table -> [(column_name, sql_type), ...] to add if missing.
 ADDITIVE_COLUMNS = {
+    "runs": [
+        ("validation_json", "TEXT"),
+    ],
     "sheets": [
         ("source_sheet_name", "TEXT"),
         ("source_attachment_id", "TEXT"),

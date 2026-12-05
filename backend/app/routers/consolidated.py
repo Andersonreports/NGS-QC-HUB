@@ -240,6 +240,8 @@ def _state(run: models.Run, d: models.ConsolidatedDraft) -> dict:
             **{part: {f: (data["fastp"].get(s["sample_id"], {}).get(part) or {}).get(f) for f in C.FASTP_PARTS}
                for part in ("before", "after")},
             "status": FT.evaluate(fp_cfg, data["fastp"].get(s["sample_id"], {}).get("after") or {}),
+            "reason": FT.explain(fp_cfg, data["fastp"].get(s["sample_id"], {}).get("after") or {},
+                                 FT.evaluate(fp_cfg, data["fastp"].get(s["sample_id"], {}).get("after") or {})),
             "review": _review_text(data["fastp_review"].get(s["sample_id"])),
         } for s in ordered],
         "checklist_columns": ["S.No", "Anderson_ID", "Sample_Name", "Test", "TAT", "Gen_ID", "Gender_TRF", "Gender_IGV",

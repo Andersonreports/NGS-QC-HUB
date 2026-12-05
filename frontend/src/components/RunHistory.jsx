@@ -246,7 +246,7 @@ export default function RunHistory({ runNumber, user, onBack, onChanged, onSilen
   );
 
   return (
-    <div className="flex flex-col gap-3 sm:gap-4 lg:h-[calc(100dvh-var(--header-h,7.5rem)-3rem)] lg:overflow-hidden">
+    <div className="flex flex-col gap-3 sm:gap-4 lg:h-[max(calc(100dvh-var(--header-h,7.5rem)-3rem),46rem)]">
       {/* Run header */}
       <div className={`${BAR} flex flex-wrap items-center gap-x-3 gap-y-2 shrink-0 px-3 sm:px-4 py-2.5`}>
         <BackButton onBack={onBack} />
