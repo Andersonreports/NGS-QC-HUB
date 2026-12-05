@@ -172,7 +172,7 @@ function ApprovalSteps({ history }) {
       {APPROVAL_STAGES.map((stageId, i) => {
         // The deciding approval/rejection — matched through the legacy alias so runs
         // that went through the old four-approval flow still resolve onto these nodes.
-        const entry = [...hist]
+        const found = [...hist]
           .reverse()
           .find(
             (h) =>
@@ -180,6 +180,13 @@ function ApprovalSteps({ history }) {
               (h.action === "approved" || h.action === "rejected") &&
               (!lastReset || h.created_at > lastReset),
           );
+        // A later "reverted" entry withdraws that approval — the step is pending again
+        // (the revert itself stays in the run history).
+        const entry =
+          found &&
+          !hist.some((h) => h.action === "reverted" && canonicalStage(h.stage_id) === stageId && h.created_at > found.created_at)
+            ? found
+            : undefined;
         // Wet Lab's optional, non-blocking reviews of this document.
         const docStage = REVIEW_DOC_STAGE[stageId];
         const wetlabReviews = hist.filter(

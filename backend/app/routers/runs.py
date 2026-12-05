@@ -247,6 +247,31 @@ def create_run(
     return _detail_out(_run_or_404(db, run.run_number), user.role)
 
 
+@router.get("/{run_number}/validation")
+def get_validation(
+    run_number: str,
+    db: Session = Depends(get_db),
+    user: models.User = Depends(require_role("primary_team", "primary_head", "bioinfo_head")),
+):
+    """Automatic stage statuses + overall PASS/FAIL/PENDING of the submitted consolidated Excel.
+    Computed from the current file with the existing QC rules, so the Primary Team Lead and the
+    Bioinfo Head always see the identical result."""
+    from .. import validation
+    run = _run_or_404(db, run_number)
+    atts = sorted(
+        (a for h in run.history if h.stage_id == "excel_uploaded" and h.action == "completed" for a in h.attachments
+         if looks_like_excel(a.filename)),
+        key=lambda a: a.created_at,
+    )
+    if not atts or not Path(atts[-1].stored_path).exists():
+        return {"available": False}
+    try:
+        result = validation.evaluate_workbook(atts[-1].stored_path)
+    except Exception as e:  # unreadable workbook: never block the review, just say so
+        return {"available": False, "error": f"Could not validate the workbook: {e}"}
+    return {"available": True, "filename": atts[-1].filename, **result}
+
+
 @router.get("/{run_number}", response_model=schemas.RunDetailOut)
 def get_run(run_number: str, db: Session = Depends(get_db), user: models.User = Depends(get_current_user)):
     return _detail_out(_run_or_404(db, run_number), user.role)
@@ -411,6 +436,60 @@ async def advance_run(
             # The new attachment and complete audit trail are already committed. A
             # leftover orphan on disk is harmless and should not fail the re-upload.
             pass
+    return _detail_out(_run_or_404(db, run.run_number), user.role)
+
+
+def _revertable_approval(run: models.Run, role: str):
+    """The head approval `role` may revert: the run's most recent approval, if that role
+    gave it and the run has since moved past its review step (or completed). None otherwise."""
+    approvals = sorted(
+        (h for h in run.history if h.action == "approved" and h.stage_id in REVIEW_STAGE_IDS),
+        key=lambda h: h.created_at,
+    )
+    if not approvals:
+        return None
+    last = approvals[-1]
+    if last.actor_role != role:
+        return None
+    if run.status != "completed" and STAGE_INDEX[run.current_stage] <= STAGE_INDEX[last.stage_id]:
+        return None
+    # A later send-back/reset/revert already superseded this approval.
+    if any(h.created_at > last.created_at and h.action in ("rejected", "reset", "reverted") for h in run.history):
+        return None
+    return last
+
+
+@router.post("/{run_number}/revert-approval", response_model=schemas.RunDetailOut)
+def revert_approval(
+    run_number: str,
+    note: Optional[str] = Form(None),
+    db: Session = Depends(get_db),
+    user: models.User = Depends(require_role("primary_head", "bioinfo_head")),
+):
+    """Undo the caller's own most recent head approval. The run returns to that
+    head-review step (status in_progress) so it can be approved again or sent back, and a
+    'reverted' history entry records who did it and when. Approval history is kept."""
+    run = _run_or_404(db, run_number)
+    approval = _revertable_approval(run, user.role)
+    if not approval:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "There is no approval by your role that can be reverted")
+
+    stage_id = approval.stage_id
+    document = "consolidated Excel" if stage_id == "excel_head_review" else "consolidated PDF"
+    run.current_stage = stage_id
+    run.status = "in_progress"
+    db.add(models.HistoryEntry(
+        run_id=run.id, stage_id=stage_id, action="reverted",
+        note=note.strip() if note and note.strip() else None,
+        actor_user_id=user.id, actor_name=user.full_name, actor_role=user.role,
+    ))
+    for role in ROLES:
+        _push_notification(
+            db, run, role,
+            f"Run {run.run_number}: {user.full_name} reverted the {document} approval. "
+            f"It is back at {STAGE_BY_ID[stage_id]['title']}.",
+        )
+    db.commit()
     return _detail_out(_run_or_404(db, run.run_number), user.role)
 
 

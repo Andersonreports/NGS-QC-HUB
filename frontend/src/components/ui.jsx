@@ -195,7 +195,12 @@ const CLIENT_TONES = [
   "bg-teal-50 text-teal-700 border-teal-200",
   "bg-indigo-50 text-indigo-700 border-indigo-200",
 ];
-const clientKey = (v) => String(v ?? "").trim().toLowerCase().replace(/\s+/g, " ");
+const clientKey = (v) => {
+  const k = String(v ?? "").trim().toLowerCase().replace(/\s+/g, " ");
+  // All "Christian Medical College ..." variants share one colour.
+  if (k.startsWith("christian medical coll")) return "christian medical college";
+  return k;
+};
 // Same client (case/space-insensitive) always maps to the same colour.
 const clientTone = (v) => {
   let h = 0;

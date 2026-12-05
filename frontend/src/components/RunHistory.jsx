@@ -14,6 +14,9 @@ import FilePreview from "./FilePreview";
 import ExcelPreview from "./ExcelPreview";
 import FileRow from "./FileRow";
 import RunActionForm from "./RunActionForm";
+import ValidationPanel from "./ValidationPanel";
+
+const REVIEW_STAGES = new Set(["excel_head_review", "pdf_head_review"]);
 import { Alert, Icon, RoleChip, Spinner, formatDateTime } from "./ui";
 
 // Light surface for the bars that would otherwise sit directly on the background photo.
@@ -113,6 +116,26 @@ export default function RunHistory({ runNumber, user, onBack, onChanged, onSilen
     }
   }
 
+  const [reverting, setReverting] = useState(false);
+  async function handleRevert() {
+    if (
+      !window.confirm(
+        `Revert your approval of run ${runNumber}? The run will go back to the approval step and no longer count as approved. The revert is recorded in the run history.`
+      )
+    )
+      return;
+    setReverting(true);
+    try {
+      const updated = await api.revertApproval(runNumber);
+      setRun(updated);
+      onChanged?.();
+    } catch (err) {
+      window.alert(err.message);
+    } finally {
+      setReverting(false);
+    }
+  }
+
   if (error) {
     return (
       <div className="space-y-4">
@@ -139,6 +162,16 @@ export default function RunHistory({ runNumber, user, onBack, onChanged, onSilen
   // Wet Lab's optional review is actionable too, though the run isn't "awaiting" them.
   const actionable =
     user && (isAwaiting(run, user.role) || (user.role === "wetlab" && wetlabCanReview(run)));
+  // Mirrors the backend rule: a head can revert only their own latest approval, and only
+  // while no later send-back/reset/revert has superseded it and the run has moved past it.
+  const canRevert = (() => {
+    if (role !== "primary_head" && role !== "bioinfo_head") return false;
+    const hist = run.history || [];
+    const last = [...hist].reverse().find((h) => h.action === "approved" && REVIEW_STAGES.has(h.stage_id));
+    if (!last || last.actor_role !== role) return false;
+    if (hist.some((h) => h.created_at > last.created_at && ["rejected", "reset", "reverted"].includes(h.action))) return false;
+    return run.status === "completed" || STAGE_INDEX[run.current_stage] > STAGE_INDEX[last.stage_id];
+  })();
   const stages = visibleStages(role);
   const entriesByStage = {};
   (run.history || []).forEach((h) => {
@@ -223,6 +256,17 @@ export default function RunHistory({ runNumber, user, onBack, onChanged, onSilen
         {currentVisible && STAGE_BY_ID[run.current_stage]?.role && <RoleChip role={STAGE_BY_ID[run.current_stage]?.role} />}
         {modeToggle}
         <div className="ml-auto flex items-center gap-2">
+          {canRevert && (
+            <button
+              onClick={handleRevert}
+              disabled={reverting}
+              className="btn-ghost py-1.5 px-3 text-xs font-bold text-accent-800"
+              title="Withdraw your approval and send the run back to the approval step"
+            >
+              {reverting ? <Spinner /> : <Icon name="x" size={13} strokeWidth={2.4} />}
+              Revert approval
+            </button>
+          )}
           {role === "bioinfo_head" && (
             <button
               onClick={handleDeleteRun}
@@ -242,6 +286,9 @@ export default function RunHistory({ runNumber, user, onBack, onChanged, onSilen
           )}
         </div>
       </div>
+
+      {/* Automatic overall status of the submitted consolidated Excel — same for both approvers. */}
+      {role !== "wetlab" && currentIdx >= STAGE_INDEX.excel_head_review && (<ValidationPanel runNumber={run.run_number} version={run.updated_at} />)}
 
       {/* The action itself — Approve/Reject or Upload — sits at the very top, above the
           preview. It's the one thing that matters most when it's your turn. */}
@@ -432,14 +479,14 @@ function StatusPanel({ stages, run, currentIdx, entriesByStage, preview, role, o
                 <div
                   key={entry.id}
                   className={`mt-2.5 rounded-lg border px-3.5 py-3 ${
-                    entry.action === "rejected" || entry.action === "reset" ? "bg-accent-200 border-accent-400" : "bg-slate-50 border-slate-200"
+                    entry.action === "rejected" || entry.action === "reset" || entry.action === "reverted" ? "bg-accent-200 border-accent-400" : "bg-slate-50 border-slate-200"
                   }`}
                 >
                   <div className="flex flex-wrap items-center gap-2 text-xs">
                     <span className="font-bold text-slate-800">{entry.actor_name}</span>
                     <span
                       className={`font-bold ${
-                        entry.action === "rejected" || entry.action === "reset"
+                        entry.action === "rejected" || entry.action === "reset" || entry.action === "reverted"
                           ? "text-accent-900"
                           : entry.action === "approved"
                           ? "text-brand-700"
@@ -450,6 +497,8 @@ function StatusPanel({ stages, run, currentIdx, entriesByStage, preview, role, o
                         ? "approved"
                         : entry.action === "rejected"
                         ? "requested changes"
+                        : entry.action === "reverted"
+                        ? "reverted their approval"
                         : entry.action === "reset"
                         ? "removed the file, reset for re-upload"
                         : entry.note?.includes("has been reuploaded after requested changes")

@@ -188,6 +188,7 @@ export const api = {
 
   listRuns: () => request("/api/runs"),
   getRun: (runNumber) => request(`/api/runs/${encodeURIComponent(runNumber)}`),
+  runValidation: (runNumber) => request(`/api/runs/${encodeURIComponent(runNumber)}/validation`),
   createRun: (run_number) => request("/api/runs", { method: "POST", json: { run_number } }),
   deleteRun: (runNumber) => request(`/api/runs/${encodeURIComponent(runNumber)}`, { method: "DELETE" }),
   advanceRun: (runNumber, { note, action, files } = {}) => {
@@ -203,6 +204,12 @@ export const api = {
     const form = new FormData();
     if (note) form.append("note", note);
     return request(`/api/runs/${encodeURIComponent(runNumber)}/review`, { method: "POST", form });
+  },
+  // A head withdraws their own latest approval; the run returns to that approval step.
+  revertApproval: (runNumber, { note } = {}) => {
+    const form = new FormData();
+    if (note) form.append("note", note);
+    return request(`/api/runs/${encodeURIComponent(runNumber)}/revert-approval`, { method: "POST", form });
   },
   attachmentUrl: (runNumber, attachmentId) =>
     `${BASE}/api/runs/${encodeURIComponent(runNumber)}/files/${attachmentId}`,
@@ -220,6 +227,10 @@ export const api = {
   fastpThresholds: {
     get: (analysis) => request(`/api/consolidated/fastp-thresholds/${encodeURIComponent(analysis)}`),
     save: (analysis, config) => request(`/api/consolidated/fastp-thresholds/${encodeURIComponent(analysis)}`, { method: "PUT", json: { config } }),
+  },
+  qcRules: {
+    get: (stage) => request(`/api/consolidated/qc-rules/${encodeURIComponent(stage)}`),
+    save: (stage, config) => request(`/api/consolidated/qc-rules/${encodeURIComponent(stage)}`, { method: "PUT", json: { config } }),
   },
   consolidated: {
     base: (run) => `/api/runs/${encodeURIComponent(run)}/consolidated`,

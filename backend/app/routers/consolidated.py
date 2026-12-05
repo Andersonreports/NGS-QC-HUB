@@ -25,6 +25,7 @@ from starlette.datastructures import Headers
 
 from .. import consolidated as C
 from .. import models
+from .. import qc_rules as QR
 from ..config import MAX_UPLOAD_BYTES, uploads_dir
 from ..database import get_db
 from ..deps import get_current_user, require_role
@@ -214,6 +215,7 @@ def _state(run: models.Run, d: models.ConsolidatedDraft) -> dict:
     hs_labels = C.hs_metric_labels()
     fp_analysis = data.get("fastp_analysis") or "exome"
     fp_cfg = FT.load(fp_analysis)  # AFTER-fastp status uses the active configuration of this analysis type
+    hs_cfg, vcf_cfg = QR.load("hs_metrics"), QR.load("vcf_qc")  # None until someone configures the rules
     out = {
         "run_number": run.run_number,
         "run_stage": run.current_stage,
@@ -249,6 +251,7 @@ def _state(run: models.Run, d: models.ConsolidatedDraft) -> dict:
             "present": s["sample_id"] in data["hs"],
             "missing": [l for l in hs_labels if l != C.HS_FORMULA_METRIC and (data["hs"].get(s["sample_id"]) or {}).get(l) is None]
             if s["sample_id"] in data["hs"] else None,
+            "qc": QR.evaluate(hs_cfg, data["hs"].get(s["sample_id"])),
             "total_reads": (data["hs"].get(s["sample_id"]) or {}).get("TOTAL_READS"),
             "x1": (data["hs"].get(s["sample_id"]) or {}).get("PCT_TARGET_BASES_1X"),
             "x20": (data["hs"].get(s["sample_id"]) or {}).get("PCT_TARGET_BASES_20X"),
@@ -259,12 +262,14 @@ def _state(run: models.Run, d: models.ConsolidatedDraft) -> dict:
         "hs_notes": data["hs_notes"],
         "fastp_html": _html_summary(data),
         "vcf": [{"sample_id": s["sample_id"], "gen_id": data["sample_info"].get(s["sample_id"], {}).get("gen_id"),
-                 "present": s["sample_id"] in data["vcf"], **{k: (data["vcf"].get(s["sample_id"]) or {}).get(k) for k in C.VCF_KEYS}}
+                 "present": s["sample_id"] in data["vcf"], "qc": QR.evaluate(vcf_cfg, data["vcf"].get(s["sample_id"])),
+                 **{k: (data["vcf"].get(s["sample_id"]) or {}).get(k) for k in C.VCF_KEYS}}
                 for s in ordered],
         "vcf_columns": [{"key": f[1], "label": f[2]} for f in C.VCF_FIELDS],
         "vcf_files": [{k: m.get(k) for k in ("name", "size", "genid", "status", "sample_id", "message", "samples", "values", "uploaded_at", "uploaded_by")}
                       for m in sorted(data["vcf_files"].values(), key=lambda m: m["name"].lower())],
         "fastp_thresholds": {"analysis": fp_analysis, "config": fp_cfg},
+        "qc_rules": {"hs_metrics": QR.payload("hs_metrics"), "vcf_qc": QR.payload("vcf_qc")},
     }
     return out
 
@@ -417,6 +422,28 @@ def save_fastp_thresholds(analysis: str, body: FastpThresholdBody, user: models.
                             {"message": "These thresholds cannot be saved yet.", "details": errors[:50]})
     FT.save(analysis, cfg, user.full_name)
     return {"analysis": analysis, "config": FT.load(analysis), "defaults": FT.defaults(analysis), **FT.meta(analysis)}
+
+
+class QcRulesBody(BaseModel):
+    config: dict
+
+
+@overview_router.get("/qc-rules/{stage}")
+def get_qc_rules(stage: str, user: models.User = Depends(FT_ROLES)):
+    if stage not in QR.STAGES:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, f"'{stage}' has no QC rule configuration")
+    return QR.payload(stage)
+
+
+@overview_router.put("/qc-rules/{stage}")
+def save_qc_rules(stage: str, body: QcRulesBody, user: models.User = Depends(FT_ROLES)):
+    """Each stage has its own rules. Statuses are derived on load, so a change applies to every run."""
+    cfg, errors = QR.validate_and_build(stage, body.config)
+    if errors:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
+                            {"message": "These rules cannot be saved yet.", "details": errors[:50]})
+    QR.save(stage, cfg, user.full_name)
+    return QR.payload(stage)
 
 
 @router.get("")

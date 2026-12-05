@@ -229,7 +229,7 @@ def _is_approved(history: list) -> bool:
     for h in sorted(history, key=lambda h: h.created_at):
         if h.action == "approved" and h.actor_role in APPROVER_ROLES:
             approved = True
-        elif h.action in ("rejected", "reset"):
+        elif h.action in ("rejected", "reset", "reverted"):
             approved = False
         elif h.stage_id == CONSOLIDATED_STAGE and h.action == "completed":
             approved = False

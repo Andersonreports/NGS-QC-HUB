@@ -1083,6 +1083,127 @@ function ThresholdDialog({ analysis, onClose, onSaved }) {
   );
 }
 
+/* ------------------------------------------------------------- Configurable QC rules (Stage 4 HS metrics, Stage 5 VCF QC) */
+
+const QC_CHIP = { pass: CHIP.green, fail: CHIP.red, incomplete: CHIP.grey };
+
+/** Auto status of one sample from the stage's configured rules; hover for the per-rule result. */
+function QcChip({ qc, rules, configured }) {
+  if (!configured) return <span className="text-xs text-slate-400">Not configured</span>;
+  if (!qc) return <span className="text-xs text-slate-400">—</span>;
+  const metricLabel = (k) => rules?.metrics.find((m) => m.key === k)?.label || k;
+  const why = (rules?.config?.rules || []).filter((r) => qc.details[r.id]).map((r) => `${metricLabel(r.metric)}: ${qc.details[r.id]}`).join("\n");
+  return <span title={why} className={`inline-block rounded-full px-2.5 py-0.5 text-xs font-semibold ${QC_CHIP[qc.key] || CHIP.grey}`}>{qc.label}</span>;
+}
+
+/** Banner + button shown above a stage's table: prompts for configuration when none exists. */
+function QcRulesBar({ rules, title, onConfigure }) {
+  const configured = !!rules?.config;
+  return configured ? (
+    <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
+      <span>Status is generated from {rules.config.rules.filter((r) => r.enabled).length} configured rule(s){rules.updated_by ? ` · last saved by ${rules.updated_by}` : ""}.</span>
+      <button type="button" className="btn-ghost !px-2.5 !py-1 !text-xs" onClick={onConfigure}><Icon name="notepadPen" size={13} /> Configure Criteria</button>
+    </div>
+  ) : (
+    <Alert kind="warn">
+      <span className="flex flex-wrap items-center justify-between gap-2">
+        <span><b>{title}</b> has no validation criteria yet — configure the thresholds and Pass/Fail conditions before statuses can be generated.</span>
+        <button type="button" className="btn-primary !px-3 !py-1 !text-xs" onClick={onConfigure}><Icon name="notepadPen" size={13} /> Configure Criteria</button>
+      </span>
+    </Alert>
+  );
+}
+
+/** Enter / edit the Pass conditions of one stage. Nothing is preset; the server validates before saving. */
+function QcRulesDialog({ stage, title, onClose, onSaved }) {
+  const [data, setData] = useState(null);
+  const [form, setForm] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(null);
+  const [details, setDetails] = useState([]);
+  const blank = (n) => ({ id: `r${Date.now()}${n}`, metric: "", op: "gte", value: "", value2: "", enabled: true });
+  useEffect(() => {
+    let live = true;
+    api.qcRules.get(stage)
+      .then((d) => { if (live) { setData(d); setForm(d.config ? structuredClone(d.config) : { combine: "all", rules: [blank(0)] }); } })
+      .catch((e) => live && setError(e.message));
+    return () => { live = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [stage]);
+  const setRule = (i, patch) => setForm((f) => ({ ...f, rules: f.rules.map((r, j) => (j === i ? { ...r, ...patch } : r)) }));
+  const save = async () => {
+    setBusy(true); setError(null); setDetails([]);
+    try { await api.qcRules.save(stage, form); await onSaved(); }
+    catch (e) { setError(e.message); setDetails(e.details || []); }
+    finally { setBusy(false); }
+  };
+  const input = "w-24 rounded-md border border-slate-300 px-2 py-1 text-sm tabular-nums focus:border-brand-600 focus:outline-none";
+  const sel = "rounded-md border border-slate-300 bg-white px-2 py-1 text-sm focus:border-brand-600 focus:outline-none";
+  return createPortal(
+    <div className="fixed inset-0 z-50 grid place-items-center bg-slate-900/50 p-4" role="dialog" aria-modal="true" aria-label={`Configure criteria — ${title}`}>
+      <div className="flex max-h-[90vh] w-full max-w-4xl flex-col rounded-2xl bg-white shadow-2xl">
+        <div className="border-b border-slate-200 px-5 py-4">
+          <h3 className="text-lg font-bold text-slate-900">Configure criteria — {title}</h3>
+          <p className="text-sm text-slate-500">Each rule states when a sample <b>passes</b> for one metric; anything else is a Fail. Saved criteria apply to every run and can be edited here at any time.
+            {data?.updated_by && <span className="ml-1">Last saved by {data.updated_by}.</span>}</p>
+        </div>
+        <div className="space-y-3 overflow-auto px-5 py-4">
+          {!form && !error && <div className="flex items-center gap-2 text-sm text-slate-600"><Spinner /> Loading…</div>}
+          {error && <Alert kind="error">{error}</Alert>}
+          {details.length > 0 && <ul className="list-disc space-y-0.5 rounded-lg bg-red-50 px-8 py-2 text-sm text-red-800">{details.map((d, i) => <li key={i}>{d}</li>)}</ul>}
+          {form && form.rules.map((r, i) => {
+            const two = r.op === "between" || r.op === "outside";
+            return (
+              <div key={r.id} className={`flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border border-slate-200 px-4 py-3 text-sm ${r.enabled ? "" : "opacity-60"}`}>
+                <span className="w-14 text-xs font-semibold uppercase tracking-wide text-slate-500">Pass if</span>
+                <select className={`${sel} min-w-[14rem]`} aria-label="Metric" value={r.metric} onChange={(e) => setRule(i, { metric: e.target.value })}>
+                  <option value="">Select metric…</option>
+                  {data.metrics.map((m) => <option key={m.key} value={m.key}>{m.label}</option>)}
+                </select>
+                <select className={sel} aria-label="Condition" value={r.op} onChange={(e) => setRule(i, { op: e.target.value })}>
+                  {Object.entries(data.ops).map(([k, l]) => <option key={k} value={k}>{l}</option>)}
+                </select>
+                <input className={input} inputMode="decimal" aria-label="Value" placeholder={two ? "from" : "value"} value={r.value ?? ""} onChange={(e) => setRule(i, { value: e.target.value })} />
+                {two && <><span className="text-slate-500">and</span><input className={input} inputMode="decimal" aria-label="Second value" placeholder="to" value={r.value2 ?? ""} onChange={(e) => setRule(i, { value2: e.target.value })} /></>}
+                <label className="ml-auto flex items-center gap-1.5 text-xs text-slate-600"><input type="checkbox" checked={r.enabled} onChange={(e) => setRule(i, { enabled: e.target.checked })} />Use</label>
+                <button type="button" className="text-slate-400 hover:text-red-600" title="Remove this rule" onClick={() => setForm((f) => ({ ...f, rules: f.rules.filter((_, j) => j !== i) }))}><Icon name="x" size={14} /></button>
+              </div>
+            );
+          })}
+          {form && <button type="button" className="btn-ghost !text-xs" onClick={() => setForm((f) => ({ ...f, rules: [...f.rules, blank(f.rules.length)] }))}>+ Add rule</button>}
+          {form && (
+            <div className="rounded-xl border border-slate-200 px-4 py-3 text-sm">
+              <label className="flex flex-wrap items-center gap-3">
+                <span className="font-semibold text-slate-800">A sample passes when</span>
+                <select className={sel} value={form.combine} onChange={(e) => setForm((f) => ({ ...f, combine: e.target.value }))}>
+                  <option value="all">all enabled rules pass</option>
+                  <option value="any">at least one enabled rule passes</option>
+                </select>
+              </label>
+              <p className="mt-1 text-xs text-slate-500">A missing value is shown as “Incomplete” unless another rule already decides the status.</p>
+            </div>
+          )}
+        </div>
+        <div className="flex justify-end gap-2 border-t border-slate-200 px-5 py-3">
+          <button type="button" className="btn-ghost" onClick={onClose} disabled={busy}>Cancel</button>
+          <button type="button" className="btn-primary" onClick={save} disabled={!form || busy}>{busy ? "Saving…" : "Save criteria"}</button>
+        </div>
+      </div>
+    </div>,
+    document.body
+  );
+}
+
+/** Banner/button + dialog for one stage; refreshes the run state after saving. */
+function useQcRules(stage, title, state, setState, runNumber) {
+  const [open, setOpen] = useState(false);
+  const rules = state.qc_rules?.[stage];
+  const bar = <QcRulesBar rules={rules} title={title} onConfigure={() => setOpen(true)} />;
+  const dialog = open && <QcRulesDialog stage={stage} title={title} onClose={() => setOpen(false)}
+    onSaved={async () => { setState(await api.consolidated.get(runNumber)); setOpen(false); }} />;
+  return { rules, configured: !!rules?.config, bar, dialog };
+}
+
 function FastpStage({ state, setState, runNumber, continueRef }) {
   const ctl = useStage(state, setState, runNumber, "fastp");
   const [edits, setEdits] = useState({});
@@ -1375,6 +1496,7 @@ function HsStage({ state, setState, runNumber, continueRef }) {
   const [editing, setEditing] = useState(false);
   const locked = !state.editable;
   useContinue(continueRef, ctl, state, { dirty: false, save: async () => true });
+  const qcr = useQcRules("hs_metrics", "BAM QC - HS metrics", state, setState, runNumber);
   const have = state.hs.filter((h) => h.present).length;
   const ready = state.hs.filter((h) => h.present && !h.missing?.length).length;
 
@@ -1388,6 +1510,8 @@ function HsStage({ state, setState, runNumber, continueRef }) {
 
   return (
     <StageShell ctl={ctl} title="4. BAM QC - HS metrics">
+      {qcr.dialog}
+      {have > 0 && mode === null && qcr.bar}
       {mode === "manual" && <HsManual state={state} busy={ctl.busy === "save"} onSave={saveRows} onClose={() => setMode(null)} />}
       {mode === null && (have === 0 ? (
         <>
@@ -1405,7 +1529,7 @@ function HsStage({ state, setState, runNumber, continueRef }) {
             {!locked && <EditToggle editing={editing} onToggle={() => setEditing((v) => !v)} />}
             {!locked && editing && <button className="btn-ghost" onClick={ctl.clear} disabled={!!ctl.busy}><Icon name="x" size={15} /> Remove uploaded data</button>}
           </Summary>
-          <HsManual embedded readOnly={locked || !editing} state={state} busy={ctl.busy === "save"} onSave={saveRows} />
+          <HsManual embedded readOnly={locked || !editing} state={state} qcr={qcr} busy={ctl.busy === "save"} onSave={saveRows} />
         </>
       ))}
     </StageShell>
@@ -1420,7 +1544,7 @@ const HS_SHOWN = [
 const HS_CALC = "PCT_TARGET_BASES_0X"; // = 100 - 1X*100, calculated
 
 /** Spreadsheet-style grid: one row per sample, one column per metric. */
-function HsManual({ state, busy, onSave, onClose, embedded, readOnly }) {
+function HsManual({ state, qcr, busy, onSave, onClose, embedded, readOnly }) {
   const [edits, setEdits] = useState({}); // { sample_id: { label: value } }
   const [notes, setNotes] = useState({}); // { sample_id: { status, review } } — typed by hand
   const genIds = useMemo(() => Object.fromEntries(state.sample_info.map((r) => [r.sample_id, r.gen_id])), [state.sample_info]);
@@ -1482,14 +1606,16 @@ function HsManual({ state, busy, onSave, onClose, embedded, readOnly }) {
                     </td>
                   );
                 })}
-                {["status", "review"].map((f) => (
+                {["status", "review"].map((f) => (f === "status" && qcr?.configured ? (
+                  <td key={f} className="border-b border-r border-slate-200 px-2 py-1 whitespace-nowrap"><QcChip qc={h.qc} rules={qcr.rules} configured /></td>
+                ) : (
                   <td key={f} className="border-b border-r border-slate-200 p-0">
                     <input
                       className={`w-full ${f === "review" ? "min-w-[14rem]" : "min-w-[8rem]"} bg-transparent px-2 py-1 text-xs outline-none focus:bg-white focus:ring-2 focus:ring-inset focus:ring-brand-500 disabled:text-slate-700`}
                       disabled={readOnly} maxLength={500} value={note(h.sample_id, f)}
                       onChange={(e) => setNote(h.sample_id, f, e.target.value)} />
                   </td>
-                ))}
+                )))}
               </tr>
             ))}
           </tbody>
@@ -1533,6 +1659,7 @@ function VcfQcStage({ state, setState, runNumber, continueRef }) {
     setDraft({}); setEditing(false);
   });
   const cancelEdits = () => { setDraft({}); setEditing(false); };
+  const qcr = useQcRules("vcf_qc", "VCF QC", state, setState, runNumber);
   const files = state.vcf_files || [];
   const have = rows.filter((r) => r.present).length;
   continueRef.current = async () => true;
@@ -1569,6 +1696,8 @@ function VcfQcStage({ state, setState, runNumber, continueRef }) {
             onClick={() => run("download", () => downloadVcfExcel(runNumber))}><Icon name="download" size={13} /> Download</button>
         </div>
       </div>
+      {qcr.dialog}
+      {qcr.bar}
       {error && <Alert kind="error" onDismiss={() => setError(null)}>{error}</Alert>}
       {notes.length > 0 && (
         <Alert kind="info" onDismiss={() => setNotes([])}><ul className="space-y-0.5 max-h-28 overflow-auto">{notes.map((n, i) => <li key={i}>{n}</li>)}</ul></Alert>
@@ -1629,7 +1758,7 @@ function VcfQcStage({ state, setState, runNumber, continueRef }) {
           <div className={`border border-slate-200 rounded-lg overflow-auto ${full ? "flex-1" : "max-h-[calc(100vh-24rem)]"}`}>
             <table className="w-full text-sm">
               <thead className="sticky top-0 bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
-                <tr><th className={TH}>Sample_ID</th><th className={TH}>Gen_ID</th>{(state.vcf_columns || []).map((c) => <th key={c.key} className={`${TH} text-right`}>{c.label}</th>)}</tr>
+                <tr><th className={TH}>Sample_ID</th><th className={TH}>Gen_ID</th>{(state.vcf_columns || []).map((c) => <th key={c.key} className={`${TH} text-right`}>{c.label}</th>)}<th className={TH}>Status</th></tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {rows.map((r) => (
@@ -1644,6 +1773,7 @@ function VcfQcStage({ state, setState, runNumber, continueRef }) {
                           : r.present ? fmtNum(r[c.key]) : "—"}
                       </td>
                     ))}
+                    <td className={`${TD} whitespace-nowrap`}><QcChip qc={r.qc} rules={qcr.rules} configured={qcr.configured} /></td>
                   </tr>
                 ))}
               </tbody>
