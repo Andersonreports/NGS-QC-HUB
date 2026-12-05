@@ -588,10 +588,10 @@ const TD = "px-2 py-1 align-middle";
 // A cell is a gender value when a "Gender_*" header sits above it in the same column (header rows are the first few).
 const isGenderCell = (rows, r, c) => r > 0 && rows.slice(0, Math.min(r, 4)).some((x) => /^gender_/i.test(String(x[c] ?? "")));
 
-function Cell({ value, onChange, disabled, wide, invalid, mono, onPaste, onBlur }) {
+function Cell({ value, onChange, disabled, wide, invalid, mono, onPaste, onBlur, hl }) {
   return (
     <input
-      className={`field !py-1 !px-2 text-xs ${wide ? "min-w-[11rem]" : "min-w-[6rem]"} ${mono ? "font-mono" : ""} ${invalid ? "!border-red-400 bg-red-50" : ""}`}
+      className={`field !py-1 !px-2 text-xs ${wide ? "min-w-[11rem]" : "min-w-[6rem]"} ${mono ? "font-mono" : ""} ${invalid ? "!border-red-400 bg-red-50" : ""} ${hl || ""}`}
       value={value ?? ""} disabled={disabled} onChange={(e) => onChange(e.target.value)}
       onBlur={onBlur ? (e) => onBlur(e.target.value) : undefined}
       onPaste={onPaste ? (e) => {
@@ -935,6 +935,18 @@ function FastpHtmlPanel({ state, setState, runNumber, ctl, canEdit }) {
 }
 
 const ROW_TINT = { green: "bg-emerald-50/70", yellow: "bg-yellow-50", red: "bg-red-50", grey: "bg-slate-50" };
+// Highlight for the AFTER-fastp cell(s) that decided the sample's status (non-green statuses only).
+const HL_INPUT = {
+  yellow: "!border-amber-500 !bg-amber-200 !text-amber-950 font-bold ring-2 ring-amber-400",
+  red: "!border-red-500 !bg-red-200 !text-red-900 font-bold ring-2 ring-red-400",
+  grey: "!border-slate-500 !bg-slate-200 font-bold ring-2 ring-slate-400",
+};
+const HL_TOTAL = {
+  yellow: "bg-amber-200 font-bold text-amber-950 ring-2 ring-inset ring-amber-400",
+  red: "bg-red-200 font-bold text-red-900 ring-2 ring-inset ring-red-400",
+  grey: "bg-slate-200 font-bold ring-2 ring-inset ring-slate-400",
+};
+const AFTER_PARAM = { reads: "reads_m", size: "read_length", q30: "q30", total: "total_gb" };
 const CHIP = {
   green: "bg-emerald-100 text-emerald-800", yellow: "bg-yellow-100 text-yellow-800",
   red: "bg-red-100 text-red-800", grey: "bg-slate-200 text-slate-700",
@@ -1086,6 +1098,20 @@ function ThresholdDialog({ analysis, onClose, onSaved }) {
 /* ------------------------------------------------------------- Configurable QC rules (Stage 4 HS metrics, Stage 5 VCF QC) */
 
 const QC_CHIP = { pass: CHIP.green, fail: CHIP.red, incomplete: CHIP.grey };
+
+/** Metrics whose rule failed (or whose value is missing) for a sample: the cells that caused its status. */
+function qcCulprits(qc, rules) {
+  const out = {};
+  if (!qc || qc.key === "pass") return out;
+  for (const r of rules?.config?.rules || []) {
+    const d = qc.details?.[r.id];
+    if (d === "fail") out[r.metric] = "fail";
+    else if (d === "missing" && !out[r.metric]) out[r.metric] = "missing";
+  }
+  return out;
+}
+const QC_HL_CELL = "bg-red-200 font-bold text-red-900 ring-2 ring-inset ring-red-400";
+const QC_HL_MISSING = "bg-slate-200 ring-2 ring-inset ring-slate-400";
 
 /** Auto status of one sample from the stage's configured rules; hover for the per-rule result. */
 function QcChip({ qc, rules, configured }) {
@@ -1340,6 +1366,9 @@ Save and move to the next stage anyway? You can come back to add the remaining H
                   if (!matchFilters(row)) return null;
                   const bTotal = totalGb(val(row, "before", "reads"), val(row, "before", "size"));
                   const aTotal = totalGb(val(row, "after", "reads"), val(row, "before", "size"));
+                  const st = row.status;
+                  const culprit = (f) => !!st && st.key !== "laboratory" && st.details?.[AFTER_PARAM[f]] === st.key;
+                  const hlKey = HL_INPUT[st?.color] ? st.color : "grey";
                   return (
                     <tr key={row.sample_id} className={`hover:bg-slate-50 ${ROW_TINT[row.status?.color] || ""}`}>
                       <td className={`${TD} text-slate-400`}>{i + 1}</td>
@@ -1348,12 +1377,12 @@ Save and move to the next stage anyway? You can come back to add the remaining H
                       {["before", "after"].map((part) => (
                         ["reads", "size", "q30"].map((f, k) => (
                           <td key={part + f} className={`${TD} ${k === 0 ? "border-l" : ""}`}>
-                            <Cell value={val(row, part, f)} disabled={locked} mono
+                            <Cell value={val(row, part, f)} disabled={locked} mono hl={part === "after" && culprit(f) ? HL_INPUT[hlKey] : ""}
                               invalid={!val(row, part, f)} onChange={(v) => set(row.sample_id, part, f, v)}
                               onBlur={(v) => { const n = normFastp(f, v); if (n !== v) set(row.sample_id, part, f, n); }}
                               onPaste={(t) => pasteBlock(i, (part === "before" ? 0 : 3) + k, t)} />
                           </td>
-                        )).concat(<td key={part + "t"} className={`${TD} text-xs tabular-nums whitespace-nowrap`}>{part === "before" ? bTotal : aTotal}</td>)
+                        )).concat(<td key={part + "t"} className={`${TD} text-xs tabular-nums whitespace-nowrap ${part === "after" && culprit("total") ? HL_TOTAL[hlKey] : ""}`}>{part === "before" ? bTotal : aTotal}</td>)
                       ))}
                       <td className={`${TD} border-l whitespace-nowrap`}><StatusChip status={row.status} config={state.fastp_thresholds?.config} /></td>
                       <td className={`${TD} text-xs min-w-[14rem] max-w-[22rem] whitespace-normal ${row.reason ? "font-semibold text-red-700" : "text-slate-300"}`} title={row.reason || ""}>
@@ -1479,7 +1508,7 @@ function ChecklistStage({ state, setState, runNumber, continueRef }) {
                   v === "Match" ? "bg-emerald-100 text-emerald-800" : v === "Mismatch" ? "bg-red-100 text-red-800" : "bg-slate-100 text-slate-600"}`}>{v}</span>
               </td>
             ) : (
-              <td key={i} className={`${TD} text-xs whitespace-nowrap ${i === 2 ? "min-w-[14rem] whitespace-normal" : ""}`}>
+              <td key={i} className={`${TD} text-xs whitespace-nowrap ${i === 2 ? "min-w-[14rem] whitespace-normal" : ""} ${/^gender_(trf|igv)$/i.test(cols[i]) && r.values[STATUS] === "Mismatch" ? `${QC_HL_CELL} ring-offset-0` : ""}`}>
                 {/^gender_/i.test(cols[i]) ? <GenderChip value={v} /> : v === null || v === undefined ? "" : String(v)}
               </td>
             ))}
@@ -1601,10 +1630,11 @@ function HsManual({ state, qcr, busy, onSave, onClose, embedded, readOnly }) {
                   const isCalc = l === HS_CALC;
                   const v = isCalc ? calc0x(h.sample_id) : val(h.sample_id, l);
                   const empty = String(v).trim() === "";
+                  const bad = qcCulprits(h.qc, qcr?.rules)[l];
                   return (
-                    <td key={l} className={`border-b border-r border-slate-200 p-0 ${isCalc ? "bg-slate-100/70" : ""}`}>
+                    <td key={l} className={`border-b border-r border-slate-200 p-0 ${isCalc ? "bg-slate-100/70" : ""} ${bad === "fail" ? QC_HL_CELL : bad ? QC_HL_MISSING : ""}`}>
                       <input
-                        className={`w-full min-w-[7.5rem] bg-transparent px-2 py-1 font-mono text-xs outline-none focus:bg-white focus:ring-2 focus:ring-inset focus:ring-brand-500 disabled:text-slate-700 ${empty && !isCalc && !readOnly ? "bg-red-50/60" : ""}`}
+                        className={`w-full min-w-[7.5rem] bg-transparent px-2 py-1 font-mono text-xs outline-none focus:bg-white focus:ring-2 focus:ring-inset focus:ring-brand-500 disabled:text-slate-700 ${bad === "fail" ? "font-bold" : ""} ${empty && !isCalc && !readOnly ? "bg-red-50/60" : ""}`}
                         inputMode="decimal" disabled={readOnly || isCalc} value={v}
                         onChange={(e) => set(h.sample_id, l, e.target.value)} />
                     </td>
@@ -1765,12 +1795,14 @@ function VcfQcStage({ state, setState, runNumber, continueRef }) {
                 <tr><th className={TH}>Sample_ID</th><th className={TH}>Gen_ID</th>{(state.vcf_columns || []).map((c) => <th key={c.key} className={`${TH} text-right`}>{c.label}</th>)}<th className={TH}>Status</th></tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {rows.map((r) => (
+                {rows.map((r) => {
+                  const bad = qcCulprits(r.qc, qcr.rules);
+                  return (
                   <tr key={r.sample_id} className={r.present || editing ? "" : "bg-slate-50/60 text-slate-400"}>
                     <td className={`${TD} font-mono text-xs`}>{r.sample_id}</td>
                     <td className={`${TD} font-mono text-xs`}>{r.gen_id || "—"}</td>
                     {(state.vcf_columns || []).map((c) => (
-                      <td key={c.key} className={`${TD} text-right tabular-nums`}>
+                      <td key={c.key} className={`${TD} text-right tabular-nums ${bad[c.key] === "fail" ? QC_HL_CELL : bad[c.key] ? QC_HL_MISSING : ""}`}>
                         {editing
                           ? <input inputMode="decimal" className={`w-full min-w-[7rem] rounded px-2 py-1 text-right text-sm outline-none ring-1 ring-inset focus:ring-2 focus:ring-brand-500 ${draft[r.sample_id]?.[c.key] !== undefined ? "ring-brand-400 bg-brand-50/50" : "ring-slate-200"}`}
                               value={cellVal(r, c.key)} onChange={(e) => setCell(r.sample_id, c.key, e.target.value)} />
@@ -1779,7 +1811,8 @@ function VcfQcStage({ state, setState, runNumber, continueRef }) {
                     ))}
                     <td className={`${TD} whitespace-nowrap`}><QcChip qc={r.qc} rules={qcr.rules} configured={qcr.configured} /></td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </div>
