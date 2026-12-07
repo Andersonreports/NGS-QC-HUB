@@ -30,6 +30,15 @@ def _init_org(org: str):
         try:
             for _change in rename_existing_consolidated_files(_db):
                 print("Renamed consolidated Excel:", _change)
+            # Automatic QC (Fail when a stage failed/mismatched) is re-applied to every run's sheet at startup.
+            from . import models as _m
+            from .sheet_ingest import sync_run_qc
+            for _run in _db.query(_m.Run).filter(_m.Run.validation_json.isnot(None)).all():
+                try:
+                    sync_run_qc(_db, _run)
+                except Exception as _e:
+                    print("QC sync skipped for", _run.run_number, _e)
+            _db.commit()
         finally:
             _db.close()
     finally:

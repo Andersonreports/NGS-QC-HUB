@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 from .. import models, schemas
 from ..database import get_db
 from ..deps import get_current_user
-from ..sheet_ingest import ingest_consolidated_excel, list_sheet_names, looks_like_excel, read_sample_metrics, _name_key
+from ..sheet_ingest import sync_run_qc, ingest_consolidated_excel, list_sheet_names, looks_like_excel, read_sample_metrics, _name_key
 from ..workflow import ROLES
 
 router = APIRouter(prefix="/api/runs/{run_number}/sheet", tags=["sheets"])
@@ -30,6 +30,11 @@ def _sheet_or_404(db: Session, run_number: str) -> models.Sheet:
         .first()
     )
     if sheet:
+        # Self-heal: always bring automatic QC in line with the saved validation.
+        run = db.get(models.Run, sheet.run_id)
+        if run and sync_run_qc(db, run, sheet):
+            db.commit()
+            db.refresh(sheet)
         return sheet
 
     # Sheets were introduced after some consolidated workbooks had already been
@@ -215,6 +220,7 @@ def edit_qc(
             raise HTTPException(status.HTTP_400_BAD_REQUEST, f"qc_pass must be one of {sorted(QC_PASS_VALUES)}")
         newly_failed = payload.qc_pass == "Fail" and row.qc_pass != "Fail"
         row.qc_pass = payload.qc_pass
+        row.qc_manual = 1
     if payload.resequencing is not None:
         if payload.resequencing not in RESEQUENCING_VALUES:
             raise HTTPException(status.HTTP_400_BAD_REQUEST, f"resequencing must be one of {sorted(RESEQUENCING_VALUES)}")

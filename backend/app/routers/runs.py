@@ -261,18 +261,10 @@ def create_run(
 def _apply_sample_qc(db: Session, run: models.Run, failed: dict):
     """Sets every sample's QC Pass from the calculated stage results: Fail when any stage failed or
     mismatched for it, otherwise Pass. The Primary Team Lead can still override a row afterwards."""
-    from ..sheet_ingest import _name_key
+    from ..sheet_ingest import apply_failed_qc
     sheet = db.query(models.Sheet).filter(models.Sheet.run_id == run.id).first()
-    if not sheet:
-        return
-    cols = [c for c in json.loads(sheet.columns_json) if _name_key(c) in ("sampleid", "andersonid")]
-    if not cols:
-        return
-    for row in db.query(models.SheetRow).filter(models.SheetRow.sheet_id == sheet.id).all():
-        cells = json.loads(row.cells_json)
-        ids = [str(cells.get(c)).strip() for c in cols if cells.get(c)]
-        if ids:
-            row.qc_pass = "Fail" if any(i in failed for i in ids) else "Pass"
+    if sheet:
+        apply_failed_qc(db, sheet, failed)
 
 
 def _save_validation(run: models.Run, path: str, filename: str, db: Optional[Session] = None) -> Optional[dict]:

@@ -99,7 +99,7 @@ def ingest_consolidated_excel(
             sheet.source_attachment_id = attachment_id
 
     old_rows = db.query(models.SheetRow).filter(models.SheetRow.sheet_id == sheet.id).all()
-    old_qc = {r.row_index: (r.qc_pass, r.resequencing) for r in old_rows}
+    old_qc = {r.row_index: (r.qc_pass, r.resequencing, r.qc_manual or 0) for r in old_rows}
     # QC decisions belong to samples. If the previous tab had no Sample_ID column (e.g. the
     # transposed HS-metrics tab) its row positions were never samples, so don't carry them
     # onto the sample rows of this one.
@@ -114,13 +114,56 @@ def ingest_consolidated_excel(
             columns[j]: ("" if j >= len(values) or values[j] is None else str(values[j]))
             for j in range(len(columns))
         }
-        qc_pass, resequencing = old_qc.get(i, (QC_PASS_DEFAULT, RESEQUENCING_DEFAULT))
+        qc_pass, resequencing, manual = old_qc.get(i, (QC_PASS_DEFAULT, RESEQUENCING_DEFAULT, 0))
         db.add(models.SheetRow(
             sheet_id=sheet.id, row_index=i, cells_json=json.dumps(cells),
-            qc_pass=qc_pass, resequencing=resequencing,
+            qc_pass=qc_pass, resequencing=resequencing, qc_manual=manual,
         ))
 
+    db.flush()
+    sync_run_qc(db, run, sheet)
+
     return sheet
+
+
+def _qc_key(v) -> str:
+    t = str(v).strip().casefold()
+    return t[:-2] if t.endswith(".0") else t
+
+
+def apply_failed_qc(db: Session, sheet: models.Sheet, failed: dict) -> bool:
+    """Automatic QC: Fail when any stage failed/mismatched for the sample, otherwise Pass.
+    Rows the Primary Head set by hand (qc_manual) are never touched. True if anything changed."""
+    cols = [c for c in json.loads(sheet.columns_json) if _name_key(c) in ("sampleid", "andersonid")]
+    if not cols:
+        return False
+    bad = {_qc_key(k) for k in failed}
+    changed = False
+    for row in db.query(models.SheetRow).filter(models.SheetRow.sheet_id == sheet.id).all():
+        if row.qc_manual:
+            continue
+        cells = json.loads(row.cells_json)
+        ids = [_qc_key(cells.get(c)) for c in cols if cells.get(c)]
+        if ids:
+            want = "Fail" if any(i in bad for i in ids) else "Pass"
+            if row.qc_pass != want:
+                row.qc_pass = want
+                changed = True
+    return changed
+
+
+def sync_run_qc(db: Session, run: models.Run, sheet: models.Sheet | None = None) -> bool:
+    """Re-applies the saved validation's failed samples to the run's sheet (idempotent)."""
+    if not run.validation_json:
+        return False
+    sheet = sheet or db.query(models.Sheet).filter(models.Sheet.run_id == run.id).first()
+    if not sheet:
+        return False
+    try:
+        failed = json.loads(run.validation_json).get("failed_samples") or {}
+    except ValueError:
+        return False
+    return apply_failed_qc(db, sheet, failed)
 
 
 def _cell_value(v):

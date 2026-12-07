@@ -14,6 +14,9 @@ ADDITIVE_COLUMNS = {
     "runs": [
         ("validation_json", "TEXT"),
     ],
+    "sheet_rows": [
+        ("qc_manual", "INTEGER NOT NULL DEFAULT 0"),
+    ],
     "sheets": [
         ("source_sheet_name", "TEXT"),
         ("source_attachment_id", "TEXT"),

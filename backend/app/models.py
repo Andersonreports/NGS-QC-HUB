@@ -114,6 +114,7 @@ class SheetRow(Base):
     cells_json = Column(Text, nullable=False)  # JSON object: {column_name: value}
     qc_pass = Column(String, nullable=False, default="Pass")      # "Pass" | "Fail" — Primary Head only
     resequencing = Column(String, nullable=False, default="No")   # "No" | "Yes" — Primary Head only
+    qc_manual = Column(Integer, nullable=False, default=0, server_default="0")  # 1 = Primary Head set qc_pass by hand; automatic QC never overwrites it
     updated_at = Column(DateTime(timezone=True), default=now_utc, onupdate=now_utc)
 
     sheet = relationship("Sheet", back_populates="rows")
