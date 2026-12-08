@@ -1122,19 +1122,30 @@ function QcChip({ qc, rules, configured }) {
   return <span title={why} className={`inline-block rounded-full px-2.5 py-0.5 text-xs font-semibold ${QC_CHIP[qc.key] || CHIP.grey}`}>{qc.label}</span>;
 }
 
-/** Banner + button shown above a stage's table: prompts for configuration when none exists. */
-function QcRulesBar({ rules, title, onConfigure }) {
+/** "Configure Criteria" button: primary while nothing is configured, ghost afterwards. */
+function QcRulesButton({ configured, onConfigure }) {
+  return (
+    <button type="button" className={configured ? "btn-ghost !px-2.5 !py-1 !text-xs" : "btn-primary !px-3 !py-1 !text-xs"} onClick={onConfigure}>
+      <Icon name="notepadPen" size={13} /> Configure Criteria
+    </button>
+  );
+}
+
+/** Banner shown above a stage's table: prompts for configuration when none exists.
+ *  showButton=false when the stage puts the button in its table toolbar instead. */
+function QcRulesBar({ rules, title, onConfigure, showButton = true }) {
   const configured = !!rules?.config;
+  const button = showButton && <QcRulesButton configured={configured} onConfigure={onConfigure} />;
   return configured ? (
     <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
       <span>Status is generated from {rules.config.rules.filter((r) => r.enabled).length} configured rule(s){rules.updated_by ? ` · last saved by ${rules.updated_by}` : ""}.</span>
-      <button type="button" className="btn-ghost !px-2.5 !py-1 !text-xs" onClick={onConfigure}><Icon name="notepadPen" size={13} /> Configure Criteria</button>
+      {button}
     </div>
   ) : (
     <Alert kind="warn">
       <span className="flex flex-wrap items-center justify-between gap-2">
-        <span><b>{title}</b> has no validation criteria yet — configure the thresholds and Pass/Fail conditions before statuses can be generated.</span>
-        <button type="button" className="btn-primary !px-3 !py-1 !text-xs" onClick={onConfigure}><Icon name="notepadPen" size={13} /> Configure Criteria</button>
+        <span><b>{title}</b> has no validation criteria yet — configure the thresholds and Pass/Fail conditions before statuses can be generated.{!showButton && <> Use <b>Configure Criteria</b> above the table.</>}</span>
+        {button}
       </span>
     </Alert>
   );
@@ -1166,7 +1177,7 @@ function QcRulesDialog({ stage, title, onClose, onSaved }) {
   const input = "w-24 rounded-md border border-slate-300 px-2 py-1 text-sm tabular-nums focus:border-brand-600 focus:outline-none";
   const sel = "rounded-md border border-slate-300 bg-white px-2 py-1 text-sm focus:border-brand-600 focus:outline-none";
   return createPortal(
-    <div className="fixed inset-0 z-50 grid place-items-center bg-slate-900/50 p-4" role="dialog" aria-modal="true" aria-label={`Configure criteria — ${title}`}>
+    <div className="fixed inset-0 z-[110] grid place-items-center bg-slate-900/50 p-4" role="dialog" aria-modal="true" aria-label={`Configure criteria — ${title}`}>
       <div className="flex max-h-[90vh] w-full max-w-4xl flex-col rounded-2xl bg-white shadow-2xl">
         <div className="border-b border-slate-200 px-5 py-4">
           <h3 className="text-lg font-bold text-slate-900">Configure criteria — {title}</h3>
@@ -1224,10 +1235,14 @@ function QcRulesDialog({ stage, title, onClose, onSaved }) {
 function useQcRules(stage, title, state, setState, runNumber) {
   const [open, setOpen] = useState(false);
   const rules = state.qc_rules?.[stage];
-  const bar = <QcRulesBar rules={rules} title={title} onConfigure={() => setOpen(true)} />;
+  const configured = !!rules?.config;
+  const onConfigure = () => setOpen(true);
+  const bar = <QcRulesBar rules={rules} title={title} onConfigure={onConfigure} />;
+  const barText = <QcRulesBar rules={rules} title={title} onConfigure={onConfigure} showButton={false} />;
+  const button = <QcRulesButton configured={configured} onConfigure={onConfigure} />;
   const dialog = open && <QcRulesDialog stage={stage} title={title} onClose={() => setOpen(false)}
     onSaved={async () => { setState(await api.consolidated.get(runNumber)); setOpen(false); }} />;
-  return { rules, configured: !!rules?.config, bar, dialog };
+  return { rules, configured, bar, barText, button, dialog };
 }
 
 function FastpStage({ state, setState, runNumber, continueRef }) {
@@ -1731,7 +1746,7 @@ function VcfQcStage({ state, setState, runNumber, continueRef }) {
         </div>
       </div>
       {qcr.dialog}
-      {qcr.bar}
+      {qcr.barText}
       {error && <Alert kind="error" onDismiss={() => setError(null)}>{error}</Alert>}
       {notes.length > 0 && (
         <Alert kind="info" onDismiss={() => setNotes([])}><ul className="space-y-0.5 max-h-28 overflow-auto">{notes.map((n, i) => <li key={i}>{n}</li>)}</ul></Alert>
@@ -1775,6 +1790,7 @@ function VcfQcStage({ state, setState, runNumber, continueRef }) {
         <div className={full ? "fixed inset-0 z-[100] bg-white p-4 flex flex-col gap-2" : "space-y-2"}>
           <div className="flex flex-wrap items-center justify-end gap-2">
             {full && <span className="mr-auto text-sm font-bold text-slate-800">VCF QC · {have} of {rows.length} samples matched</span>}
+            {qcr.button}
             {!locked && !editing && <button type="button" className="btn-ghost !px-3 !py-1 !text-xs" onClick={() => setEditing(true)}><Icon name="notepadPen" size={14} /> Edit</button>}
             {editing && (
               <>
