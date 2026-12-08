@@ -301,21 +301,43 @@ def get_validation(
     calculated on first view and saved then."""
     run = _run_or_404(db, run_number)
     saved = _saved_validation(run)
-    # A run submitted before per-sample QC was automated is recalculated once (unless already completed).
-    if saved and (saved.get("sample_qc_applied") or run.status == "completed"):
+    if saved and not validation_outdated(run, saved):
         return {"available": True, **saved}
+    result = recalculate_validation(db, run)
+    if result is None:
+        return {"available": False} if not _submitted_excel(run) else {"available": False, "error": "Could not validate the workbook"}
+    db.commit()
+    return {"available": True, **result}
+
+
+def validation_outdated(run: models.Run, saved: Optional[dict]) -> bool:
+    """A saved result from before per-sample QC was automated, or from an older version of the
+    validation, is recalculated once — unless the run is already completed (its result stays as signed off)."""
+    from .. import validation
+    if run.status == "completed" or not saved:
+        return False
+    return not saved.get("sample_qc_applied") or (saved.get("version") or 1) < validation.VERSION
+
+
+def _submitted_excel(run: models.Run):
     atts = sorted(
         (a for h in run.history if h.stage_id == "excel_uploaded" and h.action == "completed" for a in h.attachments
          if looks_like_excel(a.filename)),
         key=lambda a: a.created_at,
     )
-    if not atts or not Path(atts[-1].stored_path).exists():
-        return {"available": False}
-    result = _save_validation(run, atts[-1].stored_path, atts[-1].filename, db)
+    return atts[-1] if atts and Path(atts[-1].stored_path).exists() else None
+
+
+def recalculate_validation(db: Session, run: models.Run) -> Optional[dict]:
+    """Re-evaluates the run's latest submitted consolidated Excel and re-applies per-sample QC (no commit)."""
+    att = _submitted_excel(run)
+    if not att:
+        return None
+    previous = run.validation_json
+    result = _save_validation(run, att.stored_path, att.filename, db)
     if result is None:
-        return {"available": False, "error": "Could not validate the workbook"}
-    db.commit()
-    return {"available": True, **result}
+        run.validation_json = previous  # an unreadable workbook keeps the earlier result
+    return result
 
 
 @router.get("/{run_number}", response_model=schemas.RunDetailOut)

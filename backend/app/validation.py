@@ -21,6 +21,9 @@ from .fastp_scripts import thresholds as FT
 from .sheet_ingest import _cell_value, _find_sheet, _name_key, read_sample_metrics
 
 TITLES = {**C.STAGE_TITLES, "vcf_qc": "VCF QC"}
+# Bump when evaluate_workbook's results change, so saved results of open runs are recalculated.
+# 2: Checklist gender mismatches are keyed by Sample_ID (were Anderson_ID only, never reaching the sheet).
+VERSION = 2
 ORDER = ["sample_info", "fastp", "checklist", "hs_metrics", "vcf_qc"]
 MAX_REASONS = 5000
 
@@ -52,6 +55,11 @@ def _stage(sid, status, reasons=None, summary=""):
             "reasons": reasons[:MAX_REASONS], "reason_count": len(reasons)}
 
 
+def _id_key(v) -> str:
+    t = str(v).strip().casefold()
+    return t[:-2] if t.endswith(".0") else t
+
+
 def _label(sample_id, names):
     n = names.get(sample_id) or {}
     return n.get("anderson_id") or n.get("sample_name") or sample_id
@@ -63,10 +71,17 @@ def evaluate_workbook(path: str) -> dict:
         # ---- Sample-Info
         keys, rows = _table(wb, lambda k: k == "sampleinfo", "sampleid")
         names = {}
+        # The Checklist has no Sample_ID column: its rows are resolved to a Sample_ID through these
+        # (Gen_ID first, then Anderson ID — held in Sample-Info's Description — then Sample_Name).
+        sid_by = {"gen": {}, "aid": {}, "name": {}}
         for r in rows:
             sid = _col(keys, r, "sampleid")
             if sid:
                 names[str(sid)] = {"sample_name": _col(keys, r, "samplename"), "anderson_id": _col(keys, r, "andersonid")}
+                for kind, val in (("gen", _col(keys, r, "genid")), ("aid", _col(keys, r, "andersonid")),
+                                  ("aid", _col(keys, r, "description")), ("name", _col(keys, r, "samplename"))):
+                    if val is not None and str(val).strip():
+                        sid_by[kind].setdefault(_id_key(val), str(sid))
         if names:
             sample_info = _stage("sample_info", "pass", summary=f"{len(names)} samples")
         else:
@@ -103,7 +118,11 @@ def evaluate_workbook(path: str) -> dict:
         reasons, mism, pend, ok = [], 0, 0, 0
         for r in rows:
             who = _col(keys, r, "andersonid") or _col(keys, r, "samplename") or "—"
-            sid_ = _col(keys, r, "sampleid") or _col(keys, r, "andersonid")
+            # Key the result by Sample_ID so a mismatch reaches the sample's row in the dashboard sheet.
+            sid_ = _col(keys, r, "sampleid") or next(
+                (sid_by[kind][_id_key(v)] for kind, col in (("gen", "genid"), ("aid", "andersonid"), ("name", "samplename"))
+                 if (v := _col(keys, r, col)) is not None and _id_key(v) in sid_by[kind]),
+                _col(keys, r, "andersonid"))
             trf, igv = _col(keys, r, "gendertrf"), _col(keys, r, "genderigv")
             st = C.gender_status(trf, igv)
             if st == "Mismatch":
@@ -147,7 +166,7 @@ def evaluate_workbook(path: str) -> dict:
 
     stages = [{"sample_info": sample_info, "fastp": fastp, "checklist": checklist, "hs_metrics": hs, "vcf_qc": vcf}[s]
               for s in ORDER]
-    return {"overall": overall(stages), "stages": stages,
+    return {"version": VERSION, "overall": overall(stages), "stages": stages,
             "failing_stages": [s["title"] for s in stages if s["status"] in ("fail", "mismatch")],
             "failed_samples": failed_samples(stages, names)}
 

@@ -33,8 +33,12 @@ def _init_org(org: str):
             # Automatic QC (Fail when a stage failed/mismatched) is re-applied to every run's sheet at startup.
             from . import models as _m
             from .sheet_ingest import sync_run_qc
+            from .routers.runs import _saved_validation, recalculate_validation, validation_outdated
             for _run in _db.query(_m.Run).filter(_m.Run.validation_json.isnot(None)).all():
                 try:
+                    # Results saved by an older version of the validation are recalculated first.
+                    if validation_outdated(_run, _saved_validation(_run)) and recalculate_validation(_db, _run):
+                        print("Validation recalculated for", _run.run_number)
                     sync_run_qc(_db, _run)
                 except Exception as _e:
                     print("QC sync skipped for", _run.run_number, _e)
