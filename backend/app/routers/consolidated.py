@@ -729,10 +729,14 @@ def _match_vcf_files(data: dict, samples: list[dict]):
     for m in sorted(data["vcf_files"].values(), key=lambda m: m["uploaded_at"]):
         if m["status"] == "error":
             continue
-        m["genid"] = C.vcf_genid(m["name"])
-        sid = gens.get(C.match_sample(m["name"], list(gens))) or C.match_sample(m["name"], sids)
+        # Rows of a combined table carry their own Gen_ID; a .txt file has it in its name.
+        m["genid"] = m.get("row_genid") or C.vcf_genid(m["name"])
+        key = m["genid"] if m.get("row_genid") else m["name"]
+        sid = gens.get(C.match_sample(key, list(gens))) or C.match_sample(key, sids)
         if not sid:
-            m.update(status="unmatched", sample_id=None, message="File name has no Gen_ID or Sample_ID of this run")
+            m.update(status="unmatched", sample_id=None,
+                     message=f"Gen_ID {m['genid']} is not in this run's Sample Info yet" if m.get("row_genid")
+                     else "File name has no Gen_ID or Sample_ID of this run")
             continue
         if sid in latest:
             latest[sid].update(status="superseded", message=f"Replaced by {m['name']}")
@@ -750,7 +754,8 @@ def _match_vcf_files(data: dict, samples: list[dict]):
 @router.post("/stages/vcf/upload")
 async def upload_vcf(run_number: str, files: List[UploadFile] = File(...), db: Session = Depends(get_db),
                      user: models.User = Depends(primary)):
-    """Adds a batch of variant-summary .txt files. A file with the same name replaces the old one."""
+    """Adds a batch of variant-summary .txt files, or combined .tsv/.csv tables (one row per sample).
+    A file (or table row) with the same name replaces the old one."""
     run = _run(db, run_number)
     _editable(run)
     d = _draft(db, run)
@@ -760,8 +765,29 @@ async def upload_vcf(run_number: str, files: List[UploadFile] = File(...), db: S
     added = 0
     for f in files:
         name = Path(f.filename or "summary.txt").name
-        if Path(name).suffix.lower() != ".txt":
-            notes.append(f"{name}: not a .txt file — skipped")
+        ext = Path(name).suffix.lower()
+        if ext in (".tsv", ".csv"):
+            # A combined table: every row becomes its own entry, matched like one .txt file per sample.
+            raw = await _read_upload(f)
+            try:
+                rows, table_notes = C.parse_vcf_table(raw.decode("utf-8-sig", errors="replace"), "," if ext == ".csv" else "\t")
+            except C.StageError as e:
+                notes.append(f"{name}: {e.message}")
+                continue
+            notes.extend(f"{name}: {n}" for n in table_notes)
+            now = datetime.utcnow().isoformat()
+            for r in rows:
+                entry = f"{r['sample']} ({name})"
+                store[entry] = {"name": entry, "sha": None, "size": None, "genid": r["genid"], "row_genid": r["genid"],
+                                "source": name, "status": "error" if r.get("error") else "uploaded",
+                                "sample_id": None, "message": r.get("error"), "values": r.get("values"), "samples": 1,
+                                "uploaded_at": now, "uploaded_by": user.full_name}
+                if r.get("error"):
+                    notes.append(f"{entry}: {r['error']}")
+                added += 1
+            continue
+        if ext != ".txt":
+            notes.append(f"{name}: not a .txt, .tsv or .csv file — skipped")
             continue
         raw = await _read_upload(f)
         meta = {"name": name, "sha": hashlib.sha256(raw).hexdigest(), "size": len(raw), "genid": C.vcf_genid(name),

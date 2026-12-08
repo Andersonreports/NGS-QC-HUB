@@ -161,6 +161,74 @@ def parse_vcf_summary(text: str) -> dict:
     return out
 
 
+# A combined VCF-QC table (.tsv/.csv, one row per sample), e.g.
+#   run  sample  total_records  alt_variants  vcf_bytes  bam_bytes  date
+# Sizes may be raw bytes (converted below) or already in MB / GB.
+VCF_BYTES_PER_MB = 1024 ** 2  # binary units, as `ls -lh` / `du -h` report them
+VCF_BYTES_PER_GB = 1024 ** 3
+VCF_TABLE_COLUMNS = {
+    # value key: [(header key, divisor to reach the value's unit)]
+    "total_records": [("totalrecords", 1), ("avgtotalrecordspervcf", 1), ("totalrecordspervcf", 1)],
+    "alt_variants": [("altvariants", 1), ("avgaltvariantspervcf", 1), ("altvariantspervcf", 1)],
+    "merged_vcf_mb": [("vcfbytes", VCF_BYTES_PER_MB), ("mergedvcfbytes", VCF_BYTES_PER_MB),
+                      ("mergedvcfsizemb", 1), ("avgmergedvcfsizemb", 1), ("vcfmb", 1)],
+    "deduped_bam_gb": [("bambytes", VCF_BYTES_PER_GB), ("dedupedbambytes", VCF_BYTES_PER_GB),
+                       ("dedupedbamsizegb", 1), ("avgdedupedbamsizegb", 1), ("bamgb", 1)],
+}
+VCF_TABLE_SAMPLE = ("sample", "samplename", "sampleid", "genid")
+RE_VCF_ROW_SUFFIX = re.compile(r"(_outfastp(_R)?|_?variant_summary_averages)$", re.IGNORECASE)
+
+
+def parse_vcf_table(text: str, delimiter: str) -> tuple[list[dict], list[str]]:
+    """Parses a combined VCF-QC table. Returns ([{sample, genid, values} | {sample, genid, error}], notes).
+    Raises StageError when the header lacks the sample column or any of the four values."""
+    import csv
+    rows = [r for r in csv.reader(text.replace("﻿", "").splitlines(), delimiter=delimiter) if any(c.strip() for c in r)]
+    if not rows:
+        raise StageError("This table is empty.")
+    keys = [_name_key(c) for c in rows[0]]
+    sample_col = next((keys.index(k) for k in VCF_TABLE_SAMPLE if k in keys), None)
+    cols, missing = {}, []
+    for field, header, _, _ in ((f[1], f[0], f[2], f[3]) for f in VCF_FIELDS):
+        hit = next(((keys.index(h), div) for h, div in VCF_TABLE_COLUMNS[field] if h in keys), None)
+        if hit is None:
+            missing.append(header)
+        else:
+            cols[field] = hit
+    if sample_col is None or missing:
+        need = (["a 'sample' column"] if sample_col is None else []) + missing
+        raise StageError("This table is missing: " + "; ".join(need) +
+                         ". Expected columns: sample, total_records, alt_variants, vcf_bytes, bam_bytes.")
+    is_int = {f[1]: f[3] for f in VCF_FIELDS}
+    out, notes = [], []
+    for r in rows[1:]:
+        sample = r[sample_col].strip() if sample_col < len(r) else ""
+        if not sample:
+            notes.append("A row without a sample name was skipped.")
+            continue
+        entry = {"sample": sample, "genid": RE_VCF_ROW_SUFFIX.sub("", sample, count=1)}
+        vals, bad = {}, []
+        for field, (j, div) in cols.items():
+            raw = r[j].strip() if j < len(r) else ""
+            try:
+                num = float(raw.replace(",", ""))
+                if num < 0 or num != num or num == float("inf"):
+                    raise ValueError
+            except ValueError:
+                bad.append(f"{field} ('{raw}' is not a number)" if raw else f"{field} is empty")
+                continue
+            num /= div
+            vals[field] = int(round(num)) if is_int[field] else round(num, 2)
+        if bad:
+            entry["error"] = "Missing or invalid: " + "; ".join(bad)
+        else:
+            entry["values"] = vals
+        out.append(entry)
+    if not out:
+        raise StageError("This table has no sample rows.")
+    return out, notes
+
+
 # --------------------------------------------------------------------------- Standard AL
 
 def parse_standard_al(path: str) -> dict:
@@ -227,23 +295,30 @@ def parse_standard_al(path: str) -> dict:
 
 # --------------------------------------------------------------------------- Stage 1
 
-def _read_table(path: str, filename: str):
-    """First usable table of an xlsx/csv upload as (header_keys, rows)."""
+def _read_tables(path: str, filename: str) -> list[tuple[str | None, list]]:
+    """Every tab of an xlsx upload (a tab named Sample-Info first), or the one table of a csv/tsv,
+    as [(tab name, rows)]."""
     ext = Path(filename).suffix.lower()
     with open(path, "rb") as fh:
         is_zip = fh.read(4) == b"PK" + bytes([3, 4])  # an Excel workbook, whatever its extension says
     if is_zip:
         with open(path, "rb") as fh:
             wb = openpyxl.load_workbook(fh, data_only=True, read_only=True)
-            ws = next((wb[n] for n in wb.sheetnames if _name_key(n) == "sampleinfo"), wb.worksheets[0])
-            rows = [list(r) for r in ws.iter_rows(values_only=True)]
-            wb.close()
-    elif ext in (".csv", ".tsv", ".txt"):
+            try:
+                names = sorted(wb.sheetnames, key=lambda n: _name_key(n) != "sampleinfo")
+                return [(n, [list(r) for r in wb[n].iter_rows(values_only=True)]) for n in names
+                        if getattr(wb[n], "iter_rows", None)]  # chart sheets have no cells
+            finally:
+                wb.close()
+    if ext in (".csv", ".tsv", ".txt"):
         import csv
         with open(path, newline="", encoding="utf-8-sig", errors="replace") as fh:
-            rows = [list(r) for r in csv.reader(fh, delimiter="," if ext == ".csv" else "	")]
-    else:
-        raise StageError("Upload an .xlsx, .csv or .tsv file.")
+            return [(None, [list(r) for r in csv.reader(fh, delimiter="," if ext == ".csv" else "	")])]
+    raise StageError("Upload an .xlsx, .csv or .tsv file.")
+
+
+def _header(rows: list):
+    """(header keys, rows below it) of a table: the header is the first row naming Sample_ID / Anderson ID / Description."""
     for i, r in enumerate(rows):
         keys = [_name_key(c) if c is not None else "" for c in r]
         if "sampleid" in keys or "andersonid" in keys or "description" in keys:
@@ -253,8 +328,31 @@ def _read_table(path: str, filename: str):
 
 def parse_sample_info_upload(path: str, filename: str, samples: list[dict], only: list[str] | None = None) -> tuple[dict, list[str]]:
     """Match rows of an uploaded table to the Standard AL samples by Sample_ID (falling back
-    to Anderson ID). Returns ({sample_id: {field: value}}, [notes])."""
-    keys, rows = _read_table(path, filename)
+    to Anderson ID). A workbook may hold other tabs too: every tab is tried and the one matching
+    the most samples is used. Returns ({sample_id: {field: value}}, [notes])."""
+    tables = _read_tables(path, filename)
+    best, first_error = None, None
+    for name, rows in tables:
+        try:
+            out, notes = _parse_sample_info_table(rows, samples, only)
+        except StageError as e:
+            first_error = first_error or e
+            continue
+        if best is None or len(out) > len(best[1]):
+            best = (name, out, notes)
+    if best is None:
+        if len(tables) > 1 and first_error is not None:
+            raise StageError(f"None of the {len(tables)} tabs in this workbook has Sample-Info rows matching this run's samples "
+                             "(a header row with Sample_ID or Anderson ID, and columns such as Gen_ID, Test, Client).")
+        raise first_error or StageError("This file has no data.")
+    name, out, notes = best
+    if name and len(tables) > 1:
+        notes = [f"Read from the '{name}' tab ({len(out)} samples matched)."] + notes
+    return out, notes
+
+
+def _parse_sample_info_table(rows: list, samples: list[dict], only: list[str] | None) -> tuple[dict, list[str]]:
+    keys, rows = _header(rows)
     by_sid = {s["sample_id"].lower(): s["sample_id"] for s in samples}
     by_and = {(s["anderson_id"] or "").lower(): s["sample_id"] for s in samples if s["anderson_id"]}
     id_col = keys.index("sampleid") if "sampleid" in keys else None

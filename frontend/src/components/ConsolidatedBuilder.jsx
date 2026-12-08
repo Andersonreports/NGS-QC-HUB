@@ -5,6 +5,9 @@ import { Alert, ClientChip, SampleTypeChips, sampleTypeCell, GenderChip, Icon, S
 import { TestTag } from "./SamplePreview";
 import { BuildNavContext } from "../buildNav";
 import { useFileDrop } from "../dropFiles";
+import WetLabInput from "./preprocessing/WetLabInput";
+import Md5Verification from "./preprocessing/Md5Verification";
+import { loadSaved } from "./preprocessing/persist";
 
 /* ---------------------------------------------------------------------------------
  * Workflow 2 — create the consolidated Excel inside the website, stage by stage.
@@ -229,53 +232,83 @@ export function RawStep({ run, onDone, uploadForm }) {
 
 /* ------------------------------------------------------------- Builder dialog */
 
+// The first two steps are the run's Pre-processing workflows (`wf`): the same components and the same
+// saved files as the Pre-processing tab, so work done in either place shows in both.
 const STEPS = [
-  { id: "sample_info", n: 1, label: "Sample Info" },
-  { id: "fastp", n: 2, label: "Sample QC (Fastp)" },
-  { id: "checklist", n: 3, label: "Gender Info" },
-  { id: "hs_metrics", n: 4, label: "BAM QC - HS metrics" },
-  { id: "vcf_qc", n: 5, label: "VCF QC" },
-  { id: "checklist_sheet", n: 6, label: "Checklist" },
-  { id: "review", n: 7, label: "Review & submit" },
+  { id: "wetlab_input", n: 1, label: "Wet Lab Input", icon: "flask", wf: "wetlab-input", Component: WetLabInput },
+  { id: "md5_verification", n: 2, label: "Index Verification – MD5sum", icon: "shield", wf: "md5-verification", Component: Md5Verification },
+  { id: "sample_info", n: 3, label: "Sample Info", icon: "clipboard" },
+  { id: "fastp", n: 4, label: "Sample QC (Fastp)", icon: "activity" },
+  { id: "checklist", n: 5, label: "Gender Info", icon: "users" },
+  { id: "hs_metrics", n: 6, label: "BAM QC - HS metrics", icon: "layers" },
+  { id: "vcf_qc", n: 7, label: "VCF QC", icon: "dna" },
+  { id: "checklist_sheet", n: 8, label: "Checklist", icon: "table" },
+  { id: "review", n: 9, label: "Review & submit", icon: "file" },
 ];
+const PRE_STEPS = STEPS.filter((s) => s.wf);
 
-/** Step bar: white frosted track in the site palette; active tab is a brand-to-sky gradient with a soft glow, done tabs are emerald. */
-function Stepper({ state, step, onStep }) {
-  const doneOf = (s) => (s.id === "review" || s.id === "checklist_sheet" ? state.all_complete : s.id === "vcf_qc" ? (state.vcf || []).some((r) => r.present) : state.stages[s.id].status === "completed");
-  const cur = STEPS.find((s) => s.id === step);
-  const doneCount = STEPS.filter(doneOf).length;
+/** A Pre-processing workflow shown as a builder step. Its files are saved as they are in the
+ *  Pre-processing tab (Save in the sheet viewer); continuing needs no extra save. */
+function PreprocessingStep({ step, runNumber, files, setFiles, continueRef }) {
+  continueRef.current = null;
+  const { Component } = step;
+  return <Component runNumber={runNumber} files={files} setFiles={setFiles} />;
+}
+
+/** Samples that have this stage's data, for the "(n/total)" under the stage name; null = no count shown. */
+function stepCount(state, id) {
+  const total = state.samples?.length || 0;
+  const filled = (v) => v !== null && v !== undefined && String(v).trim() !== "";
+  const n = {
+    sample_info: () => state.sample_info.filter((r) => filled(r.gen_id)).length,
+    fastp: () => state.fastp.filter((r) => filled(r.after?.reads)).length,
+    checklist: () => state.sample_info.filter((r) => filled(r.gender_igv)).length,
+    hs_metrics: () => state.hs.filter((r) => r.present).length,
+    vcf_qc: () => (state.vcf || []).filter((r) => r.present).length,
+  }[id];
+  return n && total ? `${n()}/${total}` : null;
+}
+
+/** Stage timeline: an icon node per stage with its name (and sample count) below, joined by a solid
+ *  line where the stage before is done and a dashed one ahead. The current stage carries a halo. */
+function Stepper({ state, step, onStep, preDone = {} }) {
+  const doneOf = (s) => (s.wf ? !!preDone[s.wf] : s.id === "review" || s.id === "checklist_sheet" ? state.all_complete : s.id === "vcf_qc" ? (state.vcf || []).some((r) => r.present) : state.stages[s.id].status === "completed");
   return (
-    <nav aria-label="Steps" className="flex items-center gap-3 shrink-0 max-w-full">
-      <div className="relative">
-        <ol className="inline-flex items-center gap-1 p-1 rounded-2xl bg-white ring-1 ring-slate-200 shadow-[0_4px_14px_-4px_rgba(15,23,42,0.15)]">
-          {STEPS.map((s) => {
-            const done = doneOf(s);
-            const active = step === s.id;
-            return (
-              <li key={s.id}>
-                <button type="button" onClick={() => onStep(s.id)} aria-current={active ? "step" : undefined} title={`${s.n}. ${s.label}`}
-                  className={`w-8 h-8 rounded-xl text-[13px] font-extrabold grid place-items-center transition-all duration-300
-                    ${active ? "bg-gradient-to-br from-brand-600 to-sky-500 text-white shadow-lg shadow-brand-500/40 scale-105"
-                      : done ? "bg-emerald-50 text-emerald-600 ring-1 ring-emerald-200 hover:bg-emerald-100"
-                      : "text-slate-400 hover:text-brand-700 hover:bg-brand-50"}`}>
-                  {done ? (
-                    <svg viewBox="0 0 20 20" className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round"><path d="M4 10.5l4 4 8-9" /></svg>
-                  ) : s.n}
-                </button>
-              </li>
-            );
-          })}
-        </ol>
-        {/* overall progress hairline */}
-        <span className="absolute left-3 right-3 -bottom-1.5 h-[3px] rounded-full bg-slate-200/80 overflow-hidden" aria-hidden="true">
-          <span className="block h-full rounded-full bg-gradient-to-r from-emerald-400 to-emerald-500 transition-all duration-500" style={{ width: `${(doneCount / STEPS.length) * 100}%` }} />
-        </span>
-      </div>
-      {/* fixed width so changing step names never shifts the bar or the toolbar next to it */}
-      <span className="leading-tight whitespace-nowrap w-[10.5rem] border-l-2 border-brand-500/70 pl-3">
-        <span className="block text-[10px] font-bold uppercase tracking-[0.14em] text-brand-600">Step {cur?.n} <span className="text-slate-300">/</span> {STEPS.length}</span>
-        <span className="block text-[13.5px] font-bold text-slate-900 truncate" title={cur?.label}>{cur?.label}</span>
-      </span>
+    <nav aria-label="Stages" className="basis-full order-last overflow-x-auto">
+      <ol className="flex items-start min-w-[56rem] px-2 pt-1">
+        {STEPS.map((s, i) => {
+          const done = doneOf(s);
+          const active = step === s.id;
+          const count = stepCount(state, s.id);
+          const lit = done || active;
+          return (
+            <li key={s.id} className="relative flex-1 flex flex-col items-center">
+              {/* connector to the next stage: solid once this stage is done, dashed ahead */}
+              {i < STEPS.length - 1 && (
+                <span aria-hidden="true" className={`absolute top-[22px] left-[calc(50%+30px)] right-[calc(-50%+30px)] ${done ? "h-[3px] -mt-px rounded-full bg-teal-700" : "border-t-2 border-dashed border-slate-300"}`} />
+              )}
+              <button type="button" onClick={() => onStep(s.id)} aria-current={active ? "step" : undefined}
+                title={`${s.n}. ${s.label}${done ? " — done" : ""}`}
+                className={`group relative grid place-items-center w-11 h-11 rounded-full transition-all duration-300
+                  ${active ? "bg-teal-50 ring-2 ring-teal-700 shadow-[0_0_0_6px_rgba(15,118,110,0.15)]"
+                    : done ? "bg-white ring-2 ring-teal-700 hover:bg-teal-50"
+                    : "bg-slate-50 ring-2 ring-slate-200 hover:ring-slate-300"}`}>
+                <Icon name={s.icon} size={20} className={lit ? "text-teal-700" : "text-slate-400"} />
+                {done && !active && (
+                  <span className="absolute -right-1 -bottom-1 grid place-items-center w-[18px] h-[18px] rounded-full bg-teal-700 text-white ring-2 ring-white">
+                    <svg viewBox="0 0 20 20" className="w-2.5 h-2.5" fill="none" stroke="currentColor" strokeWidth="3.5" strokeLinecap="round" strokeLinejoin="round"><path d="M4 10.5l4 4 8-9" /></svg>
+                  </span>
+                )}
+              </button>
+              <button type="button" tabIndex={-1} onClick={() => onStep(s.id)}
+                className={`mt-2 px-1 text-center text-xs leading-tight ${active ? "font-bold text-teal-800" : lit ? "font-semibold text-teal-800" : "font-medium text-slate-400"}`}>
+                {s.label}
+                {count && <span className="block mt-0.5 font-semibold tabular-nums">({count})</span>}
+              </button>
+            </li>
+          );
+        })}
+      </ol>
     </nav>
   );
 }
@@ -287,13 +320,24 @@ export function ConsolidatedBuilder({ runNumber, onClose, onSubmitted, fs = fals
   const [working, setWorking] = useState(false);
   // The active stage puts its "save, check and finish this stage" routine here.
   const continueRef = useRef(null);
+  // Files of the Pre-processing steps, per workflow (loaded from what is saved for the run).
+  const [pre, setPre] = useState({});
+  const preDone = Object.fromEntries(PRE_STEPS.map((s) => [s.wf, (pre[s.wf] || []).some((f) => f.persisted)]));
+  const setPreFiles = (wf) => (updater) =>
+    setPre((cur) => ({ ...cur, [wf]: typeof updater === "function" ? updater(cur[wf] || []) : updater }));
 
   useEffect(() => {
-    api.consolidated.get(runNumber).then((st) => {
+    Promise.all([
+      api.consolidated.get(runNumber),
+      Promise.all(PRE_STEPS.map((s) => loadSaved(runNumber, s.wf).catch(() => []))),
+    ]).then(([st, saved]) => {
       setState(st);
-      // Resume at the first stage that still needs work.
+      setPre(Object.fromEntries(PRE_STEPS.map((s, i) => [s.wf, saved[i]])));
+      // Resume at the first stage that still needs work. The Pre-processing steps come first while
+      // the build itself has not started; once Sample Info is done they never pull the user back.
+      const preNext = st.stages.sample_info.status !== "completed" && PRE_STEPS.find((s, i) => !saved[i].some((f) => f.persisted));
       const next = ["sample_info", "fastp", "checklist", "hs_metrics"].find((id) => st.stages[id].status !== "completed");
-      setStep(next || "review");
+      setStep(preNext ? preNext.id : next || "review");
     }).catch((e) => setLoadError(e.message));
   }, [runNumber]);
 
@@ -321,7 +365,7 @@ export function ConsolidatedBuilder({ runNumber, onClose, onSubmitted, fs = fals
           <h2 className={`text-lg font-bold text-slate-900`}>Build consolidated Excel <span className={`font-mono text-brand-700`}>· {runNumber}</span></h2>
           {state && <p className={`text-xs truncate text-slate-500`}>{state.standard_al.filename} · {state.standard_al.sample_count} samples · progress is saved automatically</p>}
         </div>
-        {state && <Stepper state={state} step={step} onStep={goTo} fs={fs} />}
+        {state && <Stepper state={state} step={step} onStep={goTo} preDone={preDone} />}
         {fsToolbar && <div className="shrink-0">{fsToolbar}</div>}
       </header>
 
@@ -337,6 +381,9 @@ export function ConsolidatedBuilder({ runNumber, onClose, onSubmitted, fs = fals
                 {!state.editable && (
                   <div className="mb-4"><ReopenBanner runNumber={runNumber} setState={setState} setStep={setStep} /></div>
                 )}
+                {PRE_STEPS.filter((s) => s.id === step).map((s) => (
+                  <PreprocessingStep key={s.id} step={s} runNumber={runNumber} files={pre[s.wf] || []} setFiles={setPreFiles(s.wf)} continueRef={continueRef} />
+                ))}
                 {step === "sample_info" && <SampleInfoStage {...stageProps} />}
                 {step === "fastp" && <FastpStage {...stageProps} />}
                 {step === "checklist" && <ChecklistStage {...stageProps} />}
@@ -354,7 +401,7 @@ export function ConsolidatedBuilder({ runNumber, onClose, onSubmitted, fs = fals
               <span className="text-sm font-semibold text-brand-700 hidden sm:inline">Step {idx + 1} of {STEPS.length}</span>
               <button className="btn-primary min-w-[11rem]" disabled={working} onClick={saveAndContinue}>
                 {working ? <Spinner /> : null}
-                {working ? "Checking…" : state.editable ? (STEPS[idx + 1]?.id === "review" ? "Save & review" : "Save & continue") : "Next"}
+                {working ? "Checking…" : STEPS[idx]?.wf ? "Continue" : state.editable ? (STEPS[idx + 1]?.id === "review" ? "Save & review" : "Save & continue") : "Next"}
                 {!working && <span aria-hidden="true">→</span>}
               </button>
             </footer>
@@ -698,7 +745,7 @@ function SampleInfoStage({ state, setState, runNumber, continueRef }) {
   ];
 
   return (
-    <StageShell ctl={ctl} title="1. Sample Info">
+    <StageShell ctl={ctl} title="3. Sample Info">
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600">
         <span className="text-sm text-slate-900"><b className="text-base tabular-nums">{total}</b> samples</span>
         <span className="h-4 w-px bg-slate-300" />
@@ -1317,8 +1364,8 @@ Save and move to the next stage anyway? You can come back to add the remaining H
   };
 
   return (
-    <StageShell ctl={ctl} title="2. Primary QC (Fastp)">
-      {noGen && <Alert kind="warn">Go back to step 1 and add the Gen_IDs first — fastp files are matched to samples by Gen_ID.</Alert>}
+    <StageShell ctl={ctl} title="4. Primary QC (Fastp)">
+      {noGen && <Alert kind="warn">Go back to step 3 (Sample Info) and add the Gen_IDs first — fastp files are matched to samples by Gen_ID.</Alert>}
       <FastpHtmlPanel state={state} setState={setState} runNumber={runNumber} ctl={ctl} canEdit={canEdit} />
       {!hasData && !manual && !dirty ? (
         <>
@@ -1467,7 +1514,7 @@ function ChecklistStage({ state, setState, runNumber, continueRef }) {
   );
 
   return (
-    <StageShell ctl={ctl} title="3. Gender Info">
+    <StageShell ctl={ctl} title="5. Gender Info">
       {blocked.length > 0 && (
         <Alert kind="warn">
           Finish {blocked.map((id) => state.stages[id].title).join(" and ")} first — the checklist is built from {blocked.length > 1 ? "them" : "it"}.
@@ -1557,7 +1604,7 @@ function HsStage({ state, setState, runNumber, continueRef }) {
   );
 
   return (
-    <StageShell ctl={ctl} title="4. BAM QC - HS metrics">
+    <StageShell ctl={ctl} title="6. BAM QC - HS metrics">
       {qcr.dialog}
       {have > 0 && mode === null && qcr.bar}
       {mode === "manual" && <HsManual state={state} busy={ctl.busy === "save"} onSave={saveRows} onClose={() => setMode(null)} />}
@@ -1720,7 +1767,7 @@ function VcfQcStage({ state, setState, runNumber, continueRef }) {
   const upload = (list) => run("upload", async () => {
     const r = await api.consolidated.uploadVcf(runNumber, list);
     setState(r.state);
-    setNotes([`${r.added} file${r.added === 1 ? "" : "s"} read — ${r.state.vcf.filter((x) => x.present).length} of ${r.state.vcf.length} samples matched.`, ...r.notes]);
+    setNotes([`${r.added} sample summar${r.added === 1 ? "y" : "ies"} read —${r.state.vcf.filter((x) => x.present).length} of ${r.state.vcf.length} samples matched.`, ...r.notes]);
   });
   const remove = (name) => run("remove", async () => {
     if (!name && !window.confirm("Remove every uploaded VCF summary file?")) return;
@@ -1736,8 +1783,8 @@ function VcfQcStage({ state, setState, runNumber, continueRef }) {
     <section className="stage-shell space-y-3">
       <div className="border-b border-slate-200 pb-2 flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h3 className="text-lg font-bold text-slate-900 leading-tight">5. VCF QC</h3>
-          <p className="text-sm text-slate-500 mt-0.5 max-w-3xl">Upload the <span className="font-mono text-xs">&lt;Gen_ID&gt;_variant_summary_averages.txt</span> files — each is matched to its sample by the Gen_ID in the file name. Optional: samples without a file stay blank.</p>
+          <h3 className="text-lg font-bold text-slate-900 leading-tight">7. VCF QC</h3>
+          <p className="text-sm text-slate-500 mt-0.5 max-w-3xl">Upload the <span className="font-mono text-xs">&lt;Gen_ID&gt;_variant_summary_averages.txt</span> files — each is matched to its sample by the Gen_ID in the file name — or one combined <span className="font-mono text-xs">.tsv</span>/<span className="font-mono text-xs">.csv</span> table with a row per sample (<span className="font-mono text-xs">sample, total_records, alt_variants, vcf_bytes, bam_bytes</span>). Optional: samples without data stay blank.</p>
         </div>
         <div className="flex items-center gap-2">
           <span className={`text-xs font-semibold ${have === rows.length && have > 0 ? "text-emerald-700" : "text-slate-700"}`}>{have} of {rows.length} samples matched</span>
@@ -1753,9 +1800,9 @@ function VcfQcStage({ state, setState, runNumber, continueRef }) {
       )}
       {!locked && (
         <div className="max-w-xl mx-auto w-full">
-          <DropZone compact multiple accept=".txt" busy={busy === "upload"}
+          <DropZone compact multiple accept=".txt,.tsv,.csv" busy={busy === "upload"}
             title={files.length ? "Add more VCF summary files" : "Upload VCF summary files"}
-            hint="Text (.txt) files. Earlier files are kept." onFiles={upload} />
+            hint="Per-sample .txt files, or a combined .tsv / .csv table. Earlier files are kept." onFiles={upload} />
         </div>
       )}
 
@@ -1922,7 +1969,7 @@ function ChecklistSheetStage({ state, setState, runNumber, continueRef }) {
   return (
     <section className="stage-shell space-y-3">
       <div className="border-b border-slate-200 pb-2 flex flex-wrap items-center gap-3">
-        <h3 className="text-lg font-bold text-slate-900 leading-tight">6. Checklist</h3>
+        <h3 className="text-lg font-bold text-slate-900 leading-tight">8. Checklist</h3>
         {state.editable && state.all_complete && !editing && (
           <button className="btn-ghost !py-1 !px-3 text-xs ml-auto" onClick={() => setEditing(true)}><Icon name="notepadPen" size={14} /> Edit</button>
         )}
