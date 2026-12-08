@@ -271,16 +271,31 @@ function stepCount(state, id) {
 
 /** Stage timeline: an icon node per stage with its name (and sample count) below, joined by a solid
  *  line where the stage before is done and a dashed one ahead. The current stage carries a halo. */
+/** "done" (green), "partial" (amber: some samples still missing) or "todo" (grey) for one step. */
+function stepStatus(state, s, preDone) {
+  const submitted = !state.editable; // the consolidated Excel has been submitted (or the run moved on)
+  if (s.wf) return preDone[s.wf] ? "done" : "todo";
+  // Checklist and Review & submit are finished only by submitting the consolidated Excel.
+  if (s.id === "checklist_sheet" || s.id === "review") return submitted ? "done" : "todo";
+  if (s.id === "vcf_qc") { // optional: done when every sample has data, or once submitted with what it has
+    const have = (state.vcf || []).filter((r) => r.present).length;
+    return have && (have === (state.vcf || []).length || submitted) ? "done" : have ? "partial" : "todo";
+  }
+  const st = state.stages[s.id];
+  if (st.status === "completed") return st.partial ? "partial" : "done"; // Fastp finished with samples still to come
+  return "todo";
+}
+
 function Stepper({ state, step, onStep, preDone = {} }) {
-  const doneOf = (s) => (s.wf ? !!preDone[s.wf] : s.id === "review" || s.id === "checklist_sheet" ? state.all_complete : s.id === "vcf_qc" ? (state.vcf || []).some((r) => r.present) : state.stages[s.id].status === "completed");
   return (
     <nav aria-label="Stages" className="basis-full order-last overflow-x-auto">
       <ol className="flex items-start min-w-[56rem] px-2 pt-1">
         {STEPS.map((s, i) => {
-          const done = doneOf(s);
+          const status = stepStatus(state, s, preDone);
+          const done = status === "done";
+          const partial = status === "partial";
           const active = step === s.id;
           const count = stepCount(state, s.id);
-          const lit = done || active;
           return (
             <li key={s.id} className="relative flex-1 flex flex-col items-center">
               {/* connector to the next stage: solid once this stage is done, dashed ahead */}
@@ -288,20 +303,24 @@ function Stepper({ state, step, onStep, preDone = {} }) {
                 <span aria-hidden="true" className={`absolute top-[22px] left-[calc(50%+30px)] right-[calc(-50%+30px)] ${done ? "h-[3px] -mt-px rounded-full bg-teal-700" : "border-t-2 border-dashed border-slate-300"}`} />
               )}
               <button type="button" onClick={() => onStep(s.id)} aria-current={active ? "step" : undefined}
-                title={`${s.n}. ${s.label}${done ? " — done" : ""}`}
+                title={`${s.n}. ${s.label}${done ? " — done" : partial ? " — partly done (some samples still missing)" : ""}`}
                 className={`group relative grid place-items-center w-11 h-11 rounded-full transition-all duration-300
-                  ${active ? "bg-teal-50 ring-2 ring-teal-700 shadow-[0_0_0_6px_rgba(15,118,110,0.15)]"
+                  ${active ? `bg-white ring-2 shadow-[0_0_0_6px_rgba(15,118,110,0.15)] ${done ? "ring-teal-700" : partial ? "ring-amber-500" : "ring-slate-500"}`
                     : done ? "bg-white ring-2 ring-teal-700 hover:bg-teal-50"
+                    : partial ? "bg-amber-50 ring-2 ring-amber-400 hover:bg-amber-100"
                     : "bg-slate-50 ring-2 ring-slate-200 hover:ring-slate-300"}`}>
-                <Icon name={s.icon} size={20} className={lit ? "text-teal-700" : "text-slate-400"} />
-                {done && !active && (
+                <Icon name={s.icon} size={20} className={done ? "text-teal-700" : partial ? "text-amber-600" : active ? "text-slate-700" : "text-slate-400"} />
+                {done && (
                   <span className="absolute -right-1 -bottom-1 grid place-items-center w-[18px] h-[18px] rounded-full bg-teal-700 text-white ring-2 ring-white">
                     <svg viewBox="0 0 20 20" className="w-2.5 h-2.5" fill="none" stroke="currentColor" strokeWidth="3.5" strokeLinecap="round" strokeLinejoin="round"><path d="M4 10.5l4 4 8-9" /></svg>
                   </span>
                 )}
+                {partial && (
+                  <span className="absolute -right-1 -bottom-1 grid place-items-center w-[18px] h-[18px] rounded-full bg-amber-500 text-white text-[11px] font-black leading-none ring-2 ring-white">!</span>
+                )}
               </button>
               <button type="button" tabIndex={-1} onClick={() => onStep(s.id)}
-                className={`mt-2 px-1 text-center text-xs leading-tight ${active ? "font-bold text-teal-800" : lit ? "font-semibold text-teal-800" : "font-medium text-slate-400"}`}>
+                className={`mt-2 px-1 text-center text-xs leading-tight ${active ? "font-bold" : done || partial ? "font-semibold" : "font-medium"} ${done ? "text-teal-800" : partial ? "text-amber-700" : active ? "text-slate-800" : "text-slate-400"}`}>
                 {s.label}
                 {count && <span className="block mt-0.5 font-semibold tabular-nums">({count})</span>}
               </button>
