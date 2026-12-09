@@ -184,6 +184,13 @@ export const api = {
   },
   ppDelete: (run, wf, name) =>
     request(`/api/preprocessing/${encodeURIComponent(run)}/${wf}/files/${encodeURIComponent(name)}`, { method: "DELETE" }),
+  ppXlsx: async (sheets) => {
+    const res = await fetch(`${BASE}/api/preprocessing/xlsx`, {
+      method: "POST", headers: { ...authHeaders(), "Content-Type": "application/json" }, body: JSON.stringify({ sheets }),
+    });
+    if (!res.ok) throw new Error("Could not create the Excel file.");
+    return res.blob();
+  },
   ppFileUrl: (run, wf, name) => `${BASE}/api/preprocessing/${encodeURIComponent(run)}/${wf}/files/${encodeURIComponent(name)}`,
 
   listRuns: () => request("/api/runs"),

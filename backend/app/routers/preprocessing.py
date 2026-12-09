@@ -1,12 +1,17 @@
 """Saved pre-processing files, kept per run and per workflow in the organization's upload
 folder: uploads/preprocessing/<run>/<workflow>/<file>. Saving a file with the same name
 replaces it, so the saved copy is always the latest edited version."""
+import io
 import re
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import List
 
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
+import openpyxl
+from fastapi import APIRouter, Depends, File, HTTPException, Response, UploadFile, status
 from fastapi.responses import FileResponse
+from openpyxl.styles import Font, PatternFill
+from pydantic import BaseModel
 
 from .. import config, models
 from ..deps import get_current_user
@@ -39,6 +44,45 @@ def _safe_name(name: str) -> str:
 def _info(p: Path) -> dict:
     st = p.stat()
     return {"name": p.name, "size": st.st_size, "saved_at": datetime.fromtimestamp(st.st_mtime, timezone.utc).isoformat()}
+
+
+class _Sheet(BaseModel):
+    name: str = "Sheet1"
+    rows: List[List[str]]
+
+
+class XlsxBody(BaseModel):
+    sheets: List[_Sheet]
+
+
+MAX_CELLS = 2_000_000
+STATUS_COLUMNS = {"md5status", "indexstatus"}
+_OK = (PatternFill("solid", fgColor="C6EFCE"), Font(bold=True, color="006100"))
+_BAD = (PatternFill("solid", fgColor="FFC7CE"), Font(bold=True, color="9C0006"))
+
+
+@router.post("/xlsx")
+def to_xlsx(body: XlsxBody, _user: models.User = Depends(get_current_user)):
+    """The viewer's table as .xlsx; md5_status / index_status cells coloured (OK green, anything else red)."""
+    if sum(len(r) for s in body.sheets for r in s.rows) > MAX_CELLS:
+        raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "Sheet is too large to export")
+    wb = openpyxl.Workbook()
+    wb.remove(wb.active)
+    for i, sh in enumerate(body.sheets or [_Sheet(rows=[])]):
+        name = re.sub(r"[\[\]:*?/\\]", "_", sh.name or "")[:31] or f"Sheet{i + 1}"
+        ws = wb.create_sheet(name if name not in wb.sheetnames else f"Sheet{i + 1}")
+        head = [re.sub(r"[^a-z0-9]", "", (c or "").lower()) for c in (sh.rows[0] if sh.rows else [])]
+        status_cols = {j for j, k in enumerate(head) if k in STATUS_COLUMNS}
+        for r, row in enumerate(sh.rows, 1):
+            for c, val in enumerate(row, 1):
+                cell = ws.cell(r, c, val)
+                if r == 1:
+                    cell.font = Font(bold=True)
+                elif c - 1 in status_cols and (val or "").strip():
+                    cell.fill, cell.font = _OK if val.strip().upper() == "OK" else _BAD
+    buf = io.BytesIO()
+    wb.save(buf)
+    return Response(buf.getvalue(), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
 
 
 @router.get("/status")

@@ -17,6 +17,7 @@ from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
 
 import openpyxl
+from openpyxl.styles import Font, PatternFill
 
 from .sheet_ingest import _name_key, read_sample_metrics
 
@@ -695,6 +696,47 @@ def sample_overall(fastp_res, hs_res, hs_rules: bool, has_hs: bool, vcf_res, trf
     return "FAIL" if fail else ("PENDING" if pend else "PASS")
 
 
+_STATUS_STYLE = {  # Excel's standard Good / Bad cell colours
+    "PASS": (PatternFill("solid", fgColor="C6EFCE"), Font(name="Arial", size=10, bold=True, color="006100")),
+    "FAIL": (PatternFill("solid", fgColor="FFC7CE"), Font(name="Arial", size=10, bold=True, color="9C0006")),
+}
+
+
+def checklist_status(fastp_res, hs_res, hs_rules: bool, has_hs: bool, hs_manual, vcf_res, vcf_rules: bool,
+                     has_vcf: bool, trf, igv) -> str:
+    """Checklist sheet Status: PASS only when Fastp, Gender, HS metrics and VCF QC all passed, else
+    "FAIL – <stages>". Missing data counts as a failure. A Pass/Fail typed by hand in the HS metrics
+    table wins over its rule; HS / VCF are judged only when they have rules (or a hand-typed status)."""
+    failed = []
+    if fastp_res is None:
+        failed.append("Fastp (missing)")
+    elif fastp_res.get("pass") is None:
+        failed.append("Fastp (undefined)")
+    elif fastp_res["pass"] is False:
+        failed.append("Fastp")
+    g = gender_status(trf, igv)
+    if g == "Mismatch":
+        failed.append("Gender")
+    elif g == "Pending":
+        failed.append("Gender (missing)")
+    manual = str(hs_manual or "").strip().lower()
+    if "fail" in manual:
+        failed.append("HS metrics")
+    elif "pass" in manual:
+        pass
+    elif hs_rules:
+        if not has_hs or (hs_res and hs_res["key"] == "incomplete"):
+            failed.append("HS metrics (missing)")
+        elif hs_res and hs_res["key"] == "fail":
+            failed.append("HS metrics")
+    if vcf_rules:
+        if not has_vcf or (vcf_res and vcf_res["key"] == "incomplete"):
+            failed.append("VCF QC (missing)")
+        elif vcf_res and vcf_res["key"] == "fail":
+            failed.append("VCF QC")
+    return "FAIL – " + ", ".join(failed) if failed else "PASS"
+
+
 def checklist_rows(ordered: list[dict], info: dict, fastp: dict, hs: dict, tat: dict,
                    review: dict | None = None) -> list[list]:
     """Checklist values per sample (no formulas in the reference; every value is a copy)."""
@@ -758,7 +800,8 @@ def build_workbook(standard_al_path: str, ordered: list[dict], info: dict, fastp
                    only_sheets: list[str] | None = None, review: dict | None = None, vcf: dict | None = None,
                    fastp_status: dict | None = None, fastp_reason: dict | None = None,
                    fastp_review: dict | None = None, hs_notes: dict | None = None,
-                   hs_qc: dict | None = None, vcf_qc: dict | None = None, hs_rules: bool = False):
+                   hs_qc: dict | None = None, vcf_qc: dict | None = None, hs_rules: bool = False,
+                   vcf_rules: bool = False):
     """Returns (xlsx bytes, preview dict, formula_values dict).
     `only_sheets` (a subset of SHEET_NAMES) builds a partial workbook for the per-stage downloads:
     missing values are left blank instead of being required."""
@@ -923,13 +966,25 @@ def build_workbook(standard_al_path: str, ordered: list[dict], info: dict, fastp
     t = tpl["Checklist"]
     ws = wb.create_sheet("Checklist")
     _copy_sheet_skeleton(t, ws, 1, 2, 15)
-    for c, h in ((16, "Status"), (17, "Review")):
+    # Sheet order: ... 20X, Status, ITDose status, Repeat Expansion, Review (Status moved before ITDose).
+    w_itdose, w_repeat = t.column_dimensions["N"].width, t.column_dimensions["O"].width
+    heads = [(14, "Status", 34), (15, t.cell(1, 14).value, w_itdose), (16, t.cell(1, 15).value, w_repeat), (17, "Review", 30)]
+    for c, h, w in heads:
         _copy_style(t.cell(1, 15), ws.cell(1, c, h))
-        ws.column_dimensions[ws.cell(1, c).column_letter].width = 16 if c == 16 else 30
-    for r_i, row in enumerate(checklist_rows(ordered, info, fastp, hs, tat, review), 2):
+        ws.column_dimensions[ws.cell(1, c).column_letter].width = w
+    for r_i, (s, row) in enumerate(zip(ordered, checklist_rows(ordered, info, fastp, hs, tat, review)), 2):
+        if fastp_status is not None:  # the sheet's Status covers every stage; the Gender views keep Match/Mismatch
+            sid, v = s["sample_id"], info.get(s["sample_id"]) or {}
+            row[15] = checklist_status(
+                fastp_status.get(sid), (hs_qc or {}).get(sid), hs_rules, bool(hs.get(sid)),
+                ((hs_notes or {}).get(sid) or {}).get("status"), (vcf_qc or {}).get(sid), vcf_rules,
+                bool((vcf or {}).get(sid)), v.get("gender_trf"), v.get("gender_igv"))
+        row = row[:13] + [row[15], row[13], row[14], row[16]]
         for c, val in enumerate(row, 1):
             cell = ws.cell(r_i, c, val)
             _copy_style(t.cell(2, min(c, 15)), cell, plain_fill=True)
+            if c == 14 and isinstance(val, str) and val[:4] in ("PASS", "FAIL"):
+                cell.fill, cell.font = _STATUS_STYLE[val[:4]]
 
     if only_sheets is not None:
         for n in list(wb.sheetnames):

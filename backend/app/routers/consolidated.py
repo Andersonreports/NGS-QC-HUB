@@ -313,7 +313,7 @@ def _generate(run: models.Run, d: models.ConsolidatedDraft):
         al.get("run_label"), al.get("platform"), run.run_number,
         review=data["review"], vcf=data["vcf"],
         fastp_status=fastp_status, fastp_reason=fastp_reason, fastp_review=data["fastp_review"],
-        hs_notes=data["hs_notes"], hs_qc=hs_qc, vcf_qc=vcf_qc, hs_rules=bool(hs_cfg),
+        hs_notes=data["hs_notes"], hs_qc=hs_qc, vcf_qc=vcf_qc, hs_rules=bool(hs_cfg), vcf_rules=bool(vcf_cfg),
     )
     problems = C.validate_generated(xlsx, ordered, frozenset(s["sample_id"] for s in ordered if not data["fastp"].get(s["sample_id"])))
     if problems:
@@ -1173,7 +1173,7 @@ def download_stage(run_number: str, stage: str, with_previous: bool = False,
         al.get("run_label"), al.get("platform"), run.run_number,
         only_sheets=[_STAGE_SHEETS[x] for x in stages], review=data["review"], vcf=data["vcf"],
         fastp_status=fastp_status, fastp_reason=fastp_reason, fastp_review=data["fastp_review"],
-        hs_notes=data["hs_notes"], hs_qc=hs_qc, vcf_qc=vcf_qc, hs_rules=bool(hs_cfg),
+        hs_notes=data["hs_notes"], hs_qc=hs_qc, vcf_qc=vcf_qc, hs_rules=bool(hs_cfg), vcf_rules=bool(vcf_cfg),
     )
     suffix = f"{stage}_with_previous" if with_previous else stage
     return Response(xlsx, media_type=XLSX_TYPE,

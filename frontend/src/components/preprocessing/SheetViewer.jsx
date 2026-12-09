@@ -35,8 +35,12 @@ const colName = (i) => {
 };
 
 /** Spreadsheet-style viewer for an uploaded file with edit, full screen and clear-data actions.
- * `sheets` is the file's current (possibly edited) data; `onChange(sheets)` persists edits. */
-export default function SheetViewer({ name, sheets: saved, persisted, saveState, savedAt, onSave, onRemove }) {
+ * `sheets` is the file's current (possibly edited) data; `onChange(sheets)` persists edits.
+ * `columns(headerRow, width)` optionally picks which column indexes to show (edits still go to the full rows).
+ * `cellTone(header, value)` optionally returns extra classes for a data cell (e.g. status colours).
+ * `onDownload(sheets)` replaces the built-in (unstyled) download.
+ * `cellOptions(header)` optionally returns the allowed values of a column, edited with a dropdown. */
+export default function SheetViewer({ name, sheets: saved, persisted, saveState, savedAt, onSave, onRemove, columns, cellTone, onDownload, cellOptions }) {
   const [draft, setDraft] = useState(saved);
   const sheets = draft;
   const edited = draft !== saved;
@@ -49,6 +53,7 @@ export default function SheetViewer({ name, sheets: saved, persisted, saveState,
   const sheet = sheets[Math.min(tab, sheets.length - 1)];
   const rows = sheet?.rows || [];
   const width = Math.max(1, ...rows.map((r) => r.length));
+  const cols = columns ? columns(rows[0] || [], width) : Array.from({ length: width }, (_, c) => c);
 
   // Full screen = the page's real fullscreen mode (hides browser chrome), with a fixed
   // overlay rendered at <body> as the fallback. Esc exits either way.
@@ -83,6 +88,7 @@ export default function SheetViewer({ name, sheets: saved, persisted, saveState,
   };
   const discard = () => setDraft(saved);
   const download = () => {
+    if (onDownload) return onDownload(sheets).catch((e) => setErr(e.message || "Could not download."));
     const wb = XLSX.utils.book_new();
     sheets.forEach((s) => XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(s.rows), s.name.slice(0, 31)));
     XLSX.writeFile(wb, name.replace(/\.(csv|tsv|xls)$/i, "") + (/\.xlsx$/i.test(name) ? "" : ".xlsx"));
@@ -94,7 +100,7 @@ export default function SheetViewer({ name, sheets: saved, persisted, saveState,
     <div ref={fsEl} className={full ? "fixed inset-0 z-[1000] bg-white flex flex-col p-4 gap-3" : "rounded-xl border border-slate-200 bg-white flex flex-col"}>
       <div className={`flex flex-wrap items-center gap-2 ${full ? "" : "px-3 py-2 border-b border-slate-100 bg-slate-50/70 rounded-t-xl"}`}>
         <span className="text-sm font-semibold text-slate-800 truncate mr-auto">
-          {name} <span className="font-normal text-slate-500">· {Math.max(0, rows.length - 1)} rows × {width} cols</span>
+          {name} <span className="font-normal text-slate-500">· {Math.max(0, rows.length - 1)} rows × {cols.length} cols</span>
         </span>
         <button className={`${btn} ${editing ? "bg-brand-600 border-brand-600 text-white" : "border-slate-300 text-slate-700 hover:bg-slate-100"}`} onClick={() => setEditing((v) => !v)}>
           {editing ? "Done editing" : "Edit"}
@@ -133,11 +139,11 @@ export default function SheetViewer({ name, sheets: saved, persisted, saveState,
           <thead className="sticky top-0 z-10">
             <tr>
               <th className="w-10 bg-slate-100 border border-slate-200" />
-              {Array.from({ length: width }, (_, c) => (
+              {cols.map((c, k) => (
                 <th key={c} className="bg-slate-100 border border-slate-200 px-2 py-1 font-semibold text-slate-500 min-w-[7rem]">
                   <span className="inline-flex items-center gap-1">
-                    {colName(c)}
-                    {editing && (
+                    {colName(k)}
+                    {editing && !columns && (
                       <button className="text-slate-400 hover:text-rose-600" title="Delete column" onClick={() => delCol(c)}>
                         <Icon name="x" size={11} />
                       </button>
@@ -150,7 +156,7 @@ export default function SheetViewer({ name, sheets: saved, persisted, saveState,
           <tbody>
             {rows.length === 0 && (
               <tr>
-                <td className="px-3 py-6 text-slate-500" colSpan={width + 1}>This sheet has no data.</td>
+                <td className="px-3 py-6 text-slate-500" colSpan={cols.length + 1}>This sheet has no data.</td>
               </tr>
             )}
             {rows.map((row, r) => (
@@ -164,15 +170,24 @@ export default function SheetViewer({ name, sheets: saved, persisted, saveState,
                     r + 1
                   )}
                 </td>
-                {Array.from({ length: width }, (_, c) => (
+                {cols.map((c) => {
+                  const opts = editing && r > 0 && cellOptions?.(rows[0]?.[c]);
+                  const cur = row[c] ?? "";
+                  return (
                   <td key={c} className="border border-slate-200 p-0 whitespace-nowrap">
-                    {editing ? (
+                    {opts ? (
+                      <select className={`w-full min-w-[7rem] px-1.5 py-1 outline-none focus:ring-1 focus:ring-brand-400 ${cellTone?.(rows[0]?.[c], cur) || "bg-transparent"}`}
+                        value={cur} onChange={(e) => setCell(r, c, e.target.value)}>
+                        {["", ...opts, ...(cur && !opts.includes(cur) ? [cur] : [])].map((o) => <option key={o} value={o}>{o || "—"}</option>)}
+                      </select>
+                    ) : editing ? (
                       <input className="w-full min-w-[7rem] px-2 py-1 bg-transparent outline-none focus:bg-amber-50 focus:ring-1 focus:ring-brand-400" value={row[c] ?? ""} onChange={(e) => setCell(r, c, e.target.value)} />
                     ) : (
-                      <span className="block px-2 py-1">{row[c] ?? ""}</span>
+                      <span className={`block px-2 py-1 ${(r > 0 && cellTone?.(rows[0]?.[c], row[c])) || ""}`}>{row[c] ?? ""}</span>
                     )}
                   </td>
-                ))}
+                  );
+                })}
               </tr>
             ))}
           </tbody>
