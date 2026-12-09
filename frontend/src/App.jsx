@@ -294,7 +294,6 @@ export default function App() {
   const tabs = [
     ...(OVERVIEW_ROLES.includes(effUser.role) ? [{ id: "overview", label: "Dashboard", icon: "flask" }] : []),
     { id: "work", label: "My work", badge: pendingCount, icon: "clock" },
-    ...(effUser.role !== "wetlab" ? [{ id: "preprocessing", label: "Pre-processing", icon: "dna" }] : []),
     ...(effUser.role === "primary_team" ? [{ id: "build", label: "Build QC info", icon: "layers" }] : []),
     ...(effUser.role !== "wetlab"
       ? [
@@ -359,8 +358,6 @@ export default function App() {
             onChanged={afterChange}
             pushToast={pushToast}
           />
-        ) : tab === "preprocessing" && effUser.role !== "wetlab" ? (
-          <Preprocessing runs={runs} />
         ) : tab === "build" && effUser.role === "primary_team" ? (
           <BuildExcel refreshKey={refreshKey} autoOpenRun={buildRun} onAutoOpened={() => setBuildRun(null)} onSubmitted={() => afterChange("Consolidated Excel submitted for review.")} />
         ) : tab === "analysis" && effUser.role !== "wetlab" ? (

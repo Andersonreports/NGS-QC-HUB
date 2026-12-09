@@ -250,7 +250,8 @@ def read_sample_metrics(file_path: str) -> dict:
             if start is not None and start > 0:
                 label_col = next(j for j, c in enumerate(rows[start][:3]) if c is not None and _name_key(c) == "genomesize")
                 ids_row = rows[start - 1]
-                metric_rows = [r for r in rows[start:] if label_col < len(r) and _cell_value(r[label_col]) is not None]
+                metric_rows = [r for r in rows[start:] if label_col < len(r) and _cell_value(r[label_col]) is not None
+                               and _name_key(r[label_col]) not in ("status", "review")]
                 hs_metrics = [str(r[label_col]).strip() for r in metric_rows]
                 for j, sid in enumerate(ids_row):
                     sid = _cell_value(sid)

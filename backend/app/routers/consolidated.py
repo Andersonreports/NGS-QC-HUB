@@ -298,10 +298,22 @@ def _generate(run: models.Run, d: models.ConsolidatedDraft):
     _require_complete(al, data)
     # Every sample stays in the workbook; those whose Fastp data has not arrived yet are left blank there.
     ordered = C.ordered_samples(al["samples"], data["sample_info"])
+    fp_analysis = data.get("fastp_analysis") or "exome"
+    fp_cfg = FT.load(fp_analysis)
+    hs_cfg, vcf_cfg = QR.load("hs_metrics"), QR.load("vcf_qc")
+    fastp_status = {s["sample_id"]: FT.evaluate(fp_cfg, (data["fastp"].get(s["sample_id"]) or {}).get("after") or {})
+                   for s in ordered}
+    fastp_reason = {s["sample_id"]: FT.explain(fp_cfg, (data["fastp"].get(s["sample_id"]) or {}).get("after") or {},
+                                                fastp_status.get(s["sample_id"]))
+                   for s in ordered}
+    hs_qc = {s["sample_id"]: QR.evaluate(hs_cfg, data["hs"].get(s["sample_id"])) for s in ordered}
+    vcf_qc = {s["sample_id"]: QR.evaluate(vcf_cfg, data["vcf"].get(s["sample_id"])) for s in ordered}
     xlsx, preview, _ = C.build_workbook(
         d.standard_al_path, ordered, data["sample_info"], data["fastp"], data["hs"], data["tat"],
         al.get("run_label"), al.get("platform"), run.run_number,
         review=data["review"], vcf=data["vcf"],
+        fastp_status=fastp_status, fastp_reason=fastp_reason, fastp_review=data["fastp_review"],
+        hs_notes=data["hs_notes"], hs_qc=hs_qc, vcf_qc=vcf_qc, hs_rules=bool(hs_cfg),
     )
     problems = C.validate_generated(xlsx, ordered, frozenset(s["sample_id"] for s in ordered if not data["fastp"].get(s["sample_id"])))
     if problems:
@@ -892,9 +904,12 @@ def download_vcf(run_number: str, db: Session = Depends(get_db), user: models.Us
     if not data["vcf"]:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "No VCF summary has been matched to a sample yet")
     ordered = C.ordered_samples(al["samples"], data["sample_info"])
+    vcf_cfg = QR.load("vcf_qc")
+    vcf_qc = {s["sample_id"]: QR.evaluate(vcf_cfg, data["vcf"].get(s["sample_id"])) for s in ordered}
     xlsx, _, _ = C.build_workbook(
         d.standard_al_path, ordered, data["sample_info"], data["fastp"], data["hs"], data["tat"],
-        al.get("run_label"), al.get("platform"), run.run_number, only_sheets=["VCF QC"], vcf=data["vcf"])
+        al.get("run_label"), al.get("platform"), run.run_number, only_sheets=["VCF QC"], vcf=data["vcf"],
+        vcf_qc=vcf_qc)
     return Response(xlsx, media_type=XLSX_TYPE,
                     headers={"Content-Disposition": f'attachment; filename="{run.run_number}_VCF_QC.xlsx"'})
 
@@ -1143,10 +1158,22 @@ def download_stage(run_number: str, stage: str, with_previous: bool = False,
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "There is no data in this stage yet")
     stages = C.STAGE_IDS[: C.STAGE_IDS.index(stage) + 1] if with_previous else [stage]
     ordered = C.ordered_samples(al["samples"], data["sample_info"])
+    fp_analysis = data.get("fastp_analysis") or "exome"
+    fp_cfg = FT.load(fp_analysis)
+    hs_cfg, vcf_cfg = QR.load("hs_metrics"), QR.load("vcf_qc")
+    fastp_status = {s["sample_id"]: FT.evaluate(fp_cfg, (data["fastp"].get(s["sample_id"]) or {}).get("after") or {})
+                   for s in ordered}
+    fastp_reason = {s["sample_id"]: FT.explain(fp_cfg, (data["fastp"].get(s["sample_id"]) or {}).get("after") or {},
+                                                fastp_status.get(s["sample_id"]))
+                   for s in ordered}
+    hs_qc = {s["sample_id"]: QR.evaluate(hs_cfg, data["hs"].get(s["sample_id"])) for s in ordered}
+    vcf_qc = {s["sample_id"]: QR.evaluate(vcf_cfg, data["vcf"].get(s["sample_id"])) for s in ordered}
     xlsx, _, _ = C.build_workbook(
         d.standard_al_path, ordered, data["sample_info"], data["fastp"], data["hs"], data["tat"],
         al.get("run_label"), al.get("platform"), run.run_number,
         only_sheets=[_STAGE_SHEETS[x] for x in stages], review=data["review"], vcf=data["vcf"],
+        fastp_status=fastp_status, fastp_reason=fastp_reason, fastp_review=data["fastp_review"],
+        hs_notes=data["hs_notes"], hs_qc=hs_qc, vcf_qc=vcf_qc, hs_rules=bool(hs_cfg),
     )
     suffix = f"{stage}_with_previous" if with_previous else stage
     return Response(xlsx, media_type=XLSX_TYPE,

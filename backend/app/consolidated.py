@@ -673,6 +673,28 @@ def gender_status(trf, igv) -> str:
     return "Match" if a == b else "Mismatch"
 
 
+def sample_overall(fastp_res, hs_res, hs_rules: bool, has_hs: bool, vcf_res, trf, igv) -> str:
+    """Per-sample PASS / FAIL / PENDING, by the same rules as the run's automatic validation."""
+    fail = pend = False
+    if fastp_res is None or fastp_res.get("pass") is None:
+        pend = True
+    elif fastp_res["pass"] is False:
+        fail = True
+    if hs_rules:
+        if not has_hs:
+            pend = True
+        elif hs_res:
+            fail |= hs_res["key"] == "fail"
+            pend |= hs_res["key"] == "incomplete"
+    if vcf_res:  # optional stage: counts only when the sample has VCF data and rules exist
+        fail |= vcf_res["key"] == "fail"
+        pend |= vcf_res["key"] == "incomplete"
+    g = gender_status(trf, igv)
+    fail |= g == "Mismatch"
+    pend |= g == "Pending"
+    return "FAIL" if fail else ("PENDING" if pend else "PASS")
+
+
 def checklist_rows(ordered: list[dict], info: dict, fastp: dict, hs: dict, tat: dict,
                    review: dict | None = None) -> list[list]:
     """Checklist values per sample (no formulas in the reference; every value is a copy)."""
@@ -733,7 +755,10 @@ def _cell_range(rng):
 
 def build_workbook(standard_al_path: str, ordered: list[dict], info: dict, fastp: dict, hs: dict,
                    tat: dict, run_label: str | None, platform: str | None, run_number: str,
-                   only_sheets: list[str] | None = None, review: dict | None = None, vcf: dict | None = None):
+                   only_sheets: list[str] | None = None, review: dict | None = None, vcf: dict | None = None,
+                   fastp_status: dict | None = None, fastp_reason: dict | None = None,
+                   fastp_review: dict | None = None, hs_notes: dict | None = None,
+                   hs_qc: dict | None = None, vcf_qc: dict | None = None, hs_rules: bool = False):
     """Returns (xlsx bytes, preview dict, formula_values dict).
     `only_sheets` (a subset of SHEET_NAMES) builds a partial workbook for the per-stage downloads:
     missing values are left blank instead of being required."""
@@ -767,9 +792,19 @@ def build_workbook(standard_al_path: str, ordered: list[dict], info: dict, fastp
         vals = [i, s["sample_id"], s["sample_name"], s["anderson_id"], v.get("gen_id"), v.get("test"), v.get("client"),
                 v.get("gender_trf"), v.get("gender_igv"), v.get("itdose_status"), v.get("repeat_results"),
                 v.get("repeat_invalid"), d]
+        if fastp_status is not None:
+            sid = s["sample_id"]
+            vals.append(sample_overall(fastp_status.get(sid), (hs_qc or {}).get(sid), hs_rules, bool(hs.get(sid)),
+                                       (vcf_qc or {}).get(sid), v.get("gender_trf"), v.get("gender_igv")))
         for c, val in enumerate(vals, 1):
             cell = ws.cell(r, c, val)
-            _copy_style(t.cell(3, c), cell, plain_fill=True)
+            _copy_style(t.cell(3, min(c, 13)), cell, plain_fill=True)
+    if fastp_status is not None:
+        for hr in (1, 2):
+            _copy_style(t.cell(hr, 10), ws.cell(hr, 14))
+        ws.cell(1, 14, "Overall QC")
+        ws.merge_cells("N1:N2")
+        ws.column_dimensions["N"].width = 14
 
     # ---- Fastp
     t = tpl["Fastp"]
@@ -778,21 +813,32 @@ def build_workbook(standard_al_path: str, ordered: list[dict], info: dict, fastp
     for rng in t.merged_cells.ranges:
         ws.merge_cells(str(rng))
     ws["A1"] = f"{plat}Run-{label} FASTP comparison "
+    # Status / Reason / Review header rows (cols 13-15) mirror the data header style
+    for c, h in [(13, "Status"), (14, "Reason"), (15, "Review")]:
+        col = openpyxl.utils.get_column_letter(c)
+        for hr in (1, 2, 3):
+            _copy_style(t.cell(hr, min(c, 12)), ws.cell(hr, c))
+        ws.cell(3, c, h)
+        ws.column_dimensions[col].width = 28 if c == 14 else 20
     for i, s in enumerate(ordered, 1):
         r = 3 + i
-        fp = fastp.get(s["sample_id"]) or {}
+        sid = s["sample_id"]
+        fp = fastp.get(sid) or {}
         b, a = fp.get("before") or {}, fp.get("after") or {}
         has_b = bool(b.get("reads") and b.get("size"))
         has_a = bool(a.get("reads") and b.get("size"))
-        row = [i, s["sample_id"], s["sample_name"], (info.get(s["sample_id"]) or {}).get("gen_id"),
+        row = [i, s["sample_id"], s["sample_name"], (info.get(sid) or {}).get("gen_id"),
                b.get("reads"), b.get("size"), b.get("q30"),
                f'=ROUND(VALUE(SUBSTITUTE(SUBSTITUTE(E{r}, " M", ""), ".", "")) * VALUE(SUBSTITUTE(F{r}, "bp", "")) / 10^9,2) & " GB"' if has_b else None,
                a.get("reads"), a.get("size"), a.get("q30"),
                # Same as the reference workbook: multiplies by F (BEFORE read size), not J.
-               f'=ROUND(VALUE(SUBSTITUTE(SUBSTITUTE(I{r}, " M", ""), ".", "")) * VALUE(SUBSTITUTE(F{r}, "bp", "")) / 10^9,2) & " GB"' if has_a else None]
+               f'=ROUND(VALUE(SUBSTITUTE(SUBSTITUTE(I{r}, " M", ""), ".", "")) * VALUE(SUBSTITUTE(F{r}, "bp", "")) / 10^9,2) & " GB"' if has_a else None,
+               ((fastp_status or {}).get(sid) or {}).get("label"),
+               (fastp_reason or {}).get(sid),
+               (fastp_review or {}).get(sid)]
         for c, val in enumerate(row, 1):
             cell = ws.cell(r, c, val)
-            _copy_style(t.cell(4, c), cell, plain_fill=True)
+            _copy_style(t.cell(4, min(c, 12)), cell, plain_fill=True)
         if has_b:
             formula_values[("Fastp", f"H{r}")] = total_gb(b["reads"], b["size"])
         if has_a:
@@ -839,7 +885,17 @@ def build_workbook(standard_al_path: str, ordered: list[dict], info: dict, fastp
         fa, fb = f.get("after") or {}, f.get("before") or {}
         if fa.get("reads") and fb.get("size"):
             ws.cell(55, c, total_gb(fa["reads"], fb["size"]))
+        # Status (from manual notes or QC rules) and Review
+        notes = (hs_notes or {}).get(sid, {})
+        qc = (hs_qc or {}).get(sid)
+        status_val = notes.get("status") or (qc["label"] if qc else None)
+        review_val = notes.get("review")
+        for r, val in ((56, status_val), (57, review_val)):
+            _copy_style(t.cell(55, 2), ws.cell(r, c, val))
         ws.column_dimensions[col].width = (t.column_dimensions["B"].width or 15)
+    # Status and Review row labels in column A
+    for r, h in ((56, "Status"), (57, "Review")):
+        _copy_style(t.cell(55, 1), ws.cell(r, 1, h))
     for rng in t.merged_cells.ranges:
         c1, r1, c2, r2 = _cell_range(rng)
         if c2 <= last_col:
@@ -849,15 +905,17 @@ def build_workbook(standard_al_path: str, ordered: list[dict], info: dict, fastp
     # ---- VCF QC (one row per sample; samples without a summary file stay blank)
     t = tpl["Fastp"]
     ws = wb.create_sheet("VCF QC")
-    head = ["S.No", "Sample_ID", "Sample_Name", "Gen_ID"] + [f[2] for f in VCF_FIELDS]
+    head = ["S.No", "Sample_ID", "Sample_Name", "Gen_ID"] + [f[2] for f in VCF_FIELDS] + ["Status"]
     ws.cell(1, 1, f"{plat}Run-{label} VCF QC")
     _copy_style(t.cell(1, 1), ws.cell(1, 1))
     for c, h in enumerate(head, 1):
         _copy_style(t.cell(3, min(c, 12)), ws.cell(2, c, h), plain_fill=True)
         ws.column_dimensions[openpyxl.utils.get_column_letter(c)].width = 14 if c == 1 else 24
     for i, s in enumerate(ordered, 1):
-        v = (vcf or {}).get(s["sample_id"]) or {}
-        row = [i, s["sample_id"], s["sample_name"], (info.get(s["sample_id"]) or {}).get("gen_id")] + [v.get(k) for k in VCF_KEYS]
+        sid = s["sample_id"]
+        v = (vcf or {}).get(sid) or {}
+        qc = (vcf_qc or {}).get(sid)
+        row = [i, sid, s["sample_name"], (info.get(sid) or {}).get("gen_id")] + [v.get(k) for k in VCF_KEYS] + [qc["label"] if qc else None]
         for c, val in enumerate(row, 1):
             _copy_style(t.cell(4, min(c, 12)), ws.cell(2 + i, c, val), plain_fill=True)
 

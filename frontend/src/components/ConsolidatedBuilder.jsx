@@ -5,7 +5,6 @@ import { Alert, ClientChip, SampleTypeChips, sampleTypeCell, GenderChip, Icon, S
 import { TestTag } from "./SamplePreview";
 import { BuildNavContext } from "../buildNav";
 import { useFileDrop } from "../dropFiles";
-import WetLabInput from "./preprocessing/WetLabInput";
 import Md5Verification from "./preprocessing/Md5Verification";
 import { loadSaved } from "./preprocessing/persist";
 
@@ -232,18 +231,17 @@ export function RawStep({ run, onDone, uploadForm }) {
 
 /* ------------------------------------------------------------- Builder dialog */
 
-// The first two steps are the run's Pre-processing workflows (`wf`): the same components and the same
+// Steps with `wf` are the run's Pre-processing workflows (`wf`): the same components and the same
 // saved files as the Pre-processing tab, so work done in either place shows in both.
 const STEPS = [
-  { id: "wetlab_input", n: 1, label: "Wet Lab Input", icon: "flask", wf: "wetlab-input", Component: WetLabInput },
-  { id: "md5_verification", n: 2, label: "Index Verification – MD5sum", icon: "shield", wf: "md5-verification", Component: Md5Verification },
-  { id: "sample_info", n: 3, label: "Sample Info", icon: "clipboard" },
-  { id: "fastp", n: 4, label: "Sample QC (Fastp)", icon: "activity" },
-  { id: "checklist", n: 5, label: "Gender Info", icon: "users" },
-  { id: "hs_metrics", n: 6, label: "BAM QC - HS metrics", icon: "layers" },
-  { id: "vcf_qc", n: 7, label: "VCF QC", icon: "dna" },
-  { id: "checklist_sheet", n: 8, label: "Checklist", icon: "table" },
-  { id: "review", n: 9, label: "Review & submit", icon: "file" },
+  { id: "md5_verification", n: 1, label: "Index Verification – MD5sum", icon: "shield", wf: "md5-verification", Component: Md5Verification },
+  { id: "sample_info", n: 2, label: "Sample Info", icon: "clipboard" },
+  { id: "fastp", n: 3, label: "Sample QC (Fastp)", icon: "activity" },
+  { id: "checklist", n: 4, label: "Gender Info", icon: "users" },
+  { id: "hs_metrics", n: 5, label: "BAM QC - HS metrics", icon: "layers" },
+  { id: "vcf_qc", n: 6, label: "VCF QC", icon: "dna" },
+  { id: "checklist_sheet", n: 7, label: "Checklist", icon: "table" },
+  { id: "review", n: 8, label: "Review & submit", icon: "file" },
 ];
 const PRE_STEPS = STEPS.filter((s) => s.wf);
 
@@ -305,11 +303,11 @@ function Stepper({ state, step, onStep, preDone = {} }) {
               <button type="button" onClick={() => onStep(s.id)} aria-current={active ? "step" : undefined}
                 title={`${s.n}. ${s.label}${done ? " — done" : partial ? " — partly done (some samples still missing)" : ""}`}
                 className={`group relative grid place-items-center w-11 h-11 rounded-full transition-all duration-300
-                  ${active ? `bg-white ring-2 shadow-[0_0_0_6px_rgba(15,118,110,0.15)] ${done ? "ring-teal-700" : partial ? "ring-amber-500" : "ring-slate-500"}`
+                  ${active ? "bg-brand-700 ring-4 ring-brand-200 scale-110 shadow-lg"
                     : done ? "bg-white ring-2 ring-teal-700 hover:bg-teal-50"
                     : partial ? "bg-amber-50 ring-2 ring-amber-400 hover:bg-amber-100"
                     : "bg-slate-50 ring-2 ring-slate-200 hover:ring-slate-300"}`}>
-                <Icon name={s.icon} size={20} className={done ? "text-teal-700" : partial ? "text-amber-600" : active ? "text-slate-700" : "text-slate-400"} />
+                <Icon name={s.icon} size={20} className={active ? "text-white" : done ? "text-teal-700" : partial ? "text-amber-600" : "text-slate-400"} />
                 {done && (
                   <span className="absolute -right-1 -bottom-1 grid place-items-center w-[18px] h-[18px] rounded-full bg-teal-700 text-white ring-2 ring-white">
                     <svg viewBox="0 0 20 20" className="w-2.5 h-2.5" fill="none" stroke="currentColor" strokeWidth="3.5" strokeLinecap="round" strokeLinejoin="round"><path d="M4 10.5l4 4 8-9" /></svg>
@@ -320,9 +318,10 @@ function Stepper({ state, step, onStep, preDone = {} }) {
                 )}
               </button>
               <button type="button" tabIndex={-1} onClick={() => onStep(s.id)}
-                className={`mt-2 px-1 text-center text-xs leading-tight ${active ? "font-bold" : done || partial ? "font-semibold" : "font-medium"} ${done ? "text-teal-800" : partial ? "text-amber-700" : active ? "text-slate-800" : "text-slate-400"}`}>
+                className={`mt-2 px-1 text-center text-xs leading-tight ${active ? "font-bold text-brand-800" : done ? "font-semibold text-teal-800" : partial ? "font-semibold text-amber-700" : "font-medium text-slate-400"}`}>
                 {s.label}
                 {count && <span className="block mt-0.5 font-semibold tabular-nums">({count})</span>}
+                {active && <span className="inline-block mt-1 px-2 py-0.5 rounded-full bg-brand-700 text-white text-[10px] font-bold tracking-wide">CURRENT</span>}
               </button>
             </li>
           );
@@ -764,7 +763,7 @@ function SampleInfoStage({ state, setState, runNumber, continueRef }) {
   ];
 
   return (
-    <StageShell ctl={ctl} title="3. Sample Info">
+    <StageShell ctl={ctl} title="2. Sample Info">
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600">
         <span className="text-sm text-slate-900"><b className="text-base tabular-nums">{total}</b> samples</span>
         <span className="h-4 w-px bg-slate-300" />
@@ -1383,7 +1382,7 @@ Save and move to the next stage anyway? You can come back to add the remaining H
   };
 
   return (
-    <StageShell ctl={ctl} title="4. Primary QC (Fastp)">
+    <StageShell ctl={ctl} title="3. Primary QC (Fastp)">
       {noGen && <Alert kind="warn">Go back to step 3 (Sample Info) and add the Gen_IDs first — fastp files are matched to samples by Gen_ID.</Alert>}
       <FastpHtmlPanel state={state} setState={setState} runNumber={runNumber} ctl={ctl} canEdit={canEdit} />
       {!hasData && !manual && !dirty ? (
@@ -1533,7 +1532,7 @@ function ChecklistStage({ state, setState, runNumber, continueRef }) {
   );
 
   return (
-    <StageShell ctl={ctl} title="5. Gender Info">
+    <StageShell ctl={ctl} title="4. Gender Info">
       {blocked.length > 0 && (
         <Alert kind="warn">
           Finish {blocked.map((id) => state.stages[id].title).join(" and ")} first — the checklist is built from {blocked.length > 1 ? "them" : "it"}.
@@ -1623,7 +1622,7 @@ function HsStage({ state, setState, runNumber, continueRef }) {
   );
 
   return (
-    <StageShell ctl={ctl} title="6. BAM QC - HS metrics">
+    <StageShell ctl={ctl} title="5. BAM QC - HS metrics">
       {qcr.dialog}
       {have > 0 && mode === null && qcr.bar}
       {mode === "manual" && <HsManual state={state} busy={ctl.busy === "save"} onSave={saveRows} onClose={() => setMode(null)} />}
@@ -1802,7 +1801,7 @@ function VcfQcStage({ state, setState, runNumber, continueRef }) {
     <section className="stage-shell space-y-3">
       <div className="border-b border-slate-200 pb-2 flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h3 className="text-lg font-bold text-slate-900 leading-tight">7. VCF QC</h3>
+          <h3 className="text-lg font-bold text-slate-900 leading-tight">6. VCF QC</h3>
           <p className="text-sm text-slate-500 mt-0.5 max-w-3xl">Upload the <span className="font-mono text-xs">&lt;Gen_ID&gt;_variant_summary_averages.txt</span> files — each is matched to its sample by the Gen_ID in the file name — or one combined <span className="font-mono text-xs">.tsv</span>/<span className="font-mono text-xs">.csv</span> table with a row per sample (<span className="font-mono text-xs">sample, total_records, alt_variants, vcf_bytes, bam_bytes</span>). Optional: samples without data stay blank.</p>
         </div>
         <div className="flex items-center gap-2">
@@ -1988,7 +1987,7 @@ function ChecklistSheetStage({ state, setState, runNumber, continueRef }) {
   return (
     <section className="stage-shell space-y-3">
       <div className="border-b border-slate-200 pb-2 flex flex-wrap items-center gap-3">
-        <h3 className="text-lg font-bold text-slate-900 leading-tight">8. Checklist</h3>
+        <h3 className="text-lg font-bold text-slate-900 leading-tight">7. Checklist</h3>
         {state.editable && state.all_complete && !editing && (
           <button className="btn-ghost !py-1 !px-3 text-xs ml-auto" onClick={() => setEditing(true)}><Icon name="notepadPen" size={14} /> Edit</button>
         )}
