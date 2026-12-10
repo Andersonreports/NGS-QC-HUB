@@ -315,9 +315,9 @@ const STAGE_IMG = Object.fromEntries(
 
 function Stepper({ state, step, onStep, preDone = {} }) {
   return (
-    // Own row on narrow screens; between the title and Full screen from lg up.
-    <nav aria-label="Stages" className="basis-full order-last overflow-x-auto lg:basis-0 lg:order-none lg:flex-1 lg:min-w-0">
-      <ol className="flex items-start min-w-[30rem] px-1 pt-0.5">
+    // Its own full-width row under the title, so the ten stages never have to squeeze.
+    <nav aria-label="Stages" className="basis-full order-last overflow-x-auto pt-3 border-t border-slate-200/80">
+      <ol className="flex items-start min-w-[40rem] max-w-5xl mx-auto px-1 pt-0.5">
         {STEPS.map((s, i) => {
           const status = stepStatus(state, s, preDone);
           const done = status === "done";
@@ -351,7 +351,7 @@ function Stepper({ state, step, onStep, preDone = {} }) {
                 )}
               </button>
               <button type="button" tabIndex={-1} onClick={() => onStep(s.id)}
-                className={`mt-0.5 px-0.5 text-center text-[9px] leading-tight ${active ? "font-bold text-brand-800" : done ? "font-semibold text-teal-800" : partial ? "font-semibold text-amber-700" : "font-medium text-slate-400"}`}>
+                className={`mt-1 px-0.5 text-center text-[10px] leading-tight ${active ? "font-bold text-brand-800" : done ? "font-semibold text-teal-800" : partial ? "font-semibold text-amber-700" : "font-medium text-slate-400"}`}>
                 {s.label}
                 {count && <span className="block font-semibold tabular-nums">({count})</span>}
                 {active && <span className="inline-block mt-0.5 px-1 py-px rounded-full bg-brand-700 text-white text-[8px] font-bold tracking-wide">CURRENT</span>}
@@ -429,9 +429,9 @@ export function ConsolidatedBuilder({ runNumber, onClose, onSubmitted, fs = fals
 
   return (
     <div data-fs={fs ? "" : undefined} className={fs ? "h-full flex flex-col pb-[4.5rem]" : "card overflow-hidden"}>
-      <header className={`flex flex-wrap lg:flex-nowrap items-center gap-x-4 gap-y-3 px-4 sm:px-8 py-4 ${fs ? "shrink-0 bg-white border-b border-slate-200" : "border-b border-slate-200 bg-slate-50/70"}`}>
+      <header className={`flex flex-wrap items-center gap-x-4 gap-y-3 px-4 sm:px-8 py-4 ${fs ? "shrink-0 bg-white border-b border-slate-200" : "border-b border-slate-200 bg-slate-50/70"}`}>
         <button className="btn-ghost py-1.5 px-3 text-xs" onClick={onClose}>← All runs</button>
-        <div className="flex-1 min-w-0 lg:flex-none lg:w-[16rem]">
+        <div className="flex-1 min-w-0">
           <h2 className={`text-lg font-bold text-slate-900`}>Build consolidated Excel <span className={`font-mono text-brand-700`}>· {runNumber}</span></h2>
           {state && <p className={`text-xs truncate text-slate-500`}>{state.standard_al.filename} · {state.standard_al.sample_count} samples · progress is saved automatically</p>}
         </div>
@@ -550,7 +550,6 @@ function useStage(state, setState, runNumber, stage) {
     // Auto-save: mark the stage complete right after the upload. If something is still missing, leave it open for fixing.
     try {
       setState(await api.consolidated.complete(runNumber, stage));
-      notes.push("Saved automatically.");
     } catch (e) {
       notes.push(`Not saved yet: ${e.message}`);
     }
@@ -760,10 +759,12 @@ function Table({ head, children }) {
 
 /* ------------------------------------------------------------- Stage 1 */
 
-/** Sample-type filter (AF / CVS / PB / POC) as one "Filter" button with a menu of checkboxes;
- *  several types can be ticked together. `value` = ticked tags (empty = all samples). */
-function TypeFilterMenu({ options, value, onChange }) {
+/** One "Filter" button for the Sample Info table. Its menu lists the filter kinds (Sample type, Test);
+ *  picking one opens that kind's checkbox list (with "All" on top) in the same menu.
+ *  groups: [{ id, label, options: [{ tag, label, count, bar? }], value: [tags], onChange }] — empty value = all. */
+function SampleFilterMenu({ groups, total }) {
   const [open, setOpen] = useState(false);
+  const [view, setView] = useState(null); // null = list of filter kinds, else a group id
   const box = useRef(null);
   useEffect(() => {
     if (!open) return;
@@ -773,37 +774,73 @@ function TypeFilterMenu({ options, value, onChange }) {
     document.addEventListener("keydown", esc);
     return () => { document.removeEventListener("mousedown", away); document.removeEventListener("keydown", esc); };
   }, [open]);
-  const toggle = (tag) => onChange(value.includes(tag) ? value.filter((x) => x !== tag) : [...value, tag]);
-  const picked = options.filter((o) => value.includes(o.tag));
-  const label = picked.length ? picked.map((o) => o.label).join(", ") : "Filter";
+  const active = groups.filter((g) => g.value.length);
+  const summary = (g) => {
+    const picked = g.options.filter((o) => g.value.includes(o.tag));
+    return !picked.length ? "All" : picked.length === 1 ? picked[0].label : `${picked.length} selected`;
+  };
+  const g = groups.find((x) => x.id === view);
+  const Check = ({ on }) => (
+    <span className={`grid h-4 w-4 shrink-0 place-items-center rounded border ${on ? "border-brand-600 bg-brand-600 text-white" : "border-slate-300 bg-white"}`}>
+      {on && <Icon name="check" size={11} />}
+    </span>
+  );
+  const row = "flex w-full items-center gap-2 px-3 py-1.5 text-left text-[13px] text-slate-700 hover:bg-slate-50";
   return (
     <div ref={box} className="relative">
-      <button type="button" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen((v) => !v)}
-        className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-3 text-[13px] font-semibold shadow-sm transition-colors ${
-          picked.length ? "border-brand-300 bg-brand-50 text-brand-700 hover:bg-brand-100" : "border-slate-300 bg-white text-slate-700 hover:bg-slate-50"}`}>
-        <Icon name="filter" size={13} /> {label}
-        {picked.length > 0 && <span className="tabular-nums">{picked.reduce((n, o) => n + o.count, 0)}</span>}
+      <button type="button" aria-haspopup="menu" aria-expanded={open} onClick={() => { setOpen((v) => !v); setView(null); }}
+        className={`inline-flex h-7 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-semibold shadow-sm transition-colors ${
+          active.length ? "border-brand-300 bg-brand-50 text-brand-700 hover:bg-brand-100" : "border-slate-300 bg-white text-slate-700 hover:bg-slate-50"}`}>
+        <Icon name="filter" size={13} /> Filter
+        {active.length > 0 && <span className="grid h-4 min-w-4 place-items-center rounded-full bg-brand-600 px-1 text-[10px] text-white tabular-nums">{active.length}</span>}
         <Icon name="chevronDown" size={13} />
       </button>
       {open && (
-        <div role="menu" className="absolute left-0 z-30 mt-1 w-48 rounded-lg border border-slate-200 bg-white py-1 shadow-lg">
-          <p className="px-3 pt-1 pb-1.5 text-[11px] font-semibold uppercase tracking-wide text-slate-400">Sample type</p>
-          {options.map((o) => (
-            <button key={o.tag} type="button" role="menuitemcheckbox" aria-checked={value.includes(o.tag)} onClick={() => toggle(o.tag)}
-              className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-[13px] text-slate-700 hover:bg-slate-50">
-              <span className={`grid h-4 w-4 shrink-0 place-items-center rounded border ${value.includes(o.tag) ? "border-brand-600 bg-brand-600 text-white" : "border-slate-300 bg-white"}`}>
-                {value.includes(o.tag) && <Icon name="check" size={11} />}
-              </span>
-              <i className={`h-2 w-2 rounded-full ${o.bar}`} />
-              <span className="flex-1">{o.label}</span>
-              <span className="text-xs text-slate-500 tabular-nums">{o.count}</span>
-            </button>
-          ))}
-          {value.length > 0 && (
-            <button type="button" onClick={() => { onChange([]); setOpen(false); }}
-              className="mt-1 w-full border-t border-slate-100 px-3 pt-2 pb-1 text-left text-xs font-semibold text-brand-700 hover:text-brand-900">
-              Show all samples
-            </button>
+        <div role="menu" className="absolute right-0 z-30 mt-1 min-w-[15rem] w-max max-w-[min(26rem,90vw)] max-h-80 overflow-auto rounded-lg border border-slate-200 bg-white py-1 shadow-lg">
+          {!g ? (
+            <>
+              <p className="px-3 pt-1 pb-1.5 text-[11px] font-semibold uppercase tracking-wide text-slate-400">Filter by</p>
+              {groups.map((x) => (
+                <button key={x.id} type="button" disabled={!x.options.length} onClick={() => setView(x.id)}
+                  className={`${row} disabled:opacity-50 disabled:cursor-not-allowed`}
+                  title={x.options.length ? undefined : "Appears once sample details are filled in"}>
+                  <span className="flex-1 font-semibold text-slate-800">{x.label}</span>
+                  <span className={`max-w-[10rem] truncate text-xs ${x.value.length ? "font-semibold text-brand-700" : "text-slate-500"}`}>{summary(x)}</span>
+                  <Icon name="chevronRight" size={13} className="text-slate-400" />
+                </button>
+              ))}
+              {active.length > 0 && (
+                <button type="button" onClick={() => { groups.forEach((x) => x.onChange([])); setOpen(false); }}
+                  className="mt-1 w-full border-t border-slate-100 px-3 pt-2 pb-1 text-left text-xs font-semibold text-brand-700 hover:text-brand-900">
+                  Clear all filters
+                </button>
+              )}
+            </>
+          ) : (
+            <>
+              <button type="button" onClick={() => setView(null)}
+                className="flex w-full items-center gap-1 px-2 pt-1 pb-1.5 text-[11px] font-semibold uppercase tracking-wide text-slate-500 hover:text-brand-700">
+                <Icon name="chevronLeft" size={13} /> {g.label}
+              </button>
+              <button type="button" role="menuitemcheckbox" aria-checked={!g.value.length} onClick={() => g.onChange([])} className={`${row} font-semibold`}>
+                <Check on={!g.value.length} />
+                <span className="flex-1">All</span>
+                <span className="pl-3 text-xs text-slate-500 tabular-nums">{total}</span>
+              </button>
+              <div className="my-1 border-t border-slate-100" />
+              {g.options.map((o) => {
+                const on = g.value.includes(o.tag);
+                return (
+                  <button key={o.tag} type="button" role="menuitemcheckbox" aria-checked={on} className={row}
+                    onClick={() => g.onChange(on ? g.value.filter((x) => x !== o.tag) : [...g.value, o.tag])}>
+                    <Check on={on} />
+                    {o.bar && <i className={`h-2 w-2 shrink-0 rounded-full ${o.bar}`} />}
+                    <span className="flex-1">{o.label}</span>
+                    <span className="pl-3 text-xs text-slate-500 tabular-nums">{o.count}</span>
+                  </button>
+                );
+              })}
+            </>
           )}
         </div>
       )}
@@ -816,6 +853,7 @@ function SampleInfoStage({ state, setState, runNumber, continueRef }) {
   const [edits, setEdits] = useState({});
   const [manual, setManual] = useState(false);
   const [typeFilter, setTypeFilter] = useState([]); // selected tags: "af" | "cvs" | "pb" | "poc" (empty = all)
+  const [testFilter, setTestFilter] = useState([]); // selected Test values (empty = all)
   const [editing, setEditing] = useState(false);
   const canEdit = state.editable;
   const locked = !canEdit || !editing;
@@ -859,8 +897,12 @@ function SampleInfoStage({ state, setState, runNumber, continueRef }) {
     tag === "pb" ? !["poc", "af", "cvs"].some((t) => hasTag(s, t)) : hasTag(s, tag)).length;
   const total = state.samples.length;
   const matchesType = (s, tag) => tag === "pb" ? !["poc", "af", "cvs"].some((t) => hasTag(s, t)) : hasTag(s, tag);
-  const shownSamples = typeFilter.length ? state.samples.filter((s) => typeFilter.some((t) => matchesType(s, t))) : state.samples;
   const testList = Object.entries(testCounts).sort((a, b) => b[1] - a[1]);
+  // A test filter left over from a test that no longer exists (e.g. after editing) is ignored.
+  const testsOn = testFilter.filter((t) => testCounts[t]);
+  const shownSamples = state.samples.filter((s) =>
+    (!typeFilter.length || typeFilter.some((t) => matchesType(s, t))) &&
+    (!testsOn.length || testsOn.includes(String(val(s.sample_id, "test") ?? "").trim())));
   const TYPE_TILES = [
     { tag: "af", label: "AF", bar: "bg-amber-500", text: "text-amber-700", bg: "bg-amber-50 border-amber-100" },
     { tag: "cvs", label: "CVS", bar: "bg-violet-500", text: "text-violet-700", bg: "bg-violet-50 border-violet-100" },
@@ -870,15 +912,6 @@ function SampleInfoStage({ state, setState, runNumber, continueRef }) {
 
   return (
     <StageShell ctl={ctl} title="3. Sample Info">
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600">
-        <span className="text-sm text-slate-900"><b className="text-base tabular-nums">{total}</b> samples</span>
-        <span className="h-4 w-px bg-slate-300" />
-        <TypeFilterMenu options={TYPE_TILES.map((t) => ({ ...t, count: typeCount(t.tag) }))} value={typeFilter} onChange={setTypeFilter} />
-        <span className="h-4 w-px bg-slate-300" />
-        {testList.length
-          ? testList.map(([t, n]) => <span key={t}>{t} <b className="text-slate-900 tabular-nums">{n}</b></span>)
-          : <span className="text-slate-400">Test counts appear once details are filled in</span>}
-      </div>
       {!hasData && !manual && !dirty ? (
         <>
           <DropZone title="Upload the sample details file" accept=".xlsx,.xlsm,.csv" busy={ctl.busy === "upload"}
@@ -890,6 +923,11 @@ function SampleInfoStage({ state, setState, runNumber, continueRef }) {
       ) : (
         <>
           <Summary ready={ready} total={state.samples.length} label="complete">
+            {shownSamples.length !== total && <span className="text-xs text-slate-500 whitespace-nowrap">Showing <b className="text-slate-900 tabular-nums">{shownSamples.length}</b> of {total}</span>}
+            <SampleFilterMenu total={total} groups={[
+              { id: "type", label: "Sample type", options: TYPE_TILES.map((t) => ({ ...t, count: typeCount(t.tag) })), value: typeFilter, onChange: setTypeFilter },
+              { id: "test", label: "Test", options: testList.map(([t, n]) => ({ tag: t, label: t, count: n })), value: testsOn, onChange: setTestFilter },
+            ]} />
             {canEdit && <EditToggle editing={editing} onToggle={() => setEditing((v) => !v)} />}
             {!locked && hasData && <button className="btn-ghost !px-2 !py-1 !text-xs" title="Remove uploaded data" onClick={ctl.clear} disabled={!!ctl.busy}><Icon name="x" size={13} /> Remove data</button>}
           </Summary>
@@ -972,12 +1010,10 @@ function FastpHtmlPanel({ state, setState, runNumber, ctl, canEdit }) {
     setState(r.state);
     const notes = [`${r.processed} report${r.processed === 1 ? "" : "s"} processed${r.failed ? `, ${r.failed} need attention` : ""}.`];
     const left = r.state.fastp.filter((x) => !ready(x)).length;
-    if (left > 0) {
-      notes.push(`${left} sample${left === 1 ? " is" : "s are"} still pending — upload their HTML files when ready.`);
-    } else {
+    // Samples still waiting already show in the "x of y samples have all fastp values" count above.
+    if (left === 0) {
       try {
         setState(await api.consolidated.complete(runNumber, "fastp"));
-        notes.push("Saved automatically.");
       } catch (e) {
         notes.push(`Not complete yet: ${e.message}`);
       }

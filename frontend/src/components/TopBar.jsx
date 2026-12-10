@@ -167,7 +167,8 @@ export default function TopBar({
               </a>}
             </div>
 
-            <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1 md:flex-none">
+            {/* the open side panel already shows the name, so the header title only shows when it's hidden or on small screens */}
+            <div className={`flex items-center gap-2 sm:gap-3 min-w-0 flex-1 md:flex-none ${hasPanel && !hidden ? "lg:invisible" : ""}`}>
               <div className="text-left min-w-0">
                 <div className="text-[0.95rem] min-[420px]:text-base sm:text-xl lg:text-[1.35rem] font-black tracking-tight leading-tight sm:leading-none truncate bg-gradient-to-r from-white via-white to-accent-200 bg-clip-text text-transparent drop-shadow-sm">Germline QC Hub</div>
                 <div className="hidden min-[420px]:flex items-center gap-1.5 mt-1 sm:mt-1.5 min-w-0">

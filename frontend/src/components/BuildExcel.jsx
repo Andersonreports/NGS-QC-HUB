@@ -51,7 +51,7 @@ function RunRow({ item, onOpen, onChanged }) {
         )}
 
         {al && (
-          <div className="flex items-center gap-3 xl:justify-end">
+          <div className="flex items-center gap-3 justify-end">
             <span className="text-xs font-semibold text-slate-500 whitespace-nowrap">{item.done_count} of {total} done</span>
             <button className="btn-primary whitespace-nowrap" onClick={() => onOpen(item.run_number)}>
               <Icon name={allDone ? "upload" : "layers"} size={15} />
