@@ -1,5 +1,6 @@
+import { useState } from "react";
 import { api } from "../../api";
-import { Icon } from "../ui";
+import { Alert, Icon, Spinner } from "../ui";
 import SheetViewer, { readSheets } from "./SheetViewer";
 import { fileActions } from "./persist";
 import { WorkflowCard, Dropzone, FileItem, StatusPill } from "./shared";
@@ -61,6 +62,231 @@ const statusTone = (header, value) => {
   return /^ok$/i.test(v) ? "bg-emerald-50 text-emerald-700 font-semibold" : "bg-rose-50 text-rose-700 font-semibold";
 };
 
+// Rows of the report whose status (index_status in Index Verification, md5_status in MD5sum, both
+// without a mode) is anything but OK, blank included: the samples to check and ask again for.
+const STATUS_COLS = { index: ["indexstatus"], md5: ["md5status"] };
+const LABEL_COLS = ["sample", "andersonid", "file", "read"];
+function findIssues(sheets, mode) {
+  const want = STATUS_COLS[mode] || ["indexstatus", "md5status"];
+  const out = [];
+  let found = false; // no status column anywhere: not a verification report, show no list
+  for (const sh of sheets || []) {
+    const h = sh.rows.findIndex((r) => r.some((c) => String(c ?? "").trim()));
+    if (h < 0) continue;
+    const keys = sh.rows[h].map(colKey);
+    const statusAt = want.map((k) => [k, keys.indexOf(k)]).filter(([, c]) => c >= 0);
+    if (!statusAt.length) continue;
+    found = true;
+    const labelAt = LABEL_COLS.map((k) => keys.indexOf(k)).filter((c) => c >= 0);
+    const notesAt = keys.findIndex((k) => NOTES.includes(k));
+    const cell = (r, k) => (keys.indexOf(k) >= 0 ? String(r[keys.indexOf(k)] ?? "").trim() : "");
+    sh.rows.forEach((r, ri) => {
+      if (ri <= h || !r.some((c) => String(c ?? "").trim())) return; // header / empty line
+      const bad = statusAt
+        .map(([k, c]) => [k === "md5status" ? "MD5" : "Index", String(r[c] ?? "").trim()])
+        .filter(([, v]) => !/^ok$/i.test(v));
+      if (!bad.length) return;
+      out.push({
+        at: [sheets.indexOf(sh), ri], // where the row is, to delete it from the report
+        ids: { sample: cell(r, "sample"), andersonid: cell(r, "andersonid"), file: cell(r, "file") },
+        label: labelAt.map((c) => String(r[c] ?? "").trim()).filter(Boolean).join(" · ") || "(unnamed row)",
+        statuses: bad.map(([what, v]) => ({ what, value: v || "No status" })),
+        note: notesAt >= 0 ? String(r[notesAt] ?? "").trim() : "",
+        sheet: sheets.length > 1 ? sh.name : "",
+      });
+    });
+  }
+  return found ? out : null;
+}
+
+// Which of the run's samples (RAW Excel) a report row belongs to: by Anderson ID, then the sample
+// column (Sample ID-GS / name / Anderson ID), then the longest Sample ID-GS found in the file name.
+const norm = (s) => String(s ?? "").toLowerCase().replace(/[^a-z0-9]/g, "");
+function matchSample(ids, samples) {
+  const a = norm(ids.andersonid), s = norm(ids.sample), f = norm(ids.file);
+  if (a) { const m = samples.find((x) => norm(x.anderson_id) === a); if (m) return m; }
+  if (s) {
+    const m = samples.find((x) => [x.sample_id, x.sample_name, x.anderson_id].some((v) => norm(v) === s));
+    if (m) return m;
+  }
+  if (f) {
+    const hits = samples.filter((x) => norm(x.sample_id).length >= 3 && f.includes(norm(x.sample_id)));
+    if (hits.length) return hits.sort((p, q) => norm(q.sample_id).length - norm(p.sample_id).length)[0];
+  }
+  return null;
+}
+
+function RemovedList({ builder }) {
+  const [busy, setBusy] = useState(null);
+  const [error, setError] = useState(null);
+  if (!builder.removed?.length) return null;
+  const restore = async (s) => {
+    if (!window.confirm(`Put ${s.sample_id} back into the run?\n\nFinished stages are re-opened so they are checked again with this sample.`)) return;
+    setBusy(s.sample_id); setError(null);
+    try { await builder.restore([s.sample_id]); } catch (e) { setError(e.message); } finally { setBusy(null); }
+  };
+  return (
+    <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
+      <h3 className="text-sm font-semibold text-slate-700 mb-1">Removed from this run ({builder.removed.length})</h3>
+      {error && <Alert kind="error" onDismiss={() => setError(null)}>{error}</Alert>}
+      <ul className="divide-y divide-slate-200 text-sm">
+        {builder.removed.map((s) => (
+          <li key={s.sample_id} className="flex flex-wrap items-center gap-2 py-1.5">
+            <span className="font-medium text-slate-700 line-through decoration-slate-400">{s.sample_id}</span>
+            <span className="text-xs text-slate-500">{[s.sample_name, s.anderson_id].filter(Boolean).join(" · ")}</span>
+            <span className="text-xs text-slate-500">{s.reason}{s.by ? ` — ${s.by}` : ""}</span>
+            <button type="button" className="btn-ghost ml-auto text-xs py-1" disabled={!!busy || !builder.editable} onClick={() => restore(s)}>
+              {busy === s.sample_id ? <Spinner /> : <Icon name="repeat" size={13} />} Restore
+            </button>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+function IssueList({ issues, runNumber, mode, file, builder, actions }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(null);
+  if (!issues) return null;
+  const what = mode === "md5" ? "MD5" : mode === "index" ? "index" : "verification";
+  const Step = mode === "md5" ? "MD5sum" : "Index Verification";
+  if (!issues.length) {
+    return (
+      <div className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-800">
+        <Icon name="circleCheck" size={16} /> Every sample's {what} status is OK.
+      </div>
+    );
+  }
+
+  // One entry per sample of the run (its R1 / R2 rows together); rows that match no sample stay alone.
+  const groups = [];
+  const bySample = new Map();
+  for (const x of issues) {
+    const m = builder ? matchSample(x.ids, builder.samples) : null;
+    if (!m) { groups.push({ sample: null, rows: [x] }); continue; }
+    if (!bySample.has(m.sample_id)) { bySample.set(m.sample_id, { sample: m, rows: [] }); groups.push(bySample.get(m.sample_id)); }
+    bySample.get(m.sample_id).rows.push(x);
+  }
+  const removable = groups.filter((g) => g.sample);
+  const canEdit = builder?.editable && !busy;
+
+  const copy = () => {
+    const lines = issues.map((x) => `${x.label} — ${x.statuses.map((s) => `${s.what}: ${s.value}`).join(", ")}${x.note ? ` (${x.note})` : ""}`);
+    navigator.clipboard?.writeText(`Run ${runNumber}: ${issues.length} sample(s) failed ${what} verification:\n${lines.join("\n")}`);
+  };
+
+  // The failed rows only, every column, under the report's own header row.
+  const download = () => run(async () => {
+    const sheets = file.sheets.map((sh, si) => {
+      const h = sh.rows.findIndex((r) => r.some((c) => String(c ?? "").trim()));
+      const keep = new Set(issues.filter((x) => x.at[0] === si).map((x) => x.at[1]));
+      return { ...sh, rows: [sh.rows[h], ...sh.rows.filter((_, ri) => keep.has(ri))] };
+    }).filter((sh) => sh.rows.length > 1);
+    await downloadColoured(`${runNumber}_${what}_failed_samples`, sheets);
+  });
+
+  // Deletes report rows (every row of a removed sample, or one unmatched row) and saves the report.
+  const dropRows = (gone) => {
+    const sheets = file.sheets.map((sh, si) => ({ ...sh, rows: sh.rows.filter((r, ri) => !gone(r, si, ri)) }));
+    return actions.save(file, sheets);
+  };
+
+  const remove = (list) => {
+    const names = list.map((g) => `${g.sample.sample_id}${g.sample.anderson_id ? ` (${g.sample.anderson_id})` : ""}`).join("\n");
+    if (!window.confirm(`Remove ${list.length === 1 ? "this sample" : `these ${list.length} samples`} from run ${runNumber}?\n\n${names}\n\n` +
+      "They will not appear in Sample Info, Fastp, Gender, HS metrics, VCF QC or the consolidated Excel, and their rows " +
+      "are deleted from the verification report. You can restore them later (the report rows are not brought back).")) return;
+    return run(async () => {
+      const status = list.length === 1 ? ` (${list[0].rows.flatMap((x) => x.statuses.map((t) => t.value)).join(", ")})` : "";
+      await builder.remove(list.map((g) => g.sample.sample_id), `Failed ${Step}${status}`);
+      const ids = new Set(list.map((g) => g.sample.sample_id));
+      // every row of the report that belongs to a removed sample, whatever its status
+      const keysOf = (si) => {
+        const sh = file.sheets[si];
+        const h = sh.rows.findIndex((r) => r.some((c) => String(c ?? "").trim()));
+        return [h, sh.rows[h].map(colKey)];
+      };
+      const cache = {};
+      await dropRows((r, si, ri) => {
+        const [h, keys] = (cache[si] ??= keysOf(si));
+        if (ri <= h) return false;
+        const cell = (k) => (keys.indexOf(k) >= 0 ? String(r[keys.indexOf(k)] ?? "").trim() : "");
+        const m = matchSample({ sample: cell("sample"), andersonid: cell("andersonid"), file: cell("file") }, builder.samples);
+        return !!m && ids.has(m.sample_id);
+      });
+    });
+  };
+
+  const deleteRow = (x) => {
+    if (!window.confirm(`Delete this row from the verification report?\n\n${x.label}`)) return;
+    return run(() => dropRows((_, si, ri) => si === x.at[0] && ri === x.at[1]));
+  };
+
+  async function run(fn) {
+    setBusy(true); setError(null);
+    try { await fn(); } catch (e) { setError(e.message || "Something went wrong."); } finally { setBusy(false); }
+  }
+
+  return (
+    <div className="rounded-xl border border-rose-200 bg-rose-50/60 p-3">
+      <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+        <h3 className="flex items-center gap-1.5 text-sm font-semibold text-rose-800">
+          <Icon name="alertTriangle" size={16} /> {issues.length} file{issues.length > 1 ? "s" : ""} need{issues.length > 1 ? "" : "s"} checking
+          {busy && <Spinner />}
+        </h3>
+        <div className="flex flex-wrap gap-2">
+          <button type="button" onClick={copy} className="btn-ghost text-xs py-1" title="Copy the list to paste into an email or chat">
+            <Icon name="clipboard" size={14} /> Copy list
+          </button>
+          <button type="button" onClick={download} disabled={busy} className="btn-ghost text-xs py-1" title="Download only the failed rows as an Excel file">
+            <Icon name="download" size={14} /> Download Excel
+          </button>
+          {builder && removable.length > 0 && (
+            <button type="button" onClick={() => remove(removable)} disabled={!canEdit} className="btn-danger text-xs py-1">
+              <Icon name="x" size={13} /> Remove all
+            </button>
+          )}
+        </div>
+      </div>
+      {error && <div className="mb-2"><Alert kind="error" onDismiss={() => setError(null)}>{error}</Alert></div>}
+      {builder && !builder.editable && <p className="mb-1 text-xs text-slate-500">The consolidated Excel is submitted; reopen it to remove samples.</p>}
+      <ul className="divide-y divide-rose-100 text-sm">
+        {groups.flatMap((g) => g.rows.map((x) => ({ g, x }))).map(({ g, x }, i) => (
+          <li key={i} className="flex flex-wrap items-center gap-x-2 gap-y-1 py-1.5">
+            <div className="flex-1 min-w-0 flex flex-wrap items-center gap-x-2 gap-y-1">
+              <span className="font-medium text-slate-800 break-all">{x.label}</span>
+              {x.sheet && <span className="text-xs text-slate-400">({x.sheet})</span>}
+              {x.statuses.map((s) => (
+                <span key={s.what} className="rounded-full bg-rose-100 px-2 py-px text-xs font-semibold text-rose-700">{s.what}: {s.value}</span>
+              ))}
+              {x.note && <span className="text-xs text-slate-500">{x.note}</span>}
+              {builder && !g.sample && <span className="text-xs text-amber-700">Not found among this run's samples</span>}
+            </div>
+            {builder && g.sample && (
+              <button type="button" className="btn-danger text-xs py-1 shrink-0" disabled={!canEdit} onClick={() => remove([g])}
+                title={`Take ${g.sample.sample_id} out of this run${g.rows.length > 1 ? ` (all ${g.rows.length} of its files)` : ""}`}>
+                <Icon name="x" size={13} /> Remove
+              </button>
+            )}
+            {builder && !g.sample && (
+              <button type="button" className="btn-ghost text-xs py-1 shrink-0" disabled={!canEdit} onClick={() => deleteRow(x)}>
+                Delete row
+              </button>
+            )}
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+/** How many report rows have a non-OK status in this step ("index" | "md5"); the builder blocks
+ *  moving past the step while it is above 0. */
+export function countFailures(files, mode) {
+  return (files || []).reduce((n, f) => n + ((f.sheets && findIssues(f.sheets, mode)) || []).length, 0);
+}
+
 const STATUS_OPTIONS = ["OK", "FAIL", "MISMATCH"];
 const statusOptions = (header) => (["md5status", "indexstatus"].includes(colKey(header)) ? STATUS_OPTIONS : null);
 
@@ -84,8 +310,11 @@ const MODES = {
 };
 
 /** Index Verification and MD5sum: two views of one uploaded verification report (`mode` "index" | "md5";
- *  no mode = the whole file). Structure only: verification logic is not implemented yet. */
-export default function Md5Verification({ runNumber, files, setFiles, mode }) {
+ *  no mode = the whole file). Structure only: verification logic is not implemented yet.
+ *  `builder` (consolidated-Excel builder only): {samples, removed, editable, remove(ids, reason), restore(ids)}
+ *  lets Index Verification and MD5sum take failed samples out of the run. The builder itself stops the
+ *  run going past a step whose report still has failed rows (see countFailures). */
+export default function Md5Verification({ runNumber, files, setFiles, mode, builder }) {
   const m = MODES[mode];
   const canUpload = mode !== "md5";
   const columns = m ? pickColumns(mode) : undefined;
@@ -118,10 +347,12 @@ export default function Md5Verification({ runNumber, files, setFiles, mode }) {
           No verification report yet. Upload it in the <b>Index Verification</b> step — it shows here automatically.
         </div>
       )}
+      {builder && <RemovedList builder={builder} />}
       {files.length > 0 && (
         <ul className="space-y-3">
           {files.map((f) => (
             <li key={f.id} className="space-y-2">
+              {f.sheets && <IssueList issues={findIssues(f.sheets, mode)} runNumber={runNumber} mode={mode} file={f} builder={builder} actions={actions} />}
               {f.sheets ? (
                 <SheetViewer name={f.name} sheets={notesLast(f.sheets)} persisted={f.persisted} saveState={f.saveState} savedAt={f.savedAt} columns={columns} cellTone={statusTone} cellOptions={statusOptions} onDownload={(sh) => downloadColoured(f.name, sh)} onSave={(sh) => actions.save(f, sh)} onRemove={canUpload ? () => actions.remove(f) : undefined} />
               ) : (

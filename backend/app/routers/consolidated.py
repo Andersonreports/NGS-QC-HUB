@@ -113,6 +113,8 @@ def _data(d: models.ConsolidatedDraft) -> dict:
     data.setdefault("fastp_html", {})  # {file name: {sha, size, status, sample_id, genid, values, ...}}
     data.setdefault("vcf", {})  # {sample_id: {total_records, alt_variants, merged_vcf_mb, deduped_bam_gb}} — optional stage
     data.setdefault("vcf_files", {})  # {file name: {name, sha, genid, status, sample_id, message, values, samples, ...}}
+    data.setdefault("gender_snapshots", {})  # {sample_id: {sry, amely}} IGV picture names from the gender file (app only)
+    data.setdefault("removed", {})  # {sample_id: {reason, by, at}} — taken out of the run (e.g. failed MD5sum)
     return data
 
 
@@ -131,8 +133,14 @@ def _editable(run: models.Run):
         )
 
 
-def _samples(d: models.ConsolidatedDraft) -> dict:
+def _all_samples(d: models.ConsolidatedDraft) -> dict:
+    """Every sample of the RAW Excel, removed ones included."""
     return json.loads(d.samples_json)
+
+
+def _samples(d: models.ConsolidatedDraft) -> dict:
+    """The run's samples without those removed from it (see C.active_samples)."""
+    return C.active_samples(_all_samples(d), json.loads(d.data_json or "{}"))
 
 
 async def _read_upload(f: UploadFile) -> bytes:
@@ -227,6 +235,8 @@ def _state(run: models.Run, d: models.ConsolidatedDraft) -> dict:
             "run_label": al.get("run_label"), "platform": al.get("platform"),
         },
         "samples": samples,
+        "removed_samples": [{**s, **data["removed"][s["sample_id"]]} for s in _all_samples(d)["samples"]
+                            if s["sample_id"] in data["removed"]],
         "sample_info_fields": [{"key": k, "label": h, "required": r} for k, h, r in C.SAMPLE_INFO_FIELDS],
         "stages": stages,
         "all_complete": all(stages[s]["status"] == "completed" for s in C.STAGE_IDS),
@@ -262,6 +272,7 @@ def _state(run: models.Run, d: models.ConsolidatedDraft) -> dict:
         "hs_metric_labels": [l for l in hs_labels if l != C.HS_FORMULA_METRIC],
         "hs_values": {sid: m for sid, m in data["hs"].items()},
         "hs_notes": data["hs_notes"],
+        "gender_snapshots": data["gender_snapshots"],
         "fastp_html": _html_summary(data),
         "vcf": [{"sample_id": s["sample_id"], "gen_id": data["sample_info"].get(s["sample_id"], {}).get("gen_id"),
                  "present": s["sample_id"] in data["vcf"], "qc": QR.evaluate(vcf_cfg, data["vcf"].get(s["sample_id"])),
@@ -504,7 +515,8 @@ async def upload_sample_info(run_number: str, file: UploadFile = File(...), db: 
 @router.post("/stages/checklist/gender/upload")
 async def upload_gender(run_number: str, file: UploadFile = File(...), db: Session = Depends(get_db),
                         user: models.User = Depends(primary)):
-    """Excel with Sample_ID / Anderson ID and Gender_IGV: fills only Gender_IGV."""
+    """A table with Sample_ID / Anderson ID / Gen_ID (or the SRY-AMELY pipeline's 'Sample', a short Gen_ID)
+    and Gender_IGV (or 'Gender'): fills only Gender_IGV, matching Gen_IDs from Sample Info."""
     return await _sample_info_upload(run_number, file, db, user, only=["gender_igv"])
 
 
@@ -519,7 +531,8 @@ async def _sample_info_upload(run_number, file, db, user, only=None):
         with os.fdopen(fd, "wb") as fh:
             fh.write(raw)
         try:
-            matched, notes = C.parse_sample_info_upload(tmp, file.filename or "", _samples(d)["samples"], only)
+            gens = {sid: v.get("gen_id") for sid, v in _data(d)["sample_info"].items() if v.get("gen_id")}
+            matched, notes = C.parse_sample_info_upload(tmp, file.filename or "", _samples(d)["samples"], only, gens)
         except C.StageError as e:
             raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, {"message": e.message, "details": e.details})
         except Exception:
@@ -528,6 +541,13 @@ async def _sample_info_upload(run_number, file, db, user, only=None):
         os.unlink(tmp)
     data = _data(d)
     for sid, vals in matched.items():
+        # Gender file: its SRY / AMELY snapshot names go apart from Sample Info (shown in the app, never exported).
+        snap = {k[1:]: vals.pop(k) for k in list(vals) if k.startswith("_")}
+        if only == ["gender_igv"]:
+            if any(snap.values()):
+                data["gender_snapshots"][sid] = snap
+            else:
+                data["gender_snapshots"].pop(sid, None)  # a new file without pictures: drop the old names
         cur = data["sample_info"].setdefault(sid, {})
         cur.update({k: v for k, v in vals.items() if v is not None})
     _invalidate(data, *(() if only else ("sample_info",)))
@@ -1054,6 +1074,7 @@ def clear_gender(run_number: str, db: Session = Depends(get_db), user: models.Us
     data = _data(d)
     for v in data["sample_info"].values():
         v.pop("gender_igv", None)
+    data["gender_snapshots"] = {}
     data["done"]["checklist"] = False
     _save(db, d, data, user)
     return _state(run, d)
@@ -1119,6 +1140,51 @@ def reopen_stage(run_number: str, stage: str, db: Session = Depends(get_db), use
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Unknown stage")
     data = _data(d)
     _invalidate(data, stage)
+    _save(db, d, data, user)
+    return _state(run, d)
+
+
+class RemoveSamplesBody(BaseModel):
+    sample_ids: List[str]
+    reason: str = ""
+
+
+@router.post("/samples/remove")
+def remove_samples(run_number: str, body: RemoveSamplesBody, db: Session = Depends(get_db),
+                   user: models.User = Depends(primary)):
+    """Takes samples out of this run's build (e.g. their files failed MD5sum): they no longer appear in
+    any stage, the consolidated Excel or the mail report. Their entered data is kept, so restoring brings
+    it back. The 'Standard AL' sheet of the workbook stays exactly as the RAW Excel was uploaded."""
+    run = _run(db, run_number)
+    _editable(run)
+    d = _draft(db, run)
+    data = _data(d)
+    ids = {s["sample_id"] for s in _all_samples(d)["samples"]}
+    unknown = [i for i in body.sample_ids if i not in ids]
+    if unknown:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, f"Not samples of this run: {', '.join(unknown)}")
+    left = ids - set(data["removed"]) - set(body.sample_ids)
+    if not left:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Every sample of the run would be removed; at least one must stay.")
+    at = datetime.utcnow().isoformat(timespec="seconds") + "Z"
+    for sid in body.sample_ids:
+        data["removed"][sid] = {"reason": body.reason.strip(), "by": user.full_name, "at": at}
+    _save(db, d, data, user)
+    return _state(run, d)
+
+
+@router.post("/samples/restore")
+def restore_samples(run_number: str, body: RemoveSamplesBody, db: Session = Depends(get_db),
+                    user: models.User = Depends(primary)):
+    """Puts removed samples back into the run. Finished stages are re-opened, since they were
+    completed without these samples."""
+    run = _run(db, run_number)
+    _editable(run)
+    d = _draft(db, run)
+    data = _data(d)
+    back = [sid for sid in body.sample_ids if data["removed"].pop(sid, None) is not None]
+    if back:
+        _invalidate(data, *C.STAGE_IDS)
     _save(db, d, data, user)
     return _state(run, d)
 

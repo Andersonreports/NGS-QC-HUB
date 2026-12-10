@@ -5,7 +5,7 @@ import { Alert, ClientChip, SampleTypeChips, sampleTypeCell, GenderChip, Icon, S
 import { TestTag } from "./SamplePreview";
 import { BuildNavContext } from "../buildNav";
 import { useFileDrop } from "../dropFiles";
-import Md5Verification from "./preprocessing/Md5Verification";
+import Md5Verification, { countFailures } from "./preprocessing/Md5Verification";
 import { loadSaved } from "./preprocessing/persist";
 
 /* ---------------------------------------------------------------------------------
@@ -248,12 +248,32 @@ const STEPS = [
 const PRE_STEPS = STEPS.filter((s) => s.wf);
 const PRE_WFS = [...new Set(PRE_STEPS.map((s) => s.wf))];
 
+// A sample goes on only once it passed: nothing past Index Verification while the report has a failed
+// index status, nothing past MD5sum while it has a failed MD5 status (fix the status, or remove the sample).
+const GATES = PRE_STEPS.filter((s) => s.mode === "index" || s.mode === "md5");
+/** The first gate step that stops a move to `targetId` (null = free to go). */
+function blockingGate(targetId, pre) {
+  const t = STEPS.findIndex((s) => s.id === targetId);
+  return GATES.find((g) => t > STEPS.indexOf(g) && countFailures(pre[g.wf], g.mode) > 0) || null;
+}
+const gateMessage = (g, pre) => {
+  const n = countFailures(pre[g.wf], g.mode);
+  return `${n} file${n > 1 ? "s" : ""} failed ${g.label}. The run cannot go further until every file passes: ` +
+    `correct the status in the report and Save, or remove the failed samples from the run.`;
+};
+
 /** A Pre-processing workflow shown as a builder step. Its files are saved as they are in the
  *  Pre-processing tab (Save in the sheet viewer); continuing needs no extra save. */
-function PreprocessingStep({ step, runNumber, files, setFiles, continueRef }) {
-  continueRef.current = null;
+function PreprocessingStep({ step, runNumber, files, setFiles, continueRef, state, setState }) {
+  continueRef.current = null; // failed verification is checked by the builder (blockingGate)
   const { Component } = step;
-  return <Component runNumber={runNumber} files={files} setFiles={setFiles} mode={step.mode} />;
+  // Index Verification / MD5sum can take failed samples out of the run (they then leave every later stage).
+  const builder = step.mode ? {
+    samples: state.samples, removed: state.removed_samples || [], editable: state.editable,
+    remove: async (ids, reason) => setState(await api.consolidated.removeSamples(runNumber, ids, reason)),
+    restore: async (ids) => setState(await api.consolidated.restoreSamples(runNumber, ids)),
+  } : undefined;
+  return <Component runNumber={runNumber} files={files} setFiles={setFiles} mode={step.mode} builder={builder} />;
 }
 
 /** Samples that have this stage's data, for the "(n/total)" under the stage name; null = no count shown. */
@@ -297,7 +317,7 @@ function Stepper({ state, step, onStep, preDone = {} }) {
   return (
     // Own row on narrow screens; between the title and Full screen from lg up.
     <nav aria-label="Stages" className="basis-full order-last overflow-x-auto lg:basis-0 lg:order-none lg:flex-1 lg:min-w-0">
-      <ol className="flex items-start min-w-[34rem] px-1 pt-1">
+      <ol className="flex items-start min-w-[30rem] px-1 pt-0.5">
         {STEPS.map((s, i) => {
           const status = stepStatus(state, s, preDone);
           const done = status === "done";
@@ -308,33 +328,33 @@ function Stepper({ state, step, onStep, preDone = {} }) {
             <li key={s.id} className="relative flex-1 flex flex-col items-center">
               {/* connector to the next stage: solid once this stage is done, dashed ahead */}
               {i < STEPS.length - 1 && (
-                <span aria-hidden="true" className={`absolute top-[18px] left-[calc(50%+23px)] right-[calc(-50%+23px)] ${done ? "h-[3px] -mt-px rounded-full bg-teal-700" : "border-t-2 border-dashed border-slate-300"}`} />
+                <span aria-hidden="true" className={`absolute top-[14px] left-[calc(50%+19px)] right-[calc(-50%+19px)] ${done ? "h-[2px] -mt-px rounded-full bg-teal-700" : "border-t-2 border-dashed border-slate-300"}`} />
               )}
               <button type="button" onClick={() => onStep(s.id)} aria-current={active ? "step" : undefined}
                 title={`${s.n}. ${s.label}${done ? " — done" : partial ? " — partly done (some samples still missing)" : ""}`}
-                className={`group relative grid place-items-center w-9 h-9 rounded-full transition-all duration-300
-                  ${active ? "ring-2 ring-brand-600 ring-offset-2 ring-offset-white scale-110 shadow-md" : "hover:scale-105"}`}>
+                className={`group relative grid place-items-center w-7 h-7 rounded-full transition-all duration-300
+                  ${active ? "ring-2 ring-brand-600 ring-offset-1 ring-offset-white scale-110 shadow" : "hover:scale-105"}`}>
                 {STAGE_IMG[s.id] ? (
                   // Not started yet: shown greyed out until the stage has data.
                   <img src={STAGE_IMG[s.id]} alt="" draggable={false}
-                    className={`w-9 h-9 object-contain select-none ${active || done || partial ? "" : "grayscale opacity-50 group-hover:opacity-80"}`} />
+                    className={`w-7 h-7 object-contain select-none ${active || done || partial ? "" : "grayscale opacity-50 group-hover:opacity-80"}`} />
                 ) : (
-                  <Icon name={s.icon} size={15} className={active ? "text-brand-700" : done ? "text-teal-700" : partial ? "text-amber-600" : "text-slate-400"} />
+                  <Icon name={s.icon} size={13} className={active ? "text-brand-700" : done ? "text-teal-700" : partial ? "text-amber-600" : "text-slate-400"} />
                 )}
                 {done && (
-                  <span className="absolute -right-1 -bottom-1 grid place-items-center w-3 h-3 rounded-full bg-teal-700 text-white ring-[1.5px] ring-white">
-                    <svg viewBox="0 0 20 20" className="w-[7px] h-[7px]" fill="none" stroke="currentColor" strokeWidth="3.5" strokeLinecap="round" strokeLinejoin="round"><path d="M4 10.5l4 4 8-9" /></svg>
+                  <span className="absolute -right-0.5 -bottom-0.5 grid place-items-center w-2.5 h-2.5 rounded-full bg-teal-700 text-white ring-[1.5px] ring-white">
+                    <svg viewBox="0 0 20 20" className="w-[6px] h-[6px]" fill="none" stroke="currentColor" strokeWidth="3.5" strokeLinecap="round" strokeLinejoin="round"><path d="M4 10.5l4 4 8-9" /></svg>
                   </span>
                 )}
                 {partial && (
-                  <span className="absolute -right-1 -bottom-1 grid place-items-center w-3 h-3 rounded-full bg-amber-500 text-white text-[8px] font-black leading-none ring-[1.5px] ring-white">!</span>
+                  <span className="absolute -right-0.5 -bottom-0.5 grid place-items-center w-2.5 h-2.5 rounded-full bg-amber-500 text-white text-[7px] font-black leading-none ring-[1.5px] ring-white">!</span>
                 )}
               </button>
               <button type="button" tabIndex={-1} onClick={() => onStep(s.id)}
-                className={`mt-1 px-0.5 text-center text-[10px] leading-tight ${active ? "font-bold text-brand-800" : done ? "font-semibold text-teal-800" : partial ? "font-semibold text-amber-700" : "font-medium text-slate-400"}`}>
+                className={`mt-0.5 px-0.5 text-center text-[9px] leading-tight ${active ? "font-bold text-brand-800" : done ? "font-semibold text-teal-800" : partial ? "font-semibold text-amber-700" : "font-medium text-slate-400"}`}>
                 {s.label}
-                {count && <span className="block mt-0.5 font-semibold tabular-nums">({count})</span>}
-                {active && <span className="inline-block mt-0.5 px-1.5 py-px rounded-full bg-brand-700 text-white text-[9px] font-bold tracking-wide">CURRENT</span>}
+                {count && <span className="block font-semibold tabular-nums">({count})</span>}
+                {active && <span className="inline-block mt-0.5 px-1 py-px rounded-full bg-brand-700 text-white text-[8px] font-bold tracking-wide">CURRENT</span>}
               </button>
             </li>
           );
@@ -353,6 +373,7 @@ export function ConsolidatedBuilder({ runNumber, onClose, onSubmitted, fs = fals
   const continueRef = useRef(null);
   // Files of the Pre-processing steps, per workflow (loaded from what is saved for the run).
   const [pre, setPre] = useState({});
+  const [gateMsg, setGateMsg] = useState(null);
   const preDone = Object.fromEntries(PRE_WFS.map((wf) => [wf, (pre[wf] || []).some((f) => f.persisted)]));
   const setPreFiles = (wf) => (updater) =>
     setPre((cur) => ({ ...cur, [wf]: typeof updater === "function" ? updater(cur[wf] || []) : updater }));
@@ -369,12 +390,29 @@ export function ConsolidatedBuilder({ runNumber, onClose, onSubmitted, fs = fals
       // the build itself has not started; once Sample Info is done they never pull the user back.
       const preNext = st.stages.sample_info.status !== "completed" && PRE_STEPS.find((s, i) => !saved[i].some((f) => f.persisted));
       const next = ["sample_info", "fastp", "checklist", "hs_metrics"].find((id) => st.stages[id].status !== "completed");
-      setStep(preNext ? preNext.id : next || "review");
+      const want = preNext ? preNext.id : next || "review";
+      const preMap = Object.fromEntries(PRE_WFS.map((wf, i) => [wf, savedByWf[i]]));
+      const gate = st.editable && blockingGate(want, preMap); // failed verification: open on that step
+      setStep(gate ? gate.id : want);
     }).catch((e) => setLoadError(e.message));
   }, [runNumber]);
 
   const idx = STEPS.findIndex((s) => s.id === step);
-  const goTo = (id) => { setStep(id); window.scrollTo({ top: 0 }); };
+  const goTo = (id) => {
+    const gate = state?.editable && blockingGate(id, pre);
+    if (gate) {
+      setGateMsg(gateMessage(gate, pre));
+      setStep(gate.id);
+      window.scrollTo({ top: 0, behavior: "smooth" });
+      return;
+    }
+    setGateMsg(null);
+    setStep(id);
+    window.scrollTo({ top: 0 });
+  };
+  // The message goes once the step it belongs to has no failed files left.
+  const gateStep = GATES.find((g) => g.id === step);
+  const gateOpen = gateMsg && gateStep && countFailures(pre[gateStep.wf], gateStep.mode) > 0;
 
   async function saveAndContinue() {
     setWorking(true);
@@ -413,8 +451,11 @@ export function ConsolidatedBuilder({ runNumber, onClose, onSubmitted, fs = fals
                 {!state.editable && (
                   <div className="mb-4"><ReopenBanner runNumber={runNumber} setState={setState} setStep={setStep} /></div>
                 )}
+                {gateOpen && (
+                  <div className="mb-4"><Alert kind="error" onDismiss={() => setGateMsg(null)}>{gateMsg}</Alert></div>
+                )}
                 {PRE_STEPS.filter((s) => s.id === step).map((s) => (
-                  <PreprocessingStep key={s.id} step={s} runNumber={runNumber} files={pre[s.wf] || []} setFiles={setPreFiles(s.wf)} continueRef={continueRef} />
+                  <PreprocessingStep key={s.id} step={s} runNumber={runNumber} files={pre[s.wf] || []} setFiles={setPreFiles(s.wf)} continueRef={continueRef} state={state} setState={setState} />
                 ))}
                 {step === "sample_info" && <SampleInfoStage {...stageProps} />}
                 {step === "fastp" && <FastpStage {...stageProps} />}
@@ -1511,6 +1552,22 @@ Save and move to the next stage anyway? You can come back to add the remaining H
 
 /* ------------------------------------------------------------- Stage 3 */
 
+/** The SRY / AMELY IGV snapshot file names from the gender file, under Gender_IGV (shown here only, never exported):
+ *  which pictures to open when a sample's genders do not match. */
+function SnapshotNames({ snap }) {
+  if (!snap || !(snap.sry || snap.amely)) return null;
+  return (
+    <div className="mt-1 space-y-0.5 text-[10px] leading-tight text-slate-500">
+      {[["SRY", snap.sry], ["AMELY", snap.amely]].filter(([, n]) => n).map(([label, n]) => (
+        <div key={label} className="flex items-center gap-1 whitespace-nowrap" title={n}>
+          <span className="font-semibold text-slate-400">{label}</span>
+          <span className="font-mono select-all">{n}</span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 function ChecklistStage({ state, setState, runNumber, continueRef }) {
   const ctl = useStage(state, setState, runNumber, "checklist");
   const [edits, setEdits] = useState({});
@@ -1604,6 +1661,7 @@ function ChecklistStage({ state, setState, runNumber, continueRef }) {
             ) : (
               <td key={i} className={`${TD} text-xs whitespace-nowrap ${i === 2 ? "min-w-[14rem] whitespace-normal" : ""} ${/^gender_(trf|igv)$/i.test(cols[i]) && r.values[STATUS] === "Mismatch" ? `${QC_HL_CELL} ring-offset-0` : ""}`}>
                 {/^gender_/i.test(cols[i]) ? <GenderChip value={v} /> : v === null || v === undefined ? "" : String(v)}
+                {/^gender_igv$/i.test(cols[i]) && <SnapshotNames snap={state.gender_snapshots?.[r.sample_id]} />}
               </td>
             ))}
           </tr>

@@ -232,6 +232,15 @@ def parse_vcf_table(text: str, delimiter: str) -> tuple[list[dict], list[str]]:
 
 # --------------------------------------------------------------------------- Standard AL
 
+def active_samples(al: dict, data: dict) -> dict:
+    """The RAW Excel's samples minus those removed from the run (e.g. failed MD5sum): `data["removed"]`
+    maps sample_id -> {reason, by, at}. Every stage, the workbook and the mail report use these."""
+    removed = data.get("removed") or {}
+    if not removed:
+        return al
+    return {**al, "samples": [s for s in al["samples"] if s["sample_id"] not in removed]}
+
+
 def parse_standard_al(path: str) -> dict:
     """Reads the Wet Lab's RAW Excel workbook. Returns
     {samples: [{sample_id, sample_name, anderson_id, note}], run_date, platform}."""
@@ -318,24 +327,40 @@ def _read_tables(path: str, filename: str) -> list[tuple[str | None, list]]:
     raise StageError("Upload an .xlsx, .csv or .tsv file.")
 
 
-def _header(rows: list):
-    """(header keys, rows below it) of a table: the header is the first row naming Sample_ID / Anderson ID / Description."""
+def _header(rows: list, extra_ids: tuple = ()):
+    """(header keys, rows below it) of a table: the header is the first row naming Sample_ID / Anderson ID / Description
+    (or one of `extra_ids`, e.g. 'Sample' / 'Gen_ID' in a gender file)."""
     for i, r in enumerate(rows):
         keys = [_name_key(c) if c is not None else "" for c in r]
-        if "sampleid" in keys or "andersonid" in keys or "description" in keys:
+        if any(k in keys for k in ("sampleid", "andersonid", "description", *extra_ids)):
             return keys, rows[i + 1:]
-    raise StageError("No header row found. The first column row must include 'Sample_ID' (or 'Anderson ID').")
+    raise StageError("No header row found. The first column row must include 'Sample_ID' (or 'Anderson ID')"
+                     + (", 'Sample' or 'Gen_ID'." if extra_ids else "."))
 
 
-def parse_sample_info_upload(path: str, filename: str, samples: list[dict], only: list[str] | None = None) -> tuple[dict, list[str]]:
+# The gender file from the SRY / AMELY pipeline: "Sample" (short Gen_ID, e.g. 7282AF) and "Gender" (the IGV call).
+GENDER_ID_KEYS = ("sample", "genid")
+GENDER_IGV_ALIASES = ["genderigv", "gender"]
+SNAPSHOT_COLS = {"_sry": "srysnapshot", "_amely": "amelysnapshot"}  # returned with a "_" key: not Sample-Info fields
+
+
+def _gen_keys(gen_id) -> set[str]:
+    """Ways a Gen_ID may be written: in full (GEN_T_2.0.spik_7282AF) or its last part (7282AF)."""
+    g = str(gen_id or "").strip().lower()
+    return {g, g.rsplit("_", 1)[-1]} if g else set()
+
+
+def parse_sample_info_upload(path: str, filename: str, samples: list[dict], only: list[str] | None = None,
+                             gens: dict | None = None) -> tuple[dict, list[str]]:
     """Match rows of an uploaded table to the Standard AL samples by Sample_ID (falling back
-    to Anderson ID). A workbook may hold other tabs too: every tab is tried and the one matching
-    the most samples is used. Returns ({sample_id: {field: value}}, [notes])."""
+    to Anderson ID; for the gender file also Gen_ID, from `gens` {sample_id: gen_id}). A workbook may
+    hold other tabs too: every tab is tried and the one matching the most samples is used.
+    Returns ({sample_id: {field: value}}, [notes])."""
     tables = _read_tables(path, filename)
     best, first_error = None, None
     for name, rows in tables:
         try:
-            out, notes = _parse_sample_info_table(rows, samples, only)
+            out, notes = _parse_sample_info_table(rows, samples, only, gens)
         except StageError as e:
             first_error = first_error or e
             continue
@@ -352,35 +377,63 @@ def parse_sample_info_upload(path: str, filename: str, samples: list[dict], only
     return out, notes
 
 
-def _parse_sample_info_table(rows: list, samples: list[dict], only: list[str] | None) -> tuple[dict, list[str]]:
-    keys, rows = _header(rows)
+def _parse_sample_info_table(rows: list, samples: list[dict], only: list[str] | None,
+                             gens: dict | None = None) -> tuple[dict, list[str]]:
+    gender_file = only == ["gender_igv"]
+    keys, rows = _header(rows, GENDER_ID_KEYS if gender_file else ())
     by_sid = {s["sample_id"].lower(): s["sample_id"] for s in samples}
     by_and = {(s["anderson_id"] or "").lower(): s["sample_id"] for s in samples if s["anderson_id"]}
     id_col = keys.index("sampleid") if "sampleid" in keys else None
     and_col = next((keys.index(k) for k in ("andersonid", "description") if k in keys), None)
+    # Gender file: a "Sample" / "Gen_ID" column may hold a Gen_ID (full or short), a Sample_ID or an Anderson ID.
+    any_col = next((keys.index(k) for k in GENDER_ID_KEYS if k in keys), None) if gender_file else None
+    by_gen = {}
+    if gender_file:
+        ids = {s["sample_id"] for s in samples}
+        short = {}
+        for sid, g in (gens or {}).items():
+            if sid not in ids:
+                continue
+            for k in _gen_keys(g):
+                short.setdefault(k, set()).add(sid)
+        by_gen = {k: next(iter(v)) for k, v in short.items() if len(v) == 1}  # an ambiguous short form matches nothing
     # In a consolidated Sample-Info sheet 'Sample_ID' is the library id; in a plain
     # "Sample ID" column of Standard AL it is the patient name — only match the former.
     fcols = {}
     for fk in (only or FIELD_KEYS):
-        for alias in FIELD_ALIASES[fk]:
+        for alias in (GENDER_IGV_ALIASES if gender_file and fk == "gender_igv" else FIELD_ALIASES[fk]):
             if alias in keys and fk not in fcols:
                 fcols[fk] = keys.index(alias)
     if not fcols:
-        raise StageError("None of the expected columns were found in this file." if only else "None of the Sample-Info columns (Gen_ID, Test, Client, Gender_TRF, ...) were found in this file.")
+        raise StageError("No 'Gender_IGV' (or 'Gender') column was found in this file." if gender_file
+                         else "None of the expected columns were found in this file." if only
+                         else "None of the Sample-Info columns (Gen_ID, Test, Client, Gender_TRF, ...) were found in this file.")
     out, notes = {}, []
+    cell = lambda r, c: str(r[c]).strip().lower() if c is not None and c < len(r) and r[c] is not None else ""
     for r in rows:
         sid = None
-        if id_col is not None and id_col < len(r) and r[id_col] is not None:
-            sid = by_sid.get(str(r[id_col]).strip().lower())
-        if sid is None and and_col is not None and and_col < len(r) and r[and_col] is not None:
-            sid = by_and.get(str(r[and_col]).strip().lower())
+        if cell(r, id_col):
+            sid = by_sid.get(cell(r, id_col))
+        if sid is None and cell(r, and_col):
+            sid = by_and.get(cell(r, and_col))
+        if sid is None and cell(r, any_col):
+            v = cell(r, any_col)
+            sid = by_gen.get(v) or by_sid.get(v) or by_and.get(v)
         if sid is None:
             if any(v is not None and str(v).strip() for v in r):
-                notes.append(f"Row ignored — no matching Sample_ID/Anderson ID: {_clean(r[id_col if id_col is not None else 0])}")
+                shown = next((c for c in (id_col, any_col, and_col) if c is not None), 0)
+                notes.append(f"Row ignored — no matching {'Gen_ID/' if gender_file else ''}Sample_ID/Anderson ID: {_clean(r[shown]) if shown < len(r) else ''}")
             continue
         vals = {fk: _clean(r[i]) if i < len(r) else None for fk, i in fcols.items()}
+        if gender_file:  # the pipeline's IGV snapshot file names, shown in the app only (never exported)
+            for key, col in SNAPSHOT_COLS.items():
+                c = keys.index(col) if col in keys else None
+                vals[key] = _clean(r[c]) if c is not None and c < len(r) else None
         out[sid] = vals
     if not out:
+        if gender_file:
+            raise StageError("No row of this gender file matched this run's samples (by Gen_ID, Sample_ID or Anderson ID). "
+                             "Check that it is the file for this run, and that Sample Info has the Gen_IDs.", notes[:20])
         raise StageError("No rows in this file matched the samples of the uploaded RAW Excel.", notes[:20])
     return out, notes[:50]
 

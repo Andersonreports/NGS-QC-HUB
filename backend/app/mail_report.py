@@ -179,6 +179,7 @@ def build_report(run, draft, approver: dict | None = None) -> dict:
     for k, default in (("sample_info", {}), ("fastp", {}), ("hs", {}), ("done", {}), ("hs_notes", {}),
                        ("vcf", {}), ("fastp_review", {})):
         data.setdefault(k, default)
+    al = C.active_samples(al, data)  # samples removed from the run (failed MD5sum) are left out
     ordered = C.ordered_samples(al["samples"], data["sample_info"])
     sections = [b(run, al, data, ordered) for b in SECTION_BUILDERS]
     attention = [s["title"] for s in sections if s["fail"]]

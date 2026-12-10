@@ -290,6 +290,12 @@ export const api = {
     clear(run, stage) { return request(`${this.base(run)}/stages/${stage}/data`, { method: "DELETE" }); },
     preview(run) { return request(`${this.base(run)}/preview`); },
     reopenRun(run) { return request(`${this.base(run)}/reopen`, { method: "POST" }); },
+    removeSamples(run, sampleIds, reason) {
+      return request(`${this.base(run)}/samples/remove`, { method: "POST", json: { sample_ids: sampleIds, reason } });
+    },
+    restoreSamples(run, sampleIds) {
+      return request(`${this.base(run)}/samples/restore`, { method: "POST", json: { sample_ids: sampleIds } });
+    },
     acceptRaw(run) { return request(`${this.base(run)}/accept-raw`, { method: "POST" }); },
     submit(run) { return request(`${this.base(run)}/submit`, { method: "POST" }); },
   },
