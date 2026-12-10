@@ -40,7 +40,7 @@ const colName = (i) => {
  * `cellTone(header, value)` optionally returns extra classes for a data cell (e.g. status colours).
  * `onDownload(sheets)` replaces the built-in (unstyled) download.
  * `cellOptions(header)` optionally returns the allowed values of a column, edited with a dropdown. */
-export default function SheetViewer({ name, sheets: saved, persisted, saveState, savedAt, onSave, onRemove, columns, cellTone, onDownload, cellOptions }) {
+export default function SheetViewer({ name, sheets: saved, persisted, saveState, savedAt, onSave, onRemove, removeMessage, columns, cellTone, onDownload, cellOptions }) {
   const [draft, setDraft] = useState(saved);
   const sheets = draft;
   const edited = draft !== saved;
@@ -125,7 +125,7 @@ export default function SheetViewer({ name, sheets: saved, persisted, saveState,
           <Icon name="download" size={13} /> Download
         </button>
         {onRemove && (
-          <button className={`${btn} border-rose-200 text-rose-600 hover:bg-rose-50`} onClick={() => window.confirm(`Remove file "${name}"${persisted ? " from the saved files" : ""}?`) && onRemove().catch((e) => setErr(e.message))}>
+          <button className={`${btn} border-rose-200 text-rose-600 hover:bg-rose-50`} onClick={() => window.confirm(removeMessage || `Remove file "${name}"${persisted ? " from the saved files" : ""}?`) && onRemove().catch((e) => setErr(e.message))}>
             <Icon name="x" size={13} /> Remove file
           </button>
         )}

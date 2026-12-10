@@ -125,9 +125,22 @@ function RemovedList({ builder }) {
     setBusy(s.sample_id); setError(null);
     try { await builder.restore([s.sample_id]); } catch (e) { setError(e.message); } finally { setBusy(null); }
   };
+  const restoreAll = async () => {
+    const ids = builder.removed.map((s) => s.sample_id);
+    if (!window.confirm(`Put all ${ids.length} removed samples back into the run?\n\n${ids.join("\n")}\n\nFinished stages are re-opened so they are checked again with these samples.`)) return;
+    setBusy("*"); setError(null);
+    try { await builder.restore(ids); } catch (e) { setError(e.message); } finally { setBusy(null); }
+  };
   return (
     <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
-      <h3 className="text-sm font-semibold text-slate-700 mb-1">Removed from this run ({builder.removed.length})</h3>
+      <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
+        <h3 className="text-sm font-semibold text-slate-700">Removed from this run ({builder.removed.length})</h3>
+        {builder.removed.length > 1 && (
+          <button type="button" className="btn-ghost text-xs py-1" disabled={!!busy || !builder.editable} onClick={restoreAll}>
+            {busy === "*" ? <Spinner /> : <Icon name="repeat" size={13} />} Restore all
+          </button>
+        )}
+      </div>
       {error && <Alert kind="error" onDismiss={() => setError(null)}>{error}</Alert>}
       <ul className="divide-y divide-slate-200 text-sm">
         {builder.removed.map((s) => (
@@ -320,6 +333,21 @@ export default function Md5Verification({ runNumber, files, setFiles, mode, buil
   const columns = m ? pickColumns(mode) : undefined;
   const actions = fileActions(runNumber, "md5-verification", setFiles);
   const SHEET_EXT = /\.(tsv|csv|txt|md5|xlsx|xls)$/i;
+
+  // Samples taken out of the run because of this report (Index Verification / MD5sum failures).
+  // Deleting the report puts them back: the reason they were removed no longer exists.
+  const failedOut = (builder?.removed || []).filter((s) => /^Failed (Index Verification|MD5sum)\b/.test(s.reason || ""));
+  const removeReport = async (f) => {
+    await actions.remove(f);
+    if (builder?.editable && failedOut.length) await builder.restore(failedOut.map((s) => s.sample_id));
+  };
+  const removeMessage = (f) =>
+    `Remove file "${f.name}"${f.persisted ? " from the saved files" : ""}?` +
+    (builder?.editable && failedOut.length
+      ? `\n\nThe ${failedOut.length} sample${failedOut.length > 1 ? "s" : ""} removed from the run for failing ` +
+        `Index Verification / MD5sum (${failedOut.map((s) => s.sample_id).join(", ")}) will be put back, ` +
+        "and finished stages are re-opened so they are checked again with them."
+      : "");
   const add = async (picked) => {
     const items = picked.map((f) => ({ id: ++seq, name: f.name, size: f.size, status: "pending", message: "Waiting for verification" }));
     setFiles((cur) => [...cur, ...items]);
@@ -354,7 +382,7 @@ export default function Md5Verification({ runNumber, files, setFiles, mode, buil
             <li key={f.id} className="space-y-2">
               {f.sheets && <IssueList issues={findIssues(f.sheets, mode)} runNumber={runNumber} mode={mode} file={f} builder={builder} actions={actions} />}
               {f.sheets ? (
-                <SheetViewer name={f.name} sheets={notesLast(f.sheets)} persisted={f.persisted} saveState={f.saveState} savedAt={f.savedAt} columns={columns} cellTone={statusTone} cellOptions={statusOptions} onDownload={(sh) => downloadColoured(f.name, sh)} onSave={(sh) => actions.save(f, sh)} onRemove={canUpload ? () => actions.remove(f) : undefined} />
+                <SheetViewer name={f.name} sheets={notesLast(f.sheets)} persisted={f.persisted} saveState={f.saveState} savedAt={f.savedAt} columns={columns} cellTone={statusTone} cellOptions={statusOptions} onDownload={(sh) => downloadColoured(f.name, sh)} onSave={(sh) => actions.save(f, sh)} onRemove={canUpload ? () => removeReport(f) : undefined} removeMessage={removeMessage(f)} />
               ) : (
                 <ul>
                   <FileItem file={f} onRemove={(id) => setFiles((cur) => cur.filter((x) => x.id !== id))} />
