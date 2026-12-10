@@ -147,7 +147,7 @@ export default function TotalWorkDone({ refreshKey }) {
             <BigCard label="Total runs" art="runs" tone="violet" value={data.runs?.total ?? 0} caption="All runs in the system" noun="runs" onOpen={() => setListing({ category: "runs", title: "Total runs", tone: "violet" })} />
             <BigCard label="Total samples" art="samples" tone="blue" value={s.total} caption="In approved runs" onOpen={() => setListing({ category: "total", title: "Total samples", tone: "blue" })} />
             <BigCard label="QC pass" art="pass" tone="green" value={qc.pass} caption="Samples that passed" onOpen={() => setListing({ category: "pass", title: "QC pass", tone: "green" })} />
-            <BigCard label="QC fail" art="fail" tone="red" value={qc.fail} caption="Samples that failed" onOpen={() => setListing({ category: "fail", title: "QC fail", tone: "red" })} />
+            <BigCard label="Pending" art="fail" tone="red" value={qc.fail} caption="Samples that failed" onOpen={() => setListing({ category: "fail", title: "Pending", tone: "red" })} />
             <BigCard label="Resequence" art="repeat" tone="orange" value={qc.resequence} caption="Flagged to repeat" onOpen={() => setListing({ category: "resequence", title: "Resequence", tone: "orange" })} />
           </div>
 

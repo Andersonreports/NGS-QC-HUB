@@ -292,12 +292,12 @@ export default function App() {
   // a duplicate. There's no separate admin account — Primary Team Lead manages
   // team logins directly.
   const tabs = [
-    ...(OVERVIEW_ROLES.includes(effUser.role) ? [{ id: "overview", label: "Dashboard", icon: "flask" }] : []),
+    ...(OVERVIEW_ROLES.includes(effUser.role) ? [{ id: "overview", label: "Dashboard", icon: "grid" }] : []),
     { id: "work", label: "My work", badge: pendingCount, icon: "clock" },
     ...(effUser.role === "primary_team" ? [{ id: "build", label: "Build QC info", icon: "layers" }] : []),
     ...(effUser.role !== "wetlab"
       ? [
-          { id: "analysis", label: "Histogram", icon: "flask" },
+          { id: "analysis", label: "Histogram", icon: "activity" },
           { id: "monthly", label: "Monthly Report", icon: "file" },
         ]
       : []),
@@ -306,7 +306,7 @@ export default function App() {
   ];
   return (
     <BuildNavContext.Provider value={goBuild}>
-    <div className="min-h-screen">
+    <div className="min-h-screen lg:pl-[var(--sidebar-w,0px)]">
       <ReportMailHost user={effUser} />
       <TopBar
         user={effUser}

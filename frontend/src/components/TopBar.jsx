@@ -4,11 +4,67 @@ import { Icon, timeAgo } from "./ui";
 import { ORGS, currentOrgId } from "../orgs";
 import { tidyRun } from "../text";
 
+const SIDEBAR_W = 248;
+
+/** Navy side panel: app name, the admin's "Viewing as" role picker and the tabs. Fixed on the left
+ *  on laptops and up (App leaves --sidebar-w of room for it); a slide-in drawer on smaller screens. */
+function SidePanel({ isAdmin, roles, actingRole, onActingRole, tabs, activeTab, onTab, onClose, onHide }) {
+  return (
+    <>
+      <div className="flex items-center gap-2.5 px-1">
+        <span className="w-10 h-10 shrink-0 rounded-xl bg-brand-600 grid place-items-center text-white shadow-inner">
+          <Icon name="dna" size={20} />
+        </span>
+        <span className="min-w-0 flex-1 leading-tight">
+          <span className="block text-[15px] font-black tracking-tight text-white truncate">Germline QC Hub</span>
+          <span className="block mt-0.5 text-[9px] leading-snug font-bold uppercase tracking-[0.06em] text-accent-300 break-words">{ORGS[currentOrgId()]?.name}</span>
+        </span>
+        {onClose && (
+          <button type="button" onClick={onClose} aria-label="Close menu" className="w-10 h-10 grid place-items-center rounded-lg text-brand-100 hover:bg-white/10">
+            <Icon name="x" size={20} />
+          </button>
+        )}
+        {onHide && (
+          <button type="button" onClick={onHide} aria-label="Hide side panel" title="Hide side panel"
+            className="w-8 h-8 shrink-0 grid place-items-center rounded-lg text-brand-200 hover:bg-white/10 hover:text-white">
+            <Icon name="chevronsLeft" size={18} />
+          </button>
+        )}
+      </div>
+
+      {isAdmin && (
+        <label className="block px-1">
+          <span className="block pb-1.5 text-[11px] font-semibold tracking-wider text-brand-200/80">VIEWING AS</span>
+          <select value={actingRole} onChange={(e) => onActingRole(e.target.value)}
+            className="w-full h-10 rounded-lg border border-white/15 bg-brand-900 px-2.5 text-[13px] font-semibold text-white focus:outline-none focus:ring-2 focus:ring-brand-400">
+            {roles.map((rid) => <option key={rid} value={rid}>{ROLES[rid].label}</option>)}
+          </select>
+        </label>
+      )}
+
+      <nav aria-label="Main" className="flex flex-col gap-0.5">
+        {tabs.map((t) => {
+          const active = activeTab === t.id;
+          return (
+            <button key={t.id} type="button" onClick={() => onTab(t.id)} aria-current={active ? "page" : undefined}
+              className={`flex items-center gap-3 h-11 px-3 rounded-xl text-sm font-semibold transition-colors ${
+                active ? "bg-brand-600 text-white shadow-sm" : "text-brand-100/85 hover:bg-white/10 hover:text-white"}`}>
+              {t.icon && <Icon name={t.icon} size={19} className="shrink-0" />}
+              <span className="flex-1 text-left truncate">{t.label}</span>
+              {t.badge > 0 && (
+                <span className="min-w-[1.25rem] h-5 px-1 rounded-full bg-accent-600 text-white text-[11px] font-extrabold grid place-items-center">{t.badge}</span>
+              )}
+            </button>
+          );
+        })}
+      </nav>
+    </>
+  );
+}
+
 /**
- * Three clearly separate zones:
- *   dark brand bar  — the app name, centred, with who's signed in on the right
- *   white tab bar   — navigation, centred
- *   (page content on the slate background below)
+ * Dark brand bar on top (app name, who's signed in, notifications, sign out) and the navy side
+ * panel on the left with the role picker and the tabs.
  */
 export default function TopBar({
   user,
@@ -43,8 +99,41 @@ export default function TopBar({
     return () => document.removeEventListener("mousedown", onClickOutside);
   }, []);
 
+  // Side panel: shown when there is something to pick (several tabs, or the admin role picker).
+  const [drawer, setDrawer] = useState(false);
+  // Hidden on purpose (laptop and up): the page takes the full width; ☰ in the top bar brings it back.
+  const [hidden, setHidden] = useState(() => localStorage.getItem("qchub.sidePanelHidden") === "1");
+  const hasPanel = tabs.length > 1 || isAdmin;
+  const roles = Object.keys(ROLES).filter((rid) => !switchRoles || switchRoles.includes(rid));
+  useEffect(() => {
+    localStorage.setItem("qchub.sidePanelHidden", hidden ? "1" : "0");
+    document.documentElement.style.setProperty("--sidebar-w", hasPanel && !hidden ? `${SIDEBAR_W}px` : "0px");
+  }, [hasPanel, hidden]);
+  const openMenu = () => (window.matchMedia("(min-width: 1024px)").matches ? setHidden(false) : setDrawer(true));
+  useEffect(() => {
+    if (!drawer) return;
+    const esc = (e) => e.key === "Escape" && setDrawer(false);
+    document.addEventListener("keydown", esc);
+    return () => document.removeEventListener("keydown", esc);
+  }, [drawer]);
+  const panel = { isAdmin, roles, actingRole, onActingRole, tabs, activeTab };
+
   return (
-    <header className="sticky top-0 z-40 shadow-lg shadow-brand-950/20">
+    <>
+    {hasPanel && !hidden && (
+      <aside className="hidden lg:flex fixed inset-y-0 left-0 z-40 flex-col gap-6 bg-brand-950 px-3 py-4 overflow-y-auto" style={{ width: SIDEBAR_W }}>
+        <SidePanel {...panel} onTab={onTab} onHide={() => setHidden(true)} />
+      </aside>
+    )}
+    {hasPanel && drawer && (
+      <div className="lg:hidden fixed inset-0 z-50">
+        <button type="button" aria-label="Close menu" onClick={() => setDrawer(false)} className="absolute inset-0 bg-slate-900/45" />
+        <aside className="absolute inset-y-0 left-0 w-72 max-w-[85vw] flex flex-col gap-6 bg-brand-950 px-3 py-4 shadow-2xl overflow-y-auto">
+          <SidePanel {...panel} onTab={(id) => { onTab(id); setDrawer(false); }} onClose={() => setDrawer(false)} />
+        </aside>
+      </div>
+    )}
+    <header className="sticky top-0 z-30 shadow-lg shadow-brand-950/20">
       {/* ---------- brand bar ---------- */}
       <div className="relative z-20 text-white bg-gradient-to-r from-brand-950 via-brand-800 to-brand-600">
         {/* soft glows + accent hairline for depth */}
@@ -59,6 +148,12 @@ export default function TopBar({
           <div className="h-14 sm:h-[4.5rem] flex items-center gap-2 sm:gap-3">
             {/* balances the controls on the right so the title sits dead centre */}
             <div className="md:flex-1 shrink-0 flex items-center">
+              {hasPanel && (
+                <button type="button" onClick={openMenu} aria-label={hidden ? "Show side panel" : "Open menu"} title={hidden ? "Show side panel" : undefined}
+                  className={`${hidden ? "" : "lg:hidden"} w-9 h-9 sm:w-10 sm:h-10 grid place-items-center rounded-lg text-brand-100 hover:bg-white/15 hover:text-white`}>
+                  <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16" /></svg>
+                </button>
+              )}
               {user.role !== "wetlab" && <a
                 href="/"
                 title="Back to your modules"
@@ -173,64 +268,7 @@ export default function TopBar({
         </div>
       </div>
 
-      {/* ---------- admin role switcher ---------- */}
-      {isAdmin && (
-        <div className="bg-gradient-to-r from-brand-900 via-brand-800 to-brand-700 text-white border-b border-white/10">
-          <div className="w-full px-4 sm:px-6 lg:px-8 py-2 flex items-center sm:justify-center gap-2 overflow-x-auto whitespace-nowrap">
-            {Object.keys(ROLES).filter((rid) => !switchRoles || switchRoles.includes(rid)).map((rid) => {
-              const r = ROLES[rid];
-              const active = actingRole === rid;
-              return (
-                <button
-                  key={rid}
-                  onClick={() => onActingRole(rid)}
-                  aria-pressed={active}
-                  className={`shrink-0 px-3 py-1 rounded-full text-xs font-bold border transition-colors ${
-                    active
-                      ? "border-transparent text-white shadow-sm"
-                      : "border-white/20 text-brand-100 hover:bg-white/10"
-                  }`}
-                  style={active ? { background: r.color } : undefined}
-                >
-                  {r.label}
-                </button>
-              );
-            })}
-          </div>
-        </div>
-      )}
-
-      {/* ---------- tab bar (skipped when a role has only one screen) ---------- */}
-      {tabs.length > 1 && (
-      <div className="relative z-10 bg-gradient-to-r from-brand-50/95 via-white/90 to-brand-100/90 backdrop-blur-xl border-b border-brand-200/70 shadow-sm">
-        <nav className="w-full px-4 sm:px-6 lg:px-8 py-2 sm:py-2.5 flex sm:justify-center overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-          <div className="flex gap-1 p-1 rounded-full bg-brand-100/80 ring-1 ring-brand-200 shadow-inner">
-            {tabs.map((t) => {
-              const active = activeTab === t.id;
-              return (
-                <button
-                  key={t.id}
-                  onClick={() => onTab(t.id)}
-                  className={`group relative shrink-0 inline-flex items-center gap-1.5 px-3.5 sm:px-5 py-1.5 sm:py-2 text-[13px] sm:text-sm font-bold whitespace-nowrap rounded-full transition-all duration-200 ${
-                    active
-                      ? "bg-gradient-to-r from-brand-800 via-brand-700 to-brand-500 text-white shadow-lg shadow-brand-700/30 -translate-y-px"
-                      : "text-brand-800/80 hover:text-brand-900 hover:bg-white hover:shadow-sm"
-                  }`}
-                >
-                  {t.icon && <Icon name={t.icon} size={15} />}
-                  {t.label}
-                  {t.badge > 0 && (
-                    <span className="ml-1 inline-flex items-center justify-center min-w-[1.2rem] h-[1.2rem] text-[11px] font-extrabold rounded-full px-1 bg-gradient-to-br from-accent-400 to-accent-600 text-white shadow">
-                      {t.badge}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
-          </div>
-        </nav>
-      </div>
-      )}
     </header>
+    </>
   );
 }

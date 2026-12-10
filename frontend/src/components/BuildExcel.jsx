@@ -15,7 +15,7 @@ function RunRow({ item, onOpen, onChanged }) {
 
   return (
     <article className="px-5 sm:px-8 py-4 border-b border-brand-200/60 last:border-b-0 hover:bg-brand-100/50 transition-colors">
-      <div className="grid gap-4 items-center lg:grid-cols-[minmax(10rem,13rem)_minmax(0,1fr)_auto]">
+      <div className="grid gap-4 items-center xl:grid-cols-[minmax(9rem,12rem)_minmax(0,1fr)_auto]">
         <div className="flex items-center gap-4 min-w-0">
           <span className={`w-12 h-12 shrink-0 rounded-full grid place-items-center ${al ? "bg-brand-50 text-brand-700" : "bg-slate-100 text-slate-500"}`}>
             <Icon name="layers" size={20} />
@@ -27,20 +27,21 @@ function RunRow({ item, onOpen, onChanged }) {
         </div>
 
         {al ? (
-          <ol className="flex items-center min-w-0">
+          <ol className="grid grid-cols-7 min-w-0">
             {STAGE_LABELS.map(([key, label], i) => {
               const status = item.stages?.[key];
               const done = status === "completed";
               const soon = status === "placeholder";
               return (
-                <li key={key} className={`flex items-center ${i < STAGE_LABELS.length - 1 ? "flex-1" : ""} min-w-0`}>
-                  <span className="flex items-center gap-2 shrink-0">
-                    <span className={`w-7 h-7 rounded-full text-xs font-bold grid place-items-center ${done ? "bg-emerald-600 text-white" : soon ? "bg-slate-50 border-2 border-dashed border-slate-300 text-slate-400" : status === "in_progress" ? "bg-white border-2 border-brand-500 text-brand-600" : "bg-white border-2 border-slate-300 text-slate-400"}`}>
-                      {done ? "✓" : i + 1}
-                    </span>
-                    <span className={`text-sm whitespace-nowrap ${done ? "font-semibold text-emerald-700" : soon ? "text-slate-400" : "text-slate-600"}`} title={soon ? "Coming soon" : undefined}>{label}</span>
+                <li key={key} className="relative flex flex-col items-center min-w-0 px-0.5" title={`${i + 1}. ${label}${soon ? " (coming soon)" : done ? " — done" : ""}`}>
+                  {/* connector to the next step, running between the circle centres */}
+                  {i < STAGE_LABELS.length - 1 && (
+                    <span aria-hidden="true" className={`absolute top-[13px] left-[calc(50%+16px)] right-[calc(-50%+16px)] h-0.5 rounded-full ${done ? "bg-emerald-300" : "bg-slate-200"}`} />
+                  )}
+                  <span className={`relative w-7 h-7 rounded-full text-xs font-bold grid place-items-center ${done ? "bg-emerald-600 text-white" : soon ? "bg-slate-50 border-2 border-dashed border-slate-300 text-slate-400" : status === "in_progress" ? "bg-white border-2 border-brand-500 text-brand-600" : "bg-white border-2 border-slate-300 text-slate-400"}`}>
+                    {done ? "✓" : i + 1}
                   </span>
-                  {i < STAGE_LABELS.length - 1 && <span className={`flex-1 h-0.5 mx-2 min-w-[0.5rem] ${done ? "bg-emerald-300" : "bg-slate-200"}`} />}
+                  <span className={`mt-1 max-w-full truncate text-center text-xs leading-tight ${done ? "font-semibold text-emerald-700" : soon ? "text-slate-400" : "text-slate-600"}`}>{label}</span>
                 </li>
               );
             })}
@@ -50,7 +51,7 @@ function RunRow({ item, onOpen, onChanged }) {
         )}
 
         {al && (
-          <div className="flex items-center gap-3 lg:justify-end">
+          <div className="flex items-center gap-3 xl:justify-end">
             <span className="text-xs font-semibold text-slate-500 whitespace-nowrap">{item.done_count} of {total} done</span>
             <button className="btn-primary whitespace-nowrap" onClick={() => onOpen(item.run_number)}>
               <Icon name={allDone ? "upload" : "layers"} size={15} />

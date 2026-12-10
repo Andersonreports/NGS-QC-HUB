@@ -294,6 +294,35 @@ function IssueList({ issues, runNumber, mode, file, builder, actions }) {
   );
 }
 
+/** All / Failing / Pass filter of the report table, counted per sample (its R1 / R2 rows together):
+ *  a sample fails when any of its rows has a non-OK status in this step. Returns null when the sheet
+ *  has no status column (not a verification report), so no filter is shown. */
+const ID_COLS = ["sample", "andersonid", "file"];
+const statusFilter = (mode) => (rows) => {
+  const h = rows.findIndex((r) => r.some((c) => String(c ?? "").trim()));
+  if (h < 0) return null;
+  const keys = rows[h].map(colKey);
+  const st = (STATUS_COLS[mode] || ["indexstatus", "md5status"]).map((k) => keys.indexOf(k)).filter((c) => c >= 0);
+  if (!st.length) return null;
+  const idCol = ID_COLS.map((k) => keys.indexOf(k)).find((c) => c >= 0);
+  const groups = new Map();
+  rows.forEach((r, ri) => {
+    if (ri <= h || !r.some((c) => String(c ?? "").trim())) return;
+    const id = idCol >= 0 ? norm(r[idCol]) : "";
+    const key = id || `#${ri}`;
+    if (!groups.has(key)) groups.set(key, { rows: [], bad: false });
+    const g = groups.get(key);
+    g.rows.push(ri);
+    if (st.some((c) => !/^ok$/i.test(String(r[c] ?? "").trim()))) g.bad = true;
+  });
+  const all = [...groups.values()];
+  const opt = (id, label, gs) => ({ id, label, count: gs.length, rows: new Set(gs.flatMap((g) => g.rows)) });
+  return {
+    header: h,
+    options: [opt("all", "All", all), opt("fail", "Failing", all.filter((g) => g.bad)), opt("pass", "Pass", all.filter((g) => !g.bad))],
+  };
+};
+
 /** How many report rows have a non-OK status in this step ("index" | "md5"); the builder blocks
  *  moving past the step while it is above 0. */
 export function countFailures(files, mode) {
@@ -382,7 +411,7 @@ export default function Md5Verification({ runNumber, files, setFiles, mode, buil
             <li key={f.id} className="space-y-2">
               {f.sheets && <IssueList issues={findIssues(f.sheets, mode)} runNumber={runNumber} mode={mode} file={f} builder={builder} actions={actions} />}
               {f.sheets ? (
-                <SheetViewer name={f.name} sheets={notesLast(f.sheets)} persisted={f.persisted} saveState={f.saveState} savedAt={f.savedAt} columns={columns} cellTone={statusTone} cellOptions={statusOptions} onDownload={(sh) => downloadColoured(f.name, sh)} onSave={(sh) => actions.save(f, sh)} onRemove={canUpload ? () => removeReport(f) : undefined} removeMessage={removeMessage(f)} />
+                <SheetViewer name={f.name} sheets={notesLast(f.sheets)} persisted={f.persisted} saveState={f.saveState} savedAt={f.savedAt} columns={columns} cellTone={statusTone} cellOptions={statusOptions} onDownload={(sh) => downloadColoured(f.name, sh)} onSave={(sh) => actions.save(f, sh)} onRemove={canUpload ? () => removeReport(f) : undefined} removeMessage={removeMessage(f)} rowFilter={m ? statusFilter(mode) : undefined} />
               ) : (
                 <ul>
                   <FileItem file={f} onRemove={(id) => setFiles((cur) => cur.filter((x) => x.id !== id))} />

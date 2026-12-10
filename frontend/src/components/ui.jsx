@@ -20,6 +20,7 @@ const ICON_PATHS = {
   info: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z M12 11v5.5 M12 8v.01",
   refresh: "M4 12a8 8 0 0 1 14-5.3L21 9 M21 4v5h-5 M20 12a8 8 0 0 1-14 5.3L3 15 M3 20v-5h5",
   chevronLeft: "M15 6l-6 6 6 6",
+  chevronsLeft: "M11 17l-5-5 5-5 M18 17l-5-5 5-5",
   chevronRight: "M9 6l6 6-6 6",
   panelLeft: "M4 4h16v16H4z M10 4v16",
   pin: "M12 21s-6.5-6.3-6.5-10.8a6.5 6.5 0 1 1 13 0C18.5 14.7 12 21 12 21z M12 12.7a2.3 2.3 0 1 0 0-4.6 2.3 2.3 0 0 0 0 4.6z",
