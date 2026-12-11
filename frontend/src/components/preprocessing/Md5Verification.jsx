@@ -3,7 +3,7 @@ import { api } from "../../api";
 import { Alert, Icon, Spinner } from "../ui";
 import SheetViewer, { readSheets } from "./SheetViewer";
 import { fileActions } from "./persist";
-import { WorkflowCard, Dropzone, FileItem, StatusPill } from "./shared";
+import { WorkflowCard, Dropzone, FileItem } from "./shared";
 
 const STEPS = [
   { id: "upload", label: "Upload files" },
@@ -60,6 +60,20 @@ const statusTone = (header, value) => {
   const v = String(value ?? "").trim();
   if (!v) return "";
   return /^ok$/i.test(v) ? "bg-emerald-50 text-emerald-700 font-semibold" : "bg-rose-50 text-rose-700 font-semibold";
+};
+
+// Viewing: status cells as pills (✓ OK green, ✗ <value> red); other cells stay plain text.
+const statusPill = (header, value) => {
+  if (!["md5status", "indexstatus"].includes(colKey(header))) return null;
+  const v = String(value ?? "").trim();
+  if (!v) return null;
+  const ok = /^ok$/i.test(v);
+  return (
+    <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[0.7rem] font-semibold leading-none ring-1 ring-inset ${
+      ok ? "bg-emerald-50 text-emerald-700 ring-emerald-200" : "bg-rose-50 text-rose-700 ring-rose-200"}`}>
+      {ok ? "✓" : "✗"} {ok ? "OK" : v.charAt(0).toUpperCase() + v.slice(1).toLowerCase()}
+    </span>
+  );
 };
 
 // Rows of the report whose status (index_status in Index Verification, md5_status in MD5sum, both
@@ -158,13 +172,14 @@ function RemovedList({ builder }) {
   );
 }
 
-function IssueList({ issues, runNumber, mode, file, builder, actions }) {
+function IssueList({ issues, runNumber, mode, file, builder, actions, quietOk }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
   if (!issues) return null;
   const what = mode === "md5" ? "MD5" : mode === "index" ? "index" : "verification";
   const Step = mode === "md5" ? "MD5sum" : "Index Verification";
   if (!issues.length) {
+    if (quietOk) return null; // the report's summary line already says "✓ 47 OK · ✗ 0 failing"
     return (
       <div className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-800">
         <Icon name="circleCheck" size={16} /> Every sample's {what} status is OK.
@@ -397,6 +412,7 @@ export default function Md5Verification({ runNumber, files, setFiles, mode, buil
       steps={STEPS}
       current={files.length ? 1 : 0}
       hideSteps={files.length > 0}
+      bare={!!builder && files.length > 0}
     >
       {files.length === 0 && canUpload && <Dropzone multiple hint="Any file, or an md5 checksum list · .tsv/.csv/.txt/.xlsx open as a spreadsheet" onFiles={add} />}
       {files.length === 0 && !canUpload && (
@@ -409,9 +425,9 @@ export default function Md5Verification({ runNumber, files, setFiles, mode, buil
         <ul className="space-y-3">
           {files.map((f) => (
             <li key={f.id} className="space-y-2">
-              {f.sheets && <IssueList issues={findIssues(f.sheets, mode)} runNumber={runNumber} mode={mode} file={f} builder={builder} actions={actions} />}
+              {f.sheets && <IssueList issues={findIssues(f.sheets, mode)} runNumber={runNumber} mode={mode} file={f} builder={builder} actions={actions} quietOk={!!m} />}
               {f.sheets ? (
-                <SheetViewer name={f.name} sheets={notesLast(f.sheets)} persisted={f.persisted} saveState={f.saveState} savedAt={f.savedAt} columns={columns} cellTone={statusTone} cellOptions={statusOptions} onDownload={(sh) => downloadColoured(f.name, sh)} onSave={(sh) => actions.save(f, sh)} onRemove={canUpload ? () => removeReport(f) : undefined} removeMessage={removeMessage(f)} rowFilter={m ? statusFilter(mode) : undefined} />
+                <SheetViewer name={f.name} sheets={notesLast(f.sheets)} persisted={f.persisted} saveState={f.saveState} savedAt={f.savedAt} columns={columns} cellTone={statusTone} cellRender={statusPill} cellOptions={statusOptions} onDownload={(sh) => downloadColoured(f.name, sh)} onSave={(sh) => actions.save(f, sh)} onRemove={canUpload ? () => removeReport(f) : undefined} removeMessage={removeMessage(f)} rowFilter={m ? statusFilter(mode) : undefined} freezable={!!m} />
               ) : (
                 <ul>
                   <FileItem file={f} onRemove={(id) => setFiles((cur) => cur.filter((x) => x.id !== id))} />
@@ -422,20 +438,6 @@ export default function Md5Verification({ runNumber, files, setFiles, mode, buil
         </ul>
       )}
 
-      {!files.length && canUpload && <div className="rounded-xl border border-slate-200 p-4">
-        <div className="flex items-center justify-between mb-2">
-          <h3 className="text-sm font-semibold text-slate-800">Verification results</h3>
-          <StatusPill status="soon" />
-        </div>
-        <div className="grid place-items-center text-center py-6 text-slate-400">
-          <Icon name="circleCheck" size={28} />
-          <p className="text-sm mt-2">Results will appear here once verification is available.</p>
-        </div>
-      </div>}
-
-      <button className="btn-primary" disabled title="Verification logic is coming soon">
-        <Icon name={m ? m.icon : "shield"} size={15} /> {mode === "index" ? "Verify indexes" : "Verify checksums"}
-      </button>
     </WorkflowCard>
   );
 }

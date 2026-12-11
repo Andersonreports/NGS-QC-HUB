@@ -51,14 +51,15 @@ export function Steps({ steps, current }) {
 }
 
 /** Card chrome used by every workflow: icon badge, title, status, steps, body. */
-export function WorkflowCard({ icon, tone = "brand", title, subtitle, status, steps, current, hideSteps, children }) {
+// `bare`: no title header (used inside the builder, whose stage line already names the step).
+export function WorkflowCard({ icon, tone = "brand", title, subtitle, status, steps, current, hideSteps, bare, children }) {
   const tones = {
     brand: "from-brand-500 to-brand-700",
     violet: "from-violet-500 to-fuchsia-600",
   };
   return (
     <section className="rounded-2xl bg-white border border-slate-200 shadow-sm overflow-hidden flex flex-col">
-      <header className="flex items-start gap-4 p-5 sm:p-6 border-b border-slate-100">
+      {!bare && <header className="flex items-start gap-4 p-5 sm:p-6 border-b border-slate-100">
         <span className={`w-12 h-12 shrink-0 rounded-xl grid place-items-center text-white bg-gradient-to-br shadow ${tones[tone] || tones.brand}`}>
           <Icon name={icon} size={22} />
         </span>
@@ -67,13 +68,13 @@ export function WorkflowCard({ icon, tone = "brand", title, subtitle, status, st
           <p className="text-sm text-slate-500">{subtitle}</p>
         </div>
         <StatusPill status={status} />
-      </header>
+      </header>}
       {!hideSteps && (
         <div className="px-5 sm:px-6 py-4 bg-slate-50/70 border-b border-slate-100 overflow-x-auto">
           <Steps steps={steps} current={current} />
         </div>
       )}
-      <div className="p-5 sm:p-6 space-y-4 flex-1">{children}</div>
+      <div className={`${bare ? "p-4" : "p-5 sm:p-6"} space-y-4 flex-1`}>{children}</div>
     </section>
   );
 }

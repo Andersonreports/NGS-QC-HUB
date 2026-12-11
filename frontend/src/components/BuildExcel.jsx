@@ -138,7 +138,7 @@ function BuildExcelInner({ refreshKey, autoOpenRun, onAutoOpened, onSubmitted, f
         <header className="px-5 sm:px-8 py-5 bg-gradient-to-r from-brand-50 to-white border-b border-brand-200 flex flex-wrap items-start justify-between gap-3">
           <div>
             <h2 className="font-bold text-brand-900 text-xl">Build consolidated Excel</h2>
-            <p className="text-sm text-brand-800/70 mt-1">Pick a run to build its consolidated Excel step by step. Progress is saved automatically.</p>
+            <p className="text-sm text-brand-800/70 mt-1">Pick a run to build its consolidated Excel step by step.</p>
           </div>
           {toolbar(true)}
         </header>

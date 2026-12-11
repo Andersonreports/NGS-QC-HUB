@@ -139,19 +139,36 @@ function testTone(name) {
   return SPARE_TONES[hashOf(text.toUpperCase().replace(/\s+/g, " ")) % SPARE_TONES.length];
 }
 
-function Tag({ children, tone }) {
+function Tag({ children, tone, title }) {
   return (
     <span
       className={`inline-block max-w-full truncate align-middle text-[0.8594rem] font-bold px-2 py-0.5 rounded-md border ${tone}`}
-      title={typeof children === "string" ? children : undefined}
+      title={title ?? (typeof children === "string" ? children : undefined)}
     >
       {children}
     </span>
   );
 }
 
-export function TestTag({ value }) {
-  return <Tag tone={testTone(value)}>{value}</Tag>;
+// Short on-screen names for the long test names (the data, Excel and filters keep the full name).
+const SHORT_TESTS = [
+  [/whole\s*exome.*mito/i, "WES + Mito"],
+  [/whole\s*exome/i, "WES"],
+  [/clinical\s*exome/i, "CES"],
+  [/whole\s*genome/i, "WGS"],
+  [/^mito(chondrial)?\b.*genome/i, "Mito"],
+  [/comprehensive\s*carrier/i, "Comprehensive Carrier"],
+  [/advat.*carrier.*ngs/i, "Advat Carrier – NGS"],
+];
+export function shortTestName(name) {
+  const text = String(name ?? "").trim();
+  return SHORT_TESTS.find(([re]) => re.test(text))?.[1] || text;
+}
+
+/** `short`: show the short name (e.g. "WES"); hovering shows the full name. */
+export function TestTag({ value, short = false }) {
+  const label = short ? shortTestName(value) : value;
+  return <Tag tone={testTone(value)} title={value}>{label}</Tag>;
 }
 
 /** Renders one sample-info cell the way it should look, wherever it appears. */

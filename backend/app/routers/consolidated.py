@@ -974,6 +974,7 @@ def save_checklist(run_number: str, body: TatRows, db: Session = Depends(get_db)
     d = _draft(db, run)
     data = _data(d)
     ids = {s["sample_id"] for s in _samples(d)["samples"]}
+    tat_changed = False
     for row in body.rows:
         sid = row.get("sample_id")
         if sid not in ids:
@@ -982,11 +983,18 @@ def save_checklist(run_number: str, body: TatRows, db: Session = Depends(get_db)
             if field not in row:
                 continue
             v = row.get(field)
+            if field == "review" and v is not None and len(str(v).strip()) > 500:
+                raise HTTPException(status.HTTP_400_BAD_REQUEST, "The review text is limited to 500 characters")
+            before = data[field].get(sid)
             if v is None or str(v).strip() == "":
                 data[field].pop(sid, None)
             else:
                 data[field][sid] = str(v).strip()
-    data["done"]["checklist"] = False
+            tat_changed |= field == "tat" and data[field].get(sid) != before
+    # A review note (e.g. how a gender mismatch was resolved) doesn't change the checklist's data,
+    # so it doesn't re-open a finished stage; a TAT change still does.
+    if tat_changed:
+        data["done"]["checklist"] = False
     _save(db, d, data, user)
     return _state(run, d)
 
@@ -1354,9 +1362,13 @@ def list_buildable_runs(db: Session = Depends(get_db), user: models.User = Depen
                                    "sample_count": len(samples)}
             stages = {sid: _status(sid, data) for sid in C.STAGE_IDS}
             all_done = all(v == "completed" for v in stages.values())
-            # Builder steps 5-7 have no stored state of their own: VCF QC is a placeholder,
-            # the Checklist sheet is ready once the four data stages are done, Review once submitted.
-            stages["vcf_qc"] = "placeholder"
+            # Builder steps 5-7 have no stored state of their own. VCF QC (optional) follows its data,
+            # as in the builder: done when every sample has VCF values (or once submitted with some),
+            # in progress when only some do. The Checklist sheet is ready once the four data stages
+            # are done, Review once submitted.
+            have = sum(1 for s in samples if s["sample_id"] in data["vcf"])
+            stages["vcf_qc"] = ("completed" if have and (have == len(samples) or submitted)
+                                else "in_progress" if have else "pending")
             stages["checklist_sheet"] = "completed" if all_done else "pending"
             stages["review"] = "completed" if submitted else "pending"
             item["stages"] = stages
