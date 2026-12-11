@@ -399,7 +399,14 @@ async def advance_run(
     if user.role not in allowed_roles:
         who = " or ".join(sorted(allowed_roles)) if allowed_roles else "nobody"
         raise HTTPException(status.HTTP_403_FORBIDDEN, f"This step belongs to {who}, not {user.role}")
+    return await complete_current_stage(db, run, user, note, action, files)
 
+
+async def complete_current_stage(db: Session, run: models.Run, user: models.User, note: Optional[str],
+                                 action: Optional[str], files: List[UploadFile]) -> schemas.RunDetailOut:
+    """Records the run's current step as done (or reviewed) with its files and moves the run on.
+    The caller has already checked that `user` may act on this step."""
+    stage = STAGE_BY_ID[run.current_stage]
     is_review = run.current_stage in REVIEW_STAGE_IDS
     if is_review:
         if action not in ("approved", "rejected"):

@@ -205,6 +205,24 @@ export const api = {
     (files || []).forEach((f) => form.append("files", f));
     return request(`/api/runs/${encodeURIComponent(runNumber)}/advance`, { method: "POST", form });
   },
+  // Step 8-9: Consolidated PDF built automatically from the FastQC folders on the share
+  // plus the approved Excel. `seed` keeps the random quality-page picks the same between
+  // the analysis, the preview and the submitted PDF.
+  autoPdfAnalyse: (runNumber, seed) =>
+    request(`/api/runs/${encodeURIComponent(runNumber)}/auto-pdf${seed ? `?seed=${seed}` : ""}`),
+  autoPdfPreview: async (runNumber, seed) => {
+    const res = await fetch(`${BASE}/api/runs/${encodeURIComponent(runNumber)}/auto-pdf/preview?seed=${seed}`, {
+      headers: authHeaders(),
+    });
+    if (!res.ok) {
+      let detail = `Could not build the PDF (${res.status})`;
+      try { const d = await res.json(); if (typeof d.detail === "string") detail = d.detail; } catch { /* keep default */ }
+      throw new Error(detail);
+    }
+    return res.blob();
+  },
+  autoPdfSubmit: (runNumber, seed, note) =>
+    request(`/api/runs/${encodeURIComponent(runNumber)}/auto-pdf/submit`, { method: "POST", json: { seed, note } }),
   // Wet Lab's non-blocking review of the document awaiting head approval. Records a
   // note in the run history without advancing the run.
   reviewRun: (runNumber, { note } = {}) => {

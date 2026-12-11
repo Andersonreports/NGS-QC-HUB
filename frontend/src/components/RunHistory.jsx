@@ -161,7 +161,10 @@ export default function RunHistory({ runNumber, user, onBack, onChanged, onSilen
   const state = runState(run);
   // Wet Lab's optional review is actionable too, though the run isn't "awaiting" them.
   const actionable =
-    user && (isAwaiting(run, user.role) || (user.role === "wetlab" && wetlabCanReview(run)));
+    user && (isAwaiting(run, user.role) || (user.role === "wetlab" && wetlabCanReview(run)) ||
+      // either head may generate the Consolidated PDF automatically at step 8-9
+      (run.status === "in_progress" && run.current_stage === "pdf_uploaded" &&
+        (user.role === "primary_head" || user.role === "bioinfo_head")));
   // Mirrors the backend rule: a head can revert only their own latest approval, and only
   // while no later send-back/reset/revert has superseded it and the run has moved past it.
   const canRevert = (() => {

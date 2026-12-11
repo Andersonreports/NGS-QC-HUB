@@ -8,6 +8,7 @@ import FilePreview from "./FilePreview";
 import { PrimaryExcelStep, RawStep } from "./ConsolidatedBuilder";
 import { Alert, Icon, Spinner, formatBytes } from "./ui";
 import { openReportMail } from "./ReportMail";
+import AutoPdfPanel from "./AutoPdfPanel";
 
 /** Picks the right action for whatever step a run is sitting on. `inlinePreview`
  * lets the file(s) up for review be previewed right here — used from the compact
@@ -38,6 +39,25 @@ export default function RunActionForm({ run, user, onDone, inlinePreview = false
   if (user.role === "wetlab" && wetlabCanReview(run)) {
     return (
       <WetlabReviewForm run={run} stage={stage} user={user} onDone={onDone} inlinePreview={inlinePreview} hideFiles={compact} compact={compact} />
+    );
+  }
+
+  // Step 8-9: the Consolidated PDF can be generated from the FastQC folders by the
+  // Primary Team or either head; the Primary Team can still upload one by hand.
+  if (stage.id === "pdf_uploaded" && run.status === "in_progress" &&
+      ["primary_team", "primary_head", "bioinfo_head"].includes(user.role)) {
+    return (
+      <div className="space-y-4">
+        <AutoPdfPanel run={run} onDone={onDone} />
+        {user.role === "primary_team" && (
+          <details className="group rounded-xl border border-slate-200 bg-white">
+            <summary className="cursor-pointer select-none px-3 py-2 text-sm font-semibold text-slate-600">
+              Or upload a PDF manually
+            </summary>
+            <div className="p-3 pt-1"><UploadForm run={run} stage={stage} onDone={onDone} /></div>
+          </details>
+        )}
+      </div>
     );
   }
 
