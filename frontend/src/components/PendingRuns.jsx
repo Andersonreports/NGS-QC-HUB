@@ -95,7 +95,7 @@ export default function PendingRuns({ runs, user, onChanged, onViewRun, title })
                       className="font-mono font-bold text-sm text-slate-900 hover:text-brand-800 hover:underline truncate">
                       {run.run_number}
                     </button>
-                    <span className="text-[11px] text-slate-400 whitespace-nowrap">{timeAgo(run.updated_at)}</span>
+                    <span className="text-[0.8594rem] text-slate-400 whitespace-nowrap">{timeAgo(run.updated_at)}</span>
                   </div>
                   <p className="text-sm font-semibold text-slate-800 mt-1 leading-snug">{info.title}</p>
                   {user.role !== "primary_team" && stage.role !== "primary_team" && (

@@ -60,7 +60,7 @@ export default function FileRow({
         )}
       </button>
       {(uploadedBy || uploadedAt) && (
-        <p className="text-[11px] text-slate-400 mt-0.5 pl-3">
+        <p className="text-[0.8594rem] text-slate-400 mt-0.5 pl-3">
           {uploadedBy}
           {uploadedAt && ` · ${formatDateTime(uploadedAt)}`}
         </p>

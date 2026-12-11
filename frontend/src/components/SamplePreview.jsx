@@ -142,7 +142,7 @@ function testTone(name) {
 function Tag({ children, tone }) {
   return (
     <span
-      className={`inline-block max-w-full truncate align-middle text-[11px] font-bold px-2 py-0.5 rounded-md border ${tone}`}
+      className={`inline-block max-w-full truncate align-middle text-[0.8594rem] font-bold px-2 py-0.5 rounded-md border ${tone}`}
       title={typeof children === "string" ? children : undefined}
     >
       {children}
@@ -228,7 +228,7 @@ function StatusSelect({ value, options, editable, busy, onChange, label }) {
 }
 
 const TH =
-  "sticky top-0 z-20 bg-slate-100 text-left text-[11px] uppercase tracking-wider font-bold text-slate-500 px-4 py-3 border-b border-slate-200 whitespace-nowrap";
+  "sticky top-0 z-20 bg-slate-100 text-left text-[0.8594rem] uppercase tracking-wider font-bold text-slate-500 px-4 py-3 border-b border-slate-200 whitespace-nowrap";
 const TD = "px-4 py-3 border-b border-slate-100";
 
 function Chip({ active, disabled, onClick, block, children }) {
@@ -771,7 +771,7 @@ export default function SamplePreview({ runNumber, role, onDownload }) {
           </div>
           <div className="min-w-0 mr-auto">
             <div className="text-sm sm:text-base font-extrabold text-slate-800 leading-tight truncate">Sample information</div>
-            <div className="text-[11px] sm:text-xs text-slate-500 truncate">
+            <div className="text-[0.8594rem] sm:text-xs text-slate-500 truncate">
               {filtered ? `Showing ${visibleRows.length} of ${sheet.rows.length}` : `${sheet.rows.length} samples`}
               <span className="hidden sm:inline"> · Run {runNumber}</span>
             </div>
@@ -1013,7 +1013,7 @@ export default function SamplePreview({ runNumber, role, onDownload }) {
                       <Icon name="chevronRight" size={16} className="text-slate-300 mt-2 shrink-0" />
                     </div>
                     <div className="mt-3 flex items-center gap-x-4 gap-y-2 flex-wrap">
-                      <label className="flex items-center gap-2 text-[11px] font-bold text-slate-500" onClick={(e) => e.stopPropagation()}>
+                      <label className="flex items-center gap-2 text-[0.8594rem] font-bold text-slate-500" onClick={(e) => e.stopPropagation()}>
                         QC
                         <StatusSelect
                           label="QC Pass"
@@ -1024,7 +1024,7 @@ export default function SamplePreview({ runNumber, role, onDownload }) {
                           onChange={(v) => updateQC(row.row_index, "qc_pass", v)}
                         />
                       </label>
-                      <label className="flex items-center gap-2 text-[11px] font-bold text-slate-500" onClick={(e) => e.stopPropagation()}>
+                      <label className="flex items-center gap-2 text-[0.8594rem] font-bold text-slate-500" onClick={(e) => e.stopPropagation()}>
                         Re-seq
                         <StatusSelect
                           label="Re-Sequencing"
@@ -1041,7 +1041,7 @@ export default function SamplePreview({ runNumber, role, onDownload }) {
               })}
               {visibleRows.length === 0 && emptyState}
             </div>
-            <div className="shrink-0 px-4 py-2 border-t border-slate-100 bg-slate-50/70 flex items-center justify-between text-[11px] text-slate-400">
+            <div className="shrink-0 px-4 py-2 border-t border-slate-100 bg-slate-50/70 flex items-center justify-between text-[0.8594rem] text-slate-400">
               <span></span>
               <span className="tabular-nums">
                 {visibleRows.length} of {sheet.rows.length}
@@ -1081,7 +1081,7 @@ function Section({ icon, title, hint, children }) {
           <Icon name={icon} size={15} />
         </span>
         <span className="text-sm font-extrabold text-slate-800">{title}</span>
-        {hint && <span className="ml-auto text-[11px] font-semibold text-slate-400">{hint}</span>}
+        {hint && <span className="ml-auto text-[0.8594rem] font-semibold text-slate-400">{hint}</span>}
       </h3>
       <div className="p-4">{children}</div>
     </section>
@@ -1091,7 +1091,7 @@ function Section({ icon, title, hint, children }) {
 function Field({ label, children }) {
   return (
     <div className="min-w-0 rounded-xl bg-slate-50 border border-slate-100 px-3 py-2.5">
-      <div className="text-[10px] uppercase tracking-wider font-bold text-slate-400">{label}</div>
+      <div className="text-[0.7812rem] uppercase tracking-wider font-bold text-slate-400">{label}</div>
       <div className="text-sm mt-1 break-words text-slate-800">{children}</div>
     </div>
   );
@@ -1100,7 +1100,7 @@ function Field({ label, children }) {
 function MetricTile({ label, value }) {
   return (
     <div className="rounded-xl bg-slate-50 border border-slate-100 px-3 py-2 min-w-0">
-      <div className="text-[10px] uppercase tracking-wide font-bold text-slate-400 break-words">{label}</div>
+      <div className="text-[0.7812rem] uppercase tracking-wide font-bold text-slate-400 break-words">{label}</div>
       <div className={`text-sm font-bold mt-0.5 break-words tabular-nums ${value ? "text-slate-800" : "text-slate-300"}`}>{value ?? "—"}</div>
     </div>
   );
@@ -1249,7 +1249,7 @@ export function SampleModal({ row, colFor, idCol, metrics, canEditQC, saving, on
               <button className={navBtn} onClick={onPrev} disabled={!onPrev} title="Previous sample (←)" aria-label="Previous sample">
                 <Icon name="chevronLeft" size={16} />
               </button>
-              {position && <span className="text-[11px] font-semibold text-brand-100 tabular-nums w-14 text-center">{position}</span>}
+              {position && <span className="text-[0.8594rem] font-semibold text-brand-100 tabular-nums w-14 text-center">{position}</span>}
               <button className={navBtn} onClick={onNext} disabled={!onNext} title="Next sample (→)" aria-label="Next sample">
                 <Icon name="chevronRight" size={16} />
               </button>
@@ -1311,7 +1311,7 @@ export function SampleModal({ row, colFor, idCol, metrics, canEditQC, saving, on
                       </div>
                     )}
                     <div className={`rounded-xl border p-3 ${box}`}>
-                      <div className={`text-[11px] font-extrabold uppercase tracking-wider mb-2 ${head}`}>{title}</div>
+                      <div className={`text-[0.8594rem] font-extrabold uppercase tracking-wider mb-2 ${head}`}>{title}</div>
                       <div className="grid grid-cols-2 gap-2">
                         {FASTP_FIELDS.map((f) => (
                           <MetricTile key={f.key} label={f.label} value={formatMetric(fastp[part]?.[f.key])} />
@@ -1337,7 +1337,7 @@ export function SampleModal({ row, colFor, idCol, metrics, canEditQC, saving, on
                   <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
                     {highlights.map((h) => (
                       <div key={h.name} className="rounded-xl bg-gradient-to-br from-brand-700 to-brand-900 text-white px-3.5 py-3 shadow-sm">
-                        <div className="text-[10px] uppercase tracking-wider font-bold text-brand-200">{h.label}</div>
+                        <div className="text-[0.7812rem] uppercase tracking-wider font-bold text-brand-200">{h.label}</div>
                         <div className="text-xl font-extrabold mt-1 tabular-nums break-words">{h.value}</div>
                       </div>
                     ))}
@@ -1360,9 +1360,9 @@ export function SampleModal({ row, colFor, idCol, metrics, canEditQC, saving, on
                 {grouped.map((g) => (
                   <div key={g.title}>
                     <div className="flex items-center gap-2 mb-2">
-                      <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-500">{g.title}</span>
+                      <span className="text-[0.8594rem] font-extrabold uppercase tracking-wider text-slate-500">{g.title}</span>
                       <span className="flex-1 h-px bg-slate-200" />
-                      <span className="text-[10px] font-bold text-slate-400 tabular-nums">{g.names.length}</span>
+                      <span className="text-[0.7812rem] font-bold text-slate-400 tabular-nums">{g.names.length}</span>
                     </div>
                     <div className="grid grid-cols-1 min-[420px]:grid-cols-2 md:grid-cols-3 gap-2">
                       {g.names.map((metric) => (
@@ -1378,7 +1378,7 @@ export function SampleModal({ row, colFor, idCol, metrics, canEditQC, saving, on
 
         <footer className="px-3.5 sm:px-5 py-3 bg-white border-t border-slate-200 flex items-center gap-x-4 gap-y-2 flex-wrap shrink-0">
           {qcControls}
-          {!canEditQC && <span className="text-[11px] text-slate-400">{footerNote ?? "Only the Primary Team Lead can change these."}</span>}
+          {!canEditQC && <span className="text-[0.8594rem] text-slate-400">{footerNote ?? "Only the Primary Team Lead can change these."}</span>}
           {pdfError && <span className="text-xs font-semibold text-accent-700">{pdfError}</span>}
           <button className="btn-ghost ml-auto py-1.5 px-4 text-xs" onClick={onClose}>
             Close

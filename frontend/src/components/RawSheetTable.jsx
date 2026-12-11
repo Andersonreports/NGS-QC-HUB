@@ -84,7 +84,7 @@ export default function RawSheetTable({ sheets }) {
         </table>
       </div>
 
-      <p className="px-3 py-2 text-[11px] text-slate-400 border-t border-slate-100 shrink-0">
+      <p className="px-3 py-2 text-[0.8594rem] text-slate-400 border-t border-slate-100 shrink-0">
         {sheet.rows.length > MAX_PREVIEW_ROWS
           ? `Showing first ${MAX_PREVIEW_ROWS} of ${sheet.rows.length} rows, exactly as they appear in the file.`
           : `${sheet.rows.length} row${sheet.rows.length === 1 ? "" : "s"}, exactly as they appear in the file.`}

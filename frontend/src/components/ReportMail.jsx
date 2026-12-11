@@ -16,7 +16,7 @@ const roleLabel = (r) => ROLES?.[r]?.label || ROLES?.[r] || r || "—";
 function Row({ label, children }) {
   return (
     <div className="flex items-start gap-3 px-5 py-2 border-b border-slate-100 text-sm">
-      <span className="w-14 shrink-0 pt-px text-[11px] font-extrabold uppercase tracking-[0.12em] text-slate-400">{label}</span>
+      <span className="w-14 shrink-0 pt-px text-[0.8594rem] font-extrabold uppercase tracking-[0.12em] text-slate-400">{label}</span>
       <div className="min-w-0 flex-1 break-words text-slate-900">{children}</div>
     </div>
   );
@@ -71,7 +71,7 @@ function ReportMailModal({ runNumber, onClose }) {
           <span className="w-8 h-8 rounded-lg bg-white/15 ring-1 ring-white/25 flex items-center justify-center"><Icon name="mail" size={16} /></span>
           <div className="min-w-0">
             <h2 className="text-sm font-black tracking-tight">Review report email</h2>
-            <p className="text-[11px] text-brand-100/80 truncate">Run {runNumber} · nothing is sent until you click Send Mail</p>
+            <p className="text-[0.8594rem] text-brand-100/80 truncate">Run {runNumber} · nothing is sent until you click Send Mail</p>
           </div>
           <button type="button" onClick={onClose} disabled={sending} aria-label="Close" className="ml-auto w-8 h-8 rounded-lg hover:bg-white/15 flex items-center justify-center disabled:opacity-40">
             <Icon name="x" size={16} />

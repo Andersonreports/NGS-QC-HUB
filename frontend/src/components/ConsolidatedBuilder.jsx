@@ -24,7 +24,7 @@ const STATUS_LABEL = { pending: "Pending", in_progress: "In progress", completed
 
 export function StatusPill({ status }) {
   return (
-    <span className={`inline-block rounded-full px-2 py-0.5 text-[11px] font-semibold ${STATUS_STYLE[status]}`}>
+    <span className={`inline-block rounded-full px-2 py-0.5 text-[0.8594rem] font-semibold ${STATUS_STYLE[status]}`}>
       {STATUS_LABEL[status]}
     </span>
   );
@@ -347,14 +347,14 @@ function Stepper({ state, step, onStep, preDone = {} }) {
                   </span>
                 )}
                 {partial && (
-                  <span className="absolute -right-0.5 -bottom-0.5 grid place-items-center w-2.5 h-2.5 rounded-full bg-amber-500 text-white text-[7px] font-black leading-none ring-[1.5px] ring-white">!</span>
+                  <span className="absolute -right-0.5 -bottom-0.5 grid place-items-center w-2.5 h-2.5 rounded-full bg-amber-500 text-white text-[0.5469rem] font-black leading-none ring-[1.5px] ring-white">!</span>
                 )}
               </button>
               <button type="button" tabIndex={-1} onClick={() => onStep(s.id)}
-                className={`mt-1 px-0.5 text-center text-[10px] leading-tight ${active ? "font-bold text-brand-800" : done ? "font-semibold text-teal-800" : partial ? "font-semibold text-amber-700" : "font-medium text-slate-400"}`}>
+                className={`mt-1 px-0.5 text-center text-[0.7812rem] leading-tight ${active ? "font-bold text-brand-800" : done ? "font-semibold text-teal-800" : partial ? "font-semibold text-amber-700" : "font-medium text-slate-400"}`}>
                 {s.label}
                 {count && <span className="block font-semibold tabular-nums">({count})</span>}
-                {active && <span className="inline-block mt-0.5 px-1 py-px rounded-full bg-brand-700 text-white text-[8px] font-bold tracking-wide">CURRENT</span>}
+                {active && <span className="inline-block mt-0.5 px-1 py-px rounded-full bg-brand-700 text-white text-[0.625rem] font-bold tracking-wide">CURRENT</span>}
               </button>
             </li>
           );
@@ -785,21 +785,21 @@ function SampleFilterMenu({ groups, total }) {
       {on && <Icon name="check" size={11} />}
     </span>
   );
-  const row = "flex w-full items-center gap-2 px-3 py-1.5 text-left text-[13px] text-slate-700 hover:bg-slate-50";
+  const row = "flex w-full items-center gap-2 px-3 py-1.5 text-left text-[1.0156rem] text-slate-700 hover:bg-slate-50";
   return (
     <div ref={box} className="relative">
       <button type="button" aria-haspopup="menu" aria-expanded={open} onClick={() => { setOpen((v) => !v); setView(null); }}
         className={`inline-flex h-7 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-semibold shadow-sm transition-colors ${
           active.length ? "border-brand-300 bg-brand-50 text-brand-700 hover:bg-brand-100" : "border-slate-300 bg-white text-slate-700 hover:bg-slate-50"}`}>
         <Icon name="filter" size={13} /> Filter
-        {active.length > 0 && <span className="grid h-4 min-w-4 place-items-center rounded-full bg-brand-600 px-1 text-[10px] text-white tabular-nums">{active.length}</span>}
+        {active.length > 0 && <span className="grid h-4 min-w-4 place-items-center rounded-full bg-brand-600 px-1 text-[0.7812rem] text-white tabular-nums">{active.length}</span>}
         <Icon name="chevronDown" size={13} />
       </button>
       {open && (
         <div role="menu" className="absolute right-0 z-30 mt-1 min-w-[15rem] w-max max-w-[min(26rem,90vw)] max-h-80 overflow-auto rounded-lg border border-slate-200 bg-white py-1 shadow-lg">
           {!g ? (
             <>
-              <p className="px-3 pt-1 pb-1.5 text-[11px] font-semibold uppercase tracking-wide text-slate-400">Filter by</p>
+              <p className="px-3 pt-1 pb-1.5 text-[0.8594rem] font-semibold uppercase tracking-wide text-slate-400">Filter by</p>
               {groups.map((x) => (
                 <button key={x.id} type="button" disabled={!x.options.length} onClick={() => setView(x.id)}
                   className={`${row} disabled:opacity-50 disabled:cursor-not-allowed`}
@@ -819,7 +819,7 @@ function SampleFilterMenu({ groups, total }) {
           ) : (
             <>
               <button type="button" onClick={() => setView(null)}
-                className="flex w-full items-center gap-1 px-2 pt-1 pb-1.5 text-[11px] font-semibold uppercase tracking-wide text-slate-500 hover:text-brand-700">
+                className="flex w-full items-center gap-1 px-2 pt-1 pb-1.5 text-[0.8594rem] font-semibold uppercase tracking-wide text-slate-500 hover:text-brand-700">
                 <Icon name="chevronLeft" size={13} /> {g.label}
               </button>
               <button type="button" role="menuitemcheckbox" aria-checked={!g.value.length} onClick={() => g.onChange([])} className={`${row} font-semibold`}>
@@ -1564,7 +1564,7 @@ Save and move to the next stage anyway? You can come back to add the remaining H
                   {["before", "after"].map((p) => ["Reads", "Size", "Q30", "Total"].map((h) => h === "Reads" ? (
                     <th key={p + h} className={`${TH} border-l`} aria-sort={sort.part === p ? (sort.dir === "asc" ? "ascending" : "descending") : "none"}>
                       <button type="button" onClick={() => toggleSort(p)} title="Sort by reads (click: low→high, again: high→low, again: reset)"
-                        className={`group inline-flex items-center gap-2 rounded-full pl-3 pr-2 py-1 text-[11px] font-bold uppercase tracking-wider shadow-sm ring-1 transition-all duration-150 active:scale-95 ${sort.part === p ? "bg-gradient-to-r from-brand-800 to-brand-600 text-white ring-brand-800 shadow-md" : "bg-white text-slate-600 ring-slate-300 hover:ring-brand-600 hover:text-brand-800 hover:shadow"}`}>
+                        className={`group inline-flex items-center gap-2 rounded-full pl-3 pr-2 py-1 text-[0.8594rem] font-bold uppercase tracking-wider shadow-sm ring-1 transition-all duration-150 active:scale-95 ${sort.part === p ? "bg-gradient-to-r from-brand-800 to-brand-600 text-white ring-brand-800 shadow-md" : "bg-white text-slate-600 ring-slate-300 hover:ring-brand-600 hover:text-brand-800 hover:shadow"}`}>
                         {h}
                         <span className={`flex flex-col items-center justify-center gap-px rounded-full px-1 py-0.5 ${sort.part === p ? "bg-white/20" : "bg-slate-100 group-hover:bg-brand-50"}`}>
                           <svg width="9" height="6" viewBox="0 0 10 6" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"
@@ -1638,7 +1638,7 @@ Save and move to the next stage anyway? You can come back to add the remaining H
 function SnapshotNames({ snap }) {
   if (!snap || !(snap.sry || snap.amely)) return null;
   return (
-    <div className="mt-1 space-y-0.5 text-[10px] leading-tight text-slate-500">
+    <div className="mt-1 space-y-0.5 text-[0.7812rem] leading-tight text-slate-500">
       {[["SRY", snap.sry], ["AMELY", snap.amely]].filter(([, n]) => n).map(([label, n]) => (
         <div key={label} className="flex items-center gap-1 whitespace-nowrap" title={n}>
           <span className="font-semibold text-slate-400">{label}</span>
@@ -1844,7 +1844,7 @@ function HsManual({ state, qcr, busy, onSave, onClose, embedded, readOnly }) {
       <div className="border border-slate-200 rounded-lg overflow-auto max-h-[calc(100vh-24rem)] min-h-[12rem]">
         <table className="min-w-full text-xs border-collapse">
           <thead className="sticky top-0 z-20">
-            <tr className="bg-slate-50 text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+            <tr className="bg-slate-50 text-[0.7812rem] font-semibold uppercase tracking-wide text-slate-500">
               <th className="sticky left-0 z-30 bg-slate-50 border-b border-r border-slate-200 px-2 py-2 text-left">Sample ID</th>
               <th className="border-b border-r border-slate-200 px-2 py-2 text-left">Gen ID</th>
               {cols.map((l) => (

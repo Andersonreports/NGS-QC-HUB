@@ -92,7 +92,7 @@ export default function Dashboard({ user, runs, onViewRun }) {
             </span>
             <span className="min-w-0">
               <span className={`block text-2xl leading-none font-extrabold ${t.tone}`}>{t.value}</span>
-              <span className="block text-[11px] font-bold uppercase tracking-wide text-slate-500 mt-1 truncate">{t.label}</span>
+              <span className="block text-[0.8594rem] font-bold uppercase tracking-wide text-slate-500 mt-1 truncate">{t.label}</span>
             </span>
           </button>
         ))}
@@ -132,7 +132,7 @@ export default function Dashboard({ user, runs, onViewRun }) {
         <div className="px-4 sm:px-5 py-3 border-b border-slate-200 flex flex-wrap items-center gap-x-3 gap-y-2 bg-white shrink-0">
           <div className="flex flex-wrap items-center gap-2 rounded-xl bg-slate-100/80 px-3 py-1.5 max-w-full">
             <Icon name="calendar" size={14} className="text-slate-400" />
-            <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wide">Transferred</span>
+            <span className="text-[0.8594rem] font-bold text-slate-500 uppercase tracking-wide">Transferred</span>
             <input
               type="date"
               aria-label="Transferred from"
@@ -177,7 +177,7 @@ export default function Dashboard({ user, runs, onViewRun }) {
             >
               {f.label}
               <span
-                className={`min-w-[1.25rem] rounded-full px-1.5 text-center text-[11px] ${
+                className={`min-w-[1.25rem] rounded-full px-1.5 text-center text-[0.8594rem] ${
                   filter === f.id ? "bg-white/25" : f.count > 0 ? "bg-accent-600 text-white" : "bg-white text-slate-500"
                 }`}
               >

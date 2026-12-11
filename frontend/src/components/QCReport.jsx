@@ -129,7 +129,7 @@ export default function QCReport({ onViewRun }) {
             <div className="overflow-auto max-h-[22rem]">
               <table className="w-full text-sm border-collapse">
                 <thead className="sticky top-0 z-10">
-                  <tr className="bg-slate-100 text-left text-[11px] uppercase tracking-wide text-slate-600">
+                  <tr className="bg-slate-100 text-left text-[0.8594rem] uppercase tracking-wide text-slate-600">
                     <th className="px-3 py-2.5 w-10">
                       <input
                         type="checkbox"

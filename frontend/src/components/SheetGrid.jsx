@@ -114,7 +114,7 @@ export default function SheetGrid({ runNumber, role, fileMeta, onDownload, onCle
       <Icon name="file" size={15} className="text-slate-400 shrink-0" />
       <div className="min-w-0 flex-1">
         <div className="text-sm font-bold truncate" title={fileMeta?.name}>{fileMeta?.name}</div>
-        <div className="text-[11px] text-slate-400">
+        <div className="text-[0.8594rem] text-slate-400">
           {`Uploaded · run ${runNumber}`}
           {fileMeta?.size != null && ` · ${formatBytes(fileMeta.size)}`}
         </div>
@@ -230,7 +230,7 @@ export default function SheetGrid({ runNumber, role, fileMeta, onDownload, onCle
 
       {hasOtherTabs && (
         <div className="px-4 py-1.5 border-b border-slate-200 flex flex-wrap items-center gap-2 shrink-0 bg-white">
-          <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wide">
+          <span className="text-[0.8594rem] font-bold text-slate-400 uppercase tracking-wide">
             Sheet tab:
           </span>
           {sheet.available_sheet_names.map((name) => {
@@ -758,7 +758,7 @@ function NotesAndFlagsList({ sheet, onJump, onSheetUpdated, onError }) {
                   </span>
                 )}
                 <span className="block text-xs text-slate-800">{a.text}</span>
-                <span className="block text-[11px] text-slate-400">
+                <span className="block text-[0.8594rem] text-slate-400">
                   Marked by {a.author_name} ({style.label}) ·{" "}
                   <span className="font-bold text-black">{formatDateTime(a.created_at)}</span>
                 </span>

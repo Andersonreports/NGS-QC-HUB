@@ -255,7 +255,7 @@ function EditableCell({ value, editable, numeric, onSave }) {
             if (e.key === "Escape") setEditing(false);
           }}
         />
-        {error && <p className="text-[11px] text-accent-800 mt-0.5">{error}</p>}
+        {error && <p className="text-[0.8594rem] text-accent-800 mt-0.5">{error}</p>}
       </td>
     );
   }

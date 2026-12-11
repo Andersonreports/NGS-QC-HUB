@@ -29,7 +29,7 @@ export function sheetsToFile(name, sheets) {
 
 // Toolbar buttons: plain white, thin border, no icons; colour only for the one primary (Save) and the destructive one.
 // Each variant sets its own background: two bg-* classes on one element fight (the later one in the CSS wins).
-const btn = "inline-flex items-center justify-center gap-1.5 h-8 rounded-lg border px-3 text-[13px] font-semibold leading-none whitespace-nowrap shadow-sm transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-300 disabled:opacity-60 disabled:cursor-not-allowed";
+const btn = "inline-flex items-center justify-center gap-1.5 h-8 rounded-lg border px-3 text-[1.0156rem] font-semibold leading-none whitespace-nowrap shadow-sm transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-300 disabled:opacity-60 disabled:cursor-not-allowed";
 const plain = `${btn} bg-white border-slate-300 text-slate-700 hover:bg-slate-50 hover:border-slate-400`;
 const danger = `${btn} bg-white border-rose-200 text-rose-600 hover:bg-rose-50 hover:border-rose-300`;
 const primary = `${btn} bg-brand-600 border-brand-600 text-white hover:bg-brand-700 hover:border-brand-700`;
@@ -67,7 +67,7 @@ function FilterMenu({ options, value, onChange }) {
           {options.map((o) => (
             <button key={o.id} type="button" role="menuitemradio" aria-checked={o.id === cur.id}
               onClick={() => { onChange(o.id); setOpen(false); }}
-              className={`flex w-full items-center gap-2 px-3 py-1.5 text-left text-[13px] hover:bg-slate-50 ${o.id === cur.id ? "font-semibold" : ""} ${tone(o.id)}`}>
+              className={`flex w-full items-center gap-2 px-3 py-1.5 text-left text-[1.0156rem] hover:bg-slate-50 ${o.id === cur.id ? "font-semibold" : ""} ${tone(o.id)}`}>
               <span className="w-3.5 shrink-0 text-brand-600">{o.id === cur.id && <Icon name="check" size={13} />}</span>
               <span className="flex-1">{o.label}</span>
               <span className="text-xs text-slate-500 tabular-nums">{o.count}</span>

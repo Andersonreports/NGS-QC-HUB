@@ -69,7 +69,7 @@ export default function ExcelPreview({ files, runNumber }) {
                 }`}
               >
                 <div className="text-xs font-bold truncate">{attachment.filename}</div>
-                <div className={`text-[10px] ${on ? "text-white/80" : "text-slate-400"}`}>{STAGE_BY_ID[entry.stage_id]?.title ?? ""}</div>
+                <div className={`text-[0.7812rem] ${on ? "text-white/80" : "text-slate-400"}`}>{STAGE_BY_ID[entry.stage_id]?.title ?? ""}</div>
               </button>
             );
           })}

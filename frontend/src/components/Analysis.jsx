@@ -45,7 +45,7 @@ function Section({ title, stat, statLabel, className = "", children }) {
         {stat !== undefined && (
           <span className="inline-flex items-baseline gap-1.5 rounded-lg px-3.5 py-1.5 text-white shadow-md shadow-orange-400/30" style={{ background: `linear-gradient(90deg, #fbb83a, ${ORANGE} 40%, #ee8f1c)` }}>
             <span className="text-base font-extrabold leading-none">{stat}</span>
-            <span className="text-[11px] font-semibold">{statLabel}</span>
+            <span className="text-[0.8594rem] font-semibold">{statLabel}</span>
           </span>
         )}
       </header>

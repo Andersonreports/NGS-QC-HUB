@@ -11,11 +11,12 @@
      as before and there is no hard jump between breakpoints. */
   html { font-size: 16px; }
   @media (min-width: 768px) { html { font-size: 15px; } }
-  /* Laptops (up to ~1536 CSS px) match the look of a 80% browser zoom (12.8px root),
-     then ramp up to the full 16px at 1920px so big monitors are unchanged. */
+  /* Laptops (up to ~1536 CSS px) match the look of a 80% browser zoom (12.8px root), then the
+     whole UI grows in step with the screen: 16px at 1920px, up to 20px on 2400px+ monitors, so
+     big screens are filled instead of showing a laptop-sized page with empty space around it. */
   @media (min-width: 1100px) { html { font-size: 12.8px; } }
   @media (min-width: 1536px) {
-    html { font-size: clamp(12.8px, calc(12.8px + (100vw - 1536px) * 3.2 / 384), 16px); }
+    html { font-size: clamp(12.8px, calc(12.8px + (100vw - 1536px) * 3.2 / 384), 20px); }
   }
   /* Brand palette per organization: same design, organization-specific colors. */
   :root {

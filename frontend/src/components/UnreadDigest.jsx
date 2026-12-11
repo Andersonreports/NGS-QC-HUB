@@ -88,7 +88,7 @@ export default function UnreadDigest({ items, onDismiss, onOpen }) {
         <div className="max-h-[22rem] overflow-y-auto">
           {qcFails.length > 0 && (
             <div className="border-b border-slate-200">
-              <div className="px-5 pt-2.5 pb-1 text-[11px] font-bold uppercase tracking-wide text-red-600">
+              <div className="px-5 pt-2.5 pb-1 text-[0.8594rem] font-bold uppercase tracking-wide text-red-600">
                 QC fail
               </div>
               <div className="divide-y divide-slate-100">

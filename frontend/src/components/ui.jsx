@@ -21,6 +21,7 @@ const ICON_PATHS = {
   refresh: "M4 12a8 8 0 0 1 14-5.3L21 9 M21 4v5h-5 M20 12a8 8 0 0 1-14 5.3L3 15 M3 20v-5h5",
   chevronLeft: "M15 6l-6 6 6 6",
   chevronsLeft: "M11 17l-5-5 5-5 M18 17l-5-5 5-5",
+  chevronsRight: "M13 17l5-5-5-5 M6 17l5-5-5-5",
   chevronRight: "M9 6l6 6-6 6",
   panelLeft: "M4 4h16v16H4z M10 4v16",
   pin: "M12 21s-6.5-6.3-6.5-10.8a6.5 6.5 0 1 1 13 0C18.5 14.7 12 21 12 21z M12 12.7a2.3 2.3 0 1 0 0-4.6 2.3 2.3 0 0 0 0 4.6z",
@@ -177,7 +178,7 @@ export function GenderChip({ value, className = "" }) {
     : kind === "female" ? "bg-pink-50 text-pink-700 border-pink-200"
     : "bg-slate-50 text-slate-600 border-slate-200";
   return (
-    <span className={`inline-flex items-center gap-1 whitespace-nowrap text-[11px] font-bold px-2 py-0.5 rounded-md border ${tone} ${className}`}>
+    <span className={`inline-flex items-center gap-1 whitespace-nowrap text-[0.8594rem] font-bold px-2 py-0.5 rounded-md border ${tone} ${className}`}>
       {kind && <span aria-hidden="true" className="text-sm leading-none">{kind === "male" ? "♂" : "♀"}</span>}
       {raw}
     </span>
@@ -213,7 +214,7 @@ export function ClientChip({ value, className = "" }) {
   const raw = String(value ?? "").trim();
   if (!raw) return null;
   return (
-    <span title={raw} className={`inline-block max-w-[14rem] truncate align-middle text-[11px] font-bold px-2 py-0.5 rounded-md border ${clientTone(raw)} ${className}`}>
+    <span title={raw} className={`inline-block max-w-[14rem] truncate align-middle text-[0.8594rem] font-bold px-2 py-0.5 rounded-md border ${clientTone(raw)} ${className}`}>
       {raw}
     </span>
   );
@@ -235,6 +236,6 @@ export const sampleTypeCell = (name, id) => TYPE_CELL[sampleTypes(name, id)[0]] 
 
 export function SampleTypeChips({ name, id, className = "" }) {
   return sampleTypes(name, id).map((t) => (
-    <span key={t} className={`inline-block align-middle rounded-full border px-1.5 py-px text-[10px] font-bold ${TYPE_TONES[t]} ${className}`}>{t}</span>
+    <span key={t} className={`inline-block align-middle rounded-full border px-1.5 py-px text-[0.7812rem] font-bold ${TYPE_TONES[t]} ${className}`}>{t}</span>
   ));
 }

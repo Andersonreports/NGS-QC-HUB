@@ -4,11 +4,11 @@ import { Icon, timeAgo } from "./ui";
 import { ORGS, currentOrgId } from "../orgs";
 import { tidyRun } from "../text";
 
-const SIDEBAR_W = 248;
+const SIDEBAR_W = "19.375rem"; // 248px on a laptop; grows with the screen like the rest of the UI
 
 /** Navy side panel: app name, the admin's "Viewing as" role picker and the tabs. Fixed on the left
  *  on laptops and up (App leaves --sidebar-w of room for it); a slide-in drawer on smaller screens. */
-function SidePanel({ isAdmin, roles, actingRole, onActingRole, tabs, activeTab, onTab, onClose, onHide }) {
+function SidePanel({ isAdmin, roles, actingRole, onActingRole, tabs, activeTab, onTab, onClose, onHide, onPin }) {
   return (
     <>
       <div className="flex items-center gap-2.5 px-1">
@@ -16,12 +16,18 @@ function SidePanel({ isAdmin, roles, actingRole, onActingRole, tabs, activeTab, 
           <Icon name="dna" size={20} />
         </span>
         <span className="min-w-0 flex-1 leading-tight">
-          <span className="block text-[15px] font-black tracking-tight text-white truncate">Germline QC Hub</span>
-          <span className="block mt-0.5 text-[9px] leading-snug font-bold uppercase tracking-[0.06em] text-accent-300 break-words">{ORGS[currentOrgId()]?.name}</span>
+          <span className="block text-[1.1719rem] font-black tracking-tight text-white truncate">Germline QC Hub</span>
+          <span className="block mt-0.5 text-[0.7031rem] leading-snug font-bold uppercase tracking-[0.06em] text-accent-300 break-words">{ORGS[currentOrgId()]?.name}</span>
         </span>
         {onClose && (
           <button type="button" onClick={onClose} aria-label="Close menu" className="w-10 h-10 grid place-items-center rounded-lg text-brand-100 hover:bg-white/10">
             <Icon name="x" size={20} />
+          </button>
+        )}
+        {onPin && (
+          <button type="button" onClick={onPin} aria-label="Keep side panel open" title="Keep side panel open"
+            className="w-8 h-8 shrink-0 grid place-items-center rounded-lg text-brand-200 hover:bg-white/10 hover:text-white">
+            <Icon name="chevronsRight" size={18} />
           </button>
         )}
         {onHide && (
@@ -34,9 +40,9 @@ function SidePanel({ isAdmin, roles, actingRole, onActingRole, tabs, activeTab, 
 
       {isAdmin && (
         <label className="block px-1">
-          <span className="block pb-1.5 text-[11px] font-semibold tracking-wider text-brand-200/80">VIEWING AS</span>
+          <span className="block pb-1.5 text-[0.8594rem] font-semibold tracking-wider text-brand-200/80">VIEWING AS</span>
           <select value={actingRole} onChange={(e) => onActingRole(e.target.value)}
-            className="w-full h-10 rounded-lg border border-white/15 bg-brand-900 px-2.5 text-[13px] font-semibold text-white focus:outline-none focus:ring-2 focus:ring-brand-400">
+            className="w-full h-10 rounded-lg border border-white/15 bg-brand-900 px-2.5 text-[1.0156rem] font-semibold text-white focus:outline-none focus:ring-2 focus:ring-brand-400">
             {roles.map((rid) => <option key={rid} value={rid}>{ROLES[rid].label}</option>)}
           </select>
         </label>
@@ -52,7 +58,7 @@ function SidePanel({ isAdmin, roles, actingRole, onActingRole, tabs, activeTab, 
               {t.icon && <Icon name={t.icon} size={19} className="shrink-0" />}
               <span className="flex-1 text-left truncate">{t.label}</span>
               {t.badge > 0 && (
-                <span className="min-w-[1.25rem] h-5 px-1 rounded-full bg-accent-600 text-white text-[11px] font-extrabold grid place-items-center">{t.badge}</span>
+                <span className="min-w-[1.25rem] h-5 px-1 rounded-full bg-accent-600 text-white text-[0.8594rem] font-extrabold grid place-items-center">{t.badge}</span>
               )}
             </button>
           );
@@ -107,9 +113,23 @@ export default function TopBar({
   const roles = Object.keys(ROLES).filter((rid) => !switchRoles || switchRoles.includes(rid));
   useEffect(() => {
     localStorage.setItem("qchub.sidePanelHidden", hidden ? "1" : "0");
-    document.documentElement.style.setProperty("--sidebar-w", hasPanel && !hidden ? `${SIDEBAR_W}px` : "0px");
+    document.documentElement.style.setProperty("--sidebar-w", hasPanel && !hidden ? SIDEBAR_W : "0px");
   }, [hasPanel, hidden]);
   const openMenu = () => (window.matchMedia("(min-width: 1024px)").matches ? setHidden(false) : setDrawer(true));
+  // While hidden, pointing at the left edge of the screen slides the panel in over the page;
+  // it slides away again when the mouse leaves it.
+  const [peek, setPeek] = useState(false);
+  const peekTimer = useRef(null);
+  const peekRef = useRef(null);
+  const peekLater = (on, ms) => { clearTimeout(peekTimer.current); peekTimer.current = setTimeout(() => setPeek(on), ms); };
+  const leavePeek = () => {
+    // the role picker's native list sits outside the panel, so moving into it must not close the panel
+    const a = document.activeElement;
+    if (a?.tagName === "SELECT" && peekRef.current?.contains(a)) return;
+    peekLater(false, 250);
+  };
+  useEffect(() => () => clearTimeout(peekTimer.current), []);
+  useEffect(() => { if (!hidden) setPeek(false); }, [hidden]);
   useEffect(() => {
     if (!drawer) return;
     const esc = (e) => e.key === "Escape" && setDrawer(false);
@@ -124,6 +144,19 @@ export default function TopBar({
       <aside className="hidden lg:flex fixed inset-y-0 left-0 z-40 flex-col gap-6 bg-brand-950 px-3 py-4 overflow-y-auto" style={{ width: SIDEBAR_W }}>
         <SidePanel {...panel} onTab={onTab} onHide={() => setHidden(true)} />
       </aside>
+    )}
+    {hasPanel && hidden && (
+      <>
+        {/* thin hover strip on the left edge */}
+        <div aria-hidden="true" className="hidden lg:block fixed inset-y-0 left-0 z-40 w-2"
+          onMouseEnter={() => peekLater(true, 120)} onMouseLeave={() => !peek && clearTimeout(peekTimer.current)} />
+        <aside ref={peekRef} aria-hidden={!peek}
+          onMouseEnter={() => clearTimeout(peekTimer.current)} onMouseLeave={leavePeek}
+          className={`hidden lg:flex fixed inset-y-0 left-0 z-50 flex-col gap-6 bg-brand-950 px-3 py-4 overflow-y-auto shadow-2xl shadow-brand-950/40 transition-transform duration-200 ease-out ${peek ? "translate-x-0" : "-translate-x-full pointer-events-none"}`}
+          style={{ width: SIDEBAR_W }}>
+          <SidePanel {...panel} onTab={(id) => { onTab(id); setPeek(false); }} onPin={() => setHidden(false)} />
+        </aside>
+      </>
     )}
     {hasPanel && drawer && (
       <div className="lg:hidden fixed inset-0 z-50">
@@ -173,7 +206,7 @@ export default function TopBar({
                 <div className="text-[0.95rem] min-[420px]:text-base sm:text-xl lg:text-[1.35rem] font-black tracking-tight leading-tight sm:leading-none truncate bg-gradient-to-r from-white via-white to-accent-200 bg-clip-text text-transparent drop-shadow-sm">Germline QC Hub</div>
                 <div className="hidden min-[420px]:flex items-center gap-1.5 mt-1 sm:mt-1.5 min-w-0">
                   <span className="w-1.5 h-1.5 rounded-full bg-accent-400 shrink-0 shadow-[0_0_8px_rgb(232_113_47)]" />
-                  <span className="text-[9px] sm:text-[10px] font-bold uppercase tracking-[0.16em] text-brand-100/90 truncate">
+                  <span className="text-[0.7031rem] sm:text-[0.7812rem] font-bold uppercase tracking-[0.16em] text-brand-100/90 truncate">
                     {ORGS[currentOrgId()]?.name}
                   </span>
                 </div>
@@ -184,15 +217,15 @@ export default function TopBar({
               {/* who's signed in — contained, so it reads as an identity, not stray text */}
               <div className="flex items-center gap-2.5 bg-white/10 backdrop-blur border border-white/20 rounded-full pl-1 pr-1 lg:pl-1.5 lg:pr-4 py-1 lg:py-1.5 shadow-inner">
                 <span
-                  className="w-8 h-8 rounded-full flex items-center justify-center text-[11px] font-extrabold shrink-0"
+                  className="w-8 h-8 rounded-full flex items-center justify-center text-[0.8594rem] font-extrabold shrink-0"
                   style={{ background: role?.soft, color: role?.color }}
                 >
                   {initials}
                 </span>
                 <span className="hidden lg:block leading-tight">
-                  <span className="block text-[13px] font-bold">{user.full_name}</span>
+                  <span className="block text-[1.0156rem] font-bold">{user.full_name}</span>
                   <span
-                    className="block text-[10.5px] font-bold uppercase tracking-wide"
+                    className="block text-[0.8203rem] font-bold uppercase tracking-wide"
                     style={{ color: role?.onDark }}
                   >
                     {role?.label}
@@ -210,7 +243,7 @@ export default function TopBar({
                 >
                   <Icon name="bell" size={19} />
                   {unread > 0 && (
-                    <span className="absolute top-1.5 right-1.5 min-w-[1.05rem] h-[1.05rem] px-1 rounded-full bg-accent-700 text-white text-[10px] font-extrabold flex items-center justify-center ring-2 ring-brand-900">
+                    <span className="absolute top-1.5 right-1.5 min-w-[1.05rem] h-[1.05rem] px-1 rounded-full bg-accent-700 text-white text-[0.7812rem] font-extrabold flex items-center justify-center ring-2 ring-brand-900">
                       {unread}
                     </span>
                   )}
@@ -247,7 +280,7 @@ export default function TopBar({
                             <div className={`text-sm ${n.kind === "qc_fail" ? "font-semibold text-red-700" : "text-slate-800"}`}>
                               {tidyRun(n.text)}
                             </div>
-                            <div className="text-[11px] text-slate-400 mt-0.5">{timeAgo(n.created_at)}</div>
+                            <div className="text-[0.8594rem] text-slate-400 mt-0.5">{timeAgo(n.created_at)}</div>
                           </button>
                         ))
                       )}

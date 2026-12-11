@@ -396,7 +396,7 @@ function SegTabs({ tabs, value, onChange, className = "" }) {
             <Icon name={t.icon} size={14} />
             {t.label}
             {t.badge > 0 && (
-              <span className={`text-[11px] font-extrabold rounded-full px-1.5 min-w-[1.2rem] ${active ? "bg-white/25 text-white" : "bg-slate-200 text-slate-700"}`}>
+              <span className={`text-[0.8594rem] font-extrabold rounded-full px-1.5 min-w-[1.2rem] ${active ? "bg-white/25 text-white" : "bg-slate-200 text-slate-700"}`}>
                 {t.badge}
               </span>
             )}
