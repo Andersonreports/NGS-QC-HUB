@@ -2525,6 +2525,70 @@ function VcfQcStage({ state, setState, runNumber, continueRef }) {
   const files = state.vcf_files || [];
   const have = rows.filter((r) => r.present).length;
   continueRef.current = async () => true;
+  // Title-row filters: All / Pass / Fail / Incomplete / No data, and a search box.
+  const [show, setShow] = useState(null);
+  const [query, setQuery] = useState("");
+  const q = query.trim().toLowerCase();
+  const catOf = (r) => (!r.present ? "nodata" : r.qc?.key || null);
+  const catCount = (k) => rows.filter((r) => catOf(r) === k).length;
+  const VCF_TABS = [
+    ...(qcr.configured ? [["pass", "✓ ", "Pass", "text-emerald-700", "bg-emerald-50 ring-emerald-300"],
+      ["fail", "✗ ", "Fail", "text-rose-700", "bg-rose-50 ring-rose-300"],
+      ["incomplete", "", "Incomplete", "text-slate-600", "bg-slate-100 ring-slate-300"]] : []),
+    ["nodata", "", "No data", "text-slate-500", "bg-slate-100 ring-slate-300"],
+  ];
+  const shownRows = rows.filter((r) => (!show || catOf(r) === show) &&
+    (!q || [r.sample_id, r.gen_id].some((x) => String(x ?? "").toLowerCase().includes(q))));
+  const ruleCount = qcr.rules?.config?.rules?.filter((r) => r.enabled).length || 0;
+  const ruleHint = qcr.configured ? `${ruleCount} rule${ruleCount === 1 ? "" : "s"}${qcr.rules?.updated_by ? ` · last saved by ${qcr.rules.updated_by}` : ""}` : "Not set up yet";
+  // Table columns: Sample, Gen ID, Status, then the values (each with its rule cutoff); freeze pins and sorting.
+  const rulesOf = (k) => (qcr.configured ? (qcr.rules?.config?.rules || []).filter((r) => r.enabled && r.metric === k) : []);
+  const vCols = [
+    { id: "sample", head: "Sample_ID", sort: true, cls: () => "font-mono text-xs whitespace-nowrap", cell: (r) => r.sample_id },
+    { id: "gen", head: "Gen_ID", sort: true, cls: () => "font-mono text-xs whitespace-nowrap", cell: (r) => r.gen_id || "—" },
+    { id: "status", head: "Status", sort: qcr.configured, cls: () => "whitespace-nowrap", cell: (r) => <QcChip qc={r.qc} rules={qcr.rules} configured={qcr.configured} /> },
+    ...(state.vcf_columns || []).map((c) => ({
+      id: c.key, head: c.label, sort: true, right: true, rules: rulesOf(c.key),
+      cls: (r, bad) => `text-right tabular-nums ${bad[c.key] === "fail" ? "bg-rose-50 font-semibold text-rose-700" : bad[c.key] ? QC_HL_MISSING : ""}`,
+      cell: (r) => (editing
+        ? <input inputMode="decimal" className={`w-full min-w-[7rem] rounded px-2 py-1 text-right text-sm outline-none ring-1 ring-inset focus:ring-2 focus:ring-brand-500 ${draft[r.sample_id]?.[c.key] !== undefined ? "ring-brand-400 bg-brand-50/50" : "ring-slate-200"}`}
+            value={cellVal(r, c.key)} onChange={(e) => setCell(r.sample_id, c.key, e.target.value)} />
+        : r.present ? fmtNum(r[c.key]) : "—"),
+    })),
+  ];
+  const { shownCols: vShown, thRefs: vRefs, isFrozen: vFrozen, toggleFreeze: vToggle, frozenStyle: vStyle, frozenEdge: vEdge } = useFrozenColumns(vCols);
+  // Sort on saved values (not what is being typed); empty values last; Status: fails first.
+  const [vSort, setVSort] = useState({ key: null, dir: "asc" });
+  const vToggleSort = (key) => setVSort((x) => (x.key !== key ? { key, dir: "asc" } : x.dir === "asc" ? { key, dir: "desc" } : { key: null, dir: "asc" }));
+  const vSortVal = (r, k) => {
+    if (k === "sample") return r.sample_id;
+    if (k === "gen") return r.gen_id || null;
+    if (k === "status") return r.qc ? ({ fail: 0, incomplete: 1, pass: 2 })[r.qc.key] ?? 1 : null;
+    const n = r.present ? parseFloat(r[k]) : NaN;
+    return Number.isFinite(n) ? n : null;
+  };
+  const sortedRows = !vSort.key ? shownRows : shownRows.map((r, i) => [r, i]).sort(([a, ai], [b, bi]) => {
+    const x = vSortVal(a, vSort.key), y = vSortVal(b, vSort.key);
+    if (x === null && y === null) return ai - bi;
+    if (x === null) return 1;
+    if (y === null) return -1;
+    const d = typeof x === "string" ? x.localeCompare(y, undefined, { numeric: true }) : x - y;
+    return (vSort.dir === "asc" ? d : -d) || ai - bi;
+  }).map(([r]) => r);
+  const allIn = have === rows.length && have > 0;
+  const fileCount = (st) => files.filter((f) => f.status === st).length;
+  const needsLook = fileCount("unmatched") + fileCount("error");
+  const [filesOpen, setFilesOpen] = useState(needsLook > 0);
+  useEffect(() => { if (needsLook > 0) setFilesOpen(true); }, [needsLook]);
+  const vcfInput = useRef(null);
+  const editButtons = editing ? (
+    <>
+      <button type="button" className="btn-ghost !px-3 !py-1 !text-xs" onClick={cancelEdits} disabled={busy === "save"}>Cancel</button>
+      <button type="button" className="btn-primary !px-3 !py-1 !text-xs" onClick={saveEdits} disabled={busy === "save" || !dirty}>
+        {busy === "save" ? <Spinner /> : null} Save changes
+      </button>
+    </>
+  ) : !locked && <EditToggle editing={false} onToggle={() => setEditing(true)} />;
 
   const run = async (key, fn) => {
     setBusy(key); setError(null);
@@ -2550,31 +2614,115 @@ function VcfQcStage({ state, setState, runNumber, continueRef }) {
       <div className="border-b border-slate-200 pb-2 flex flex-wrap items-center justify-between gap-2">
         <div>
           <h3 className="text-lg font-bold text-slate-900 leading-tight">7. VCF QC</h3>
-          <p className="text-sm text-slate-500 mt-0.5 max-w-3xl">Upload the <span className="font-mono text-xs">&lt;Gen_ID&gt;_variant_summary_averages.txt</span> files — each is matched to its sample by the Gen_ID in the file name — or one combined <span className="font-mono text-xs">.tsv</span>/<span className="font-mono text-xs">.csv</span> table with a row per sample (<span className="font-mono text-xs">sample, total_records, alt_variants, vcf_bytes, bam_bytes</span>). Optional: samples without data stay blank.</p>
+          {/* One line; the full file rules are in the ⓘ (hover or focus). */}
+          <p className="mt-0.5 flex flex-wrap items-center gap-x-1.5 text-sm text-slate-500">
+            <span className="rounded-full bg-slate-100 px-2 py-0.5 text-xs font-semibold text-slate-600">Optional</span>
+            <span>one <span className="font-mono text-xs">&lt;Gen_ID&gt;_variant_summary_averages.txt</span> per sample, or one combined .tsv / .csv</span>
+            <span tabIndex={0} role="img" aria-label="File details"
+              title={"Each .txt file is matched to its sample by the Gen_ID in its file name.\nA combined .tsv / .csv needs one row per sample with the columns: sample, total_records, alt_variants, vcf_bytes, bam_bytes.\nSamples without data stay blank."}
+              className="grid h-4 w-4 cursor-help place-items-center rounded-full border border-slate-300 text-[0.65rem] font-bold text-slate-400 hover:border-brand-400 hover:text-brand-700 focus:outline-none focus:ring-2 focus:ring-brand-200">i</span>
+          </p>
         </div>
-        <div className="flex items-center gap-2">
-          <span className={`text-xs font-semibold ${have === rows.length && have > 0 ? "text-emerald-700" : "text-slate-700"}`}>{have} of {rows.length} samples matched</span>
+        <div className="flex flex-wrap items-center justify-end gap-x-2.5 gap-y-1">
+          <span className={`text-xs font-semibold whitespace-nowrap ${allIn ? "text-emerald-700" : "text-slate-700"}`}>{allIn ? "✓ " : ""}{have} of {rows.length} matched</span>
+          <div className="hidden h-1.5 w-20 overflow-hidden rounded-full bg-slate-200/80 sm:block">
+            <div className={`h-full ${allIn ? "bg-emerald-500" : "bg-brand-600"}`} style={{ width: `${rows.length ? (have / rows.length) * 100 : 0}%` }} />
+          </div>
+          {have > 0 && (
+            <span className="inline-flex flex-wrap items-center gap-1 text-xs">
+              <button type="button" onClick={() => setShow(null)} aria-pressed={!show} title="Show all samples"
+                className={`rounded-full px-2 py-0.5 font-semibold tabular-nums whitespace-nowrap transition-colors text-slate-700 ${!show ? "ring-1 ring-inset bg-slate-100 ring-slate-400" : "hover:bg-slate-100"}`}>
+                All {rows.length}
+              </button>
+              {VCF_TABS.map(([k, mark, label, text, on]) => {
+                const n = catCount(k);
+                if ((k === "incomplete" || k === "nodata") && n === 0 && show !== k) return null;
+                const active = show === k;
+                return (
+                  <span key={k} className="inline-flex items-center gap-1">
+                    <span className="text-slate-300">·</span>
+                    <button type="button" onClick={() => setShow(active ? null : k)} aria-pressed={active}
+                      title={active ? "Show all samples" : `Show only ${label.toLowerCase()} samples`}
+                      className={`rounded-full px-2 py-0.5 font-semibold tabular-nums whitespace-nowrap transition-colors ${text} ${active ? `ring-1 ring-inset ${on}` : "hover:bg-slate-100"} ${n === 0 && !active ? "opacity-60" : ""}`}>
+                      {mark}{n} {label}
+                    </button>
+                  </span>
+                );
+              })}
+            </span>
+          )}
+          {shownRows.length !== rows.length && <span className="text-xs text-slate-500 whitespace-nowrap">Showing <b className="text-slate-900 tabular-nums">{shownRows.length}</b> of {rows.length}</span>}
+          {have > 0 && (
+            <label className="relative">
+              <span className="pointer-events-none absolute inset-y-0 left-2 grid place-items-center text-slate-400"><Icon name="search" size={13} /></span>
+              <input type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search sample / Gen ID" aria-label="Search samples"
+                className="h-7 w-44 rounded-lg border border-slate-300 bg-white pl-7 pr-2 text-xs text-slate-800 shadow-sm placeholder:text-slate-400 focus:border-brand-400 focus:outline-none focus:ring-2 focus:ring-brand-200" />
+            </label>
+          )}
+          {!full && editButtons}
+          <MoreMenu small items={[
+            { label: "Configure criteria", hint: ruleHint, icon: "notepadPen", onClick: qcr.configure },
+            ...(files.length > 0 && !locked && !editing ? [{ label: "Remove all files", icon: "trash", danger: true, onClick: () => remove(null) }] : []),
+          ]} />
+          {(have > 0 || editing) && <button type="button" className="grid h-7 w-7 place-items-center rounded-lg border border-slate-300 bg-white text-slate-600 shadow-sm hover:bg-slate-50 hover:text-brand-700"
+            onClick={() => setFull(true)} title="View table full screen" aria-label="View table full screen">
+            <Icon name="expand" size={13} />
+          </button>}
           <button type="button" className="btn-ghost !px-2.5 !py-1 !text-xs" disabled={have === 0 || busy === "download"}
             onClick={() => run("download", () => downloadVcfExcel(runNumber))}><Icon name="download" size={13} /> Download</button>
         </div>
       </div>
       {qcr.dialog}
-      {qcr.barText}
+      {!qcr.configured && qcr.bar}
       {error && <Alert kind="error" onDismiss={() => setError(null)}>{error}</Alert>}
       {notes.length > 0 && (
         <Alert kind="info" onDismiss={() => setNotes([])}><ul className="space-y-0.5 max-h-28 overflow-auto">{notes.map((n, i) => <li key={i}>{n}</li>)}</ul></Alert>
       )}
-      {!locked && (
+      {files.length === 0 ? (!locked && (
         <div className="max-w-xl mx-auto w-full">
-          <DropZone compact multiple accept=".txt,.tsv,.csv" busy={busy === "upload"}
-            title={files.length ? "Add more VCF summary files" : "Upload VCF summary files"}
+          <DropZone compact multiple accept=".txt,.tsv,.csv" busy={busy === "upload"} title="Upload VCF summary files"
             hint="Per-sample .txt files, or a combined .tsv / .csv table. Earlier files are kept." onFiles={upload} />
         </div>
-      )}
-
-      {files.length > 0 && (
-        <div className="border border-slate-200 rounded-lg overflow-auto max-h-56">
-          <table className="w-full text-sm">
+      )) : (
+        // After the first upload the files fold into one line; it opens by itself while a file needs attention.
+        <div className="overflow-hidden rounded-xl border border-slate-200">
+          <div role="button" tabIndex={0} aria-expanded={filesOpen} onClick={() => setFilesOpen((v) => !v)}
+            onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setFilesOpen((v) => !v); } }}
+            className="flex cursor-pointer flex-wrap items-center justify-between gap-3 bg-gradient-to-r from-slate-50 to-white px-4 py-2 hover:from-brand-50/60">
+            <span className="flex flex-wrap items-center gap-x-2 text-sm">
+              <Icon name="file" size={15} className="text-slate-400" />
+              <b className="text-slate-800">{files.length} file{files.length === 1 ? "" : "s"}</b>
+              <span className="text-slate-300">·</span>
+              <span className="text-emerald-700">{fileCount("processed")} matched</span>
+              {needsLook > 0 && <><span className="text-slate-300">·</span><span className="font-semibold text-amber-700">{needsLook} need{needsLook === 1 ? "s" : ""} a look</span></>}
+            </span>
+            <span className="flex items-center gap-2" onClick={(e) => e.stopPropagation()}>
+              {!locked && (
+                <>
+                  <input ref={vcfInput} type="file" multiple accept=".txt,.tsv,.csv" className="hidden"
+                    onChange={(e) => { const f = [...(e.target.files || [])]; e.target.value = ""; if (f.length) upload(f); }} />
+                  <button type="button" className="btn-ghost !px-2.5 !py-1 !text-xs" disabled={busy === "upload"} onClick={() => vcfInput.current?.click()}>
+                    {busy === "upload" ? <Spinner /> : <Icon name="upload" size={13} />} Add files
+                  </button>
+                </>
+              )}
+              <button type="button" onClick={() => setFilesOpen((v) => !v)}
+                className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-white py-0.5 pl-2.5 pr-1 text-xs font-semibold text-slate-600 hover:border-brand-300 hover:text-brand-700">
+                {filesOpen ? "Hide files" : "Show files"}
+                <span className={`grid h-5 w-5 place-items-center rounded-full bg-brand-600 text-white transition-transform ${filesOpen ? "rotate-180" : ""}`}><Icon name="chevronDown" size={12} /></span>
+              </button>
+            </span>
+          </div>
+          {filesOpen && (
+            <div className="space-y-3 border-t border-slate-200 p-3">
+              {!locked && (
+                <div className="max-w-xl mx-auto w-full">
+                  <DropZone compact multiple accept=".txt,.tsv,.csv" busy={busy === "upload"} title="Add more VCF summary files"
+                    hint="Per-sample .txt files, or a combined .tsv / .csv table. Earlier files are kept." onFiles={upload} />
+                </div>
+              )}
+              <div className="border border-slate-200 rounded-lg overflow-auto max-h-56">
+                <table className="w-full text-sm">
             <thead className="sticky top-0 bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
               <tr><th className={TH}>File</th><th className={TH}>Gen_ID in name</th><th className={TH}>Sample</th><th className={TH}>Status</th><th className={TH} /></tr>
             </thead>
@@ -2596,59 +2744,118 @@ function VcfQcStage({ state, setState, runNumber, continueRef }) {
               })}
             </tbody>
           </table>
+              </div>
+            </div>
+          )}
         </div>
       )}
 
-      {(full ? (n) => createPortal(n, document.body) : (n) => n)(
-        <div className={full ? "fixed inset-0 z-[100] bg-white p-4 flex flex-col gap-2" : "space-y-2"}>
-          <div className="flex flex-wrap items-center justify-end gap-2">
-            {full && <span className="mr-auto text-sm font-bold text-slate-800">VCF QC · {have} of {rows.length} samples matched</span>}
-            {qcr.button}
-            {!locked && !editing && <button type="button" className="btn-ghost !px-3 !py-1 !text-xs" onClick={() => setEditing(true)}><Icon name="notepadPen" size={14} /> Edit</button>}
-            {editing && (
-              <>
-                <button type="button" className="btn-ghost !px-3 !py-1 !text-xs" onClick={cancelEdits} disabled={busy === "save"}>Cancel</button>
-                <button type="button" className="btn-primary !px-3 !py-1 !text-xs" onClick={saveEdits} disabled={busy === "save" || !dirty}>
-                  {busy === "save" ? <Spinner /> : null} Save changes
-                </button>
-              </>
+      {have > 0 && have < rows.length && (() => {
+        // Which samples still have no VCF file, by Gen_ID: the file names to look for.
+        const missing = rows.filter((r) => !r.present);
+        const MAX = 8;
+        return (
+          <div className="flex flex-wrap items-start gap-x-3 gap-y-1 rounded-xl border border-amber-200 bg-amber-50/70 px-4 py-2.5 text-sm">
+            <Icon name="alertTriangle" size={15} className="mt-0.5 shrink-0 text-amber-600" />
+            <div className="min-w-0 flex-1">
+              <span className="font-semibold text-amber-900">No VCF file yet for {missing.length} sample{missing.length === 1 ? "" : "s"}:</span>
+              <span className="ml-1.5 inline-flex flex-wrap gap-1.5 align-middle">
+                {missing.slice(0, MAX).map((r) => (
+                  <span key={r.sample_id} title={r.sample_id}
+                    className={`rounded border px-1.5 py-0.5 font-mono text-xs select-all ${r.gen_id ? "border-amber-200 bg-white text-slate-700" : "border-rose-200 bg-rose-50 text-rose-700"}`}>
+                    {r.gen_id || `${r.sample_id} · no Gen_ID in Sample Info`}
+                  </span>
+                ))}
+                {missing.length > MAX && <span className="text-xs text-amber-800">+{missing.length - MAX} more</span>}
+              </span>
+            </div>
+            {show !== "nodata" && (
+              <button type="button" className="shrink-0 text-xs font-semibold text-amber-800 hover:underline" onClick={() => setShow("nodata")}>Show only these in the table</button>
             )}
-            <button type="button" className="btn-ghost !px-2.5 !py-1 !text-xs" onClick={() => setFull((v) => !v)} title={full ? "Exit full screen (Esc)" : "View table full screen"}>
-              <Icon name={full ? "x" : "expand"} size={13} /> {full ? "Exit full screen" : "Full screen"}
-            </button>
           </div>
+        );
+      })()}
+
+      {have === 0 && !editing && (
+        // Nothing uploaded yet: no table of empty rows, just say the stage can be skipped.
+        <p className="text-center text-sm text-slate-500">
+          Optional — you can continue without VCF QC; samples without data stay blank.
+          {!locked && <> Or <button type="button" className="font-semibold text-brand-800 hover:underline" onClick={() => setEditing(true)}>enter values by hand</button>.</>}
+        </p>
+      )}
+      {(have > 0 || editing) && (full ? (n) => createPortal(n, document.body) : (n) => n)(
+        <div className={full ? "fixed inset-0 z-[100] bg-white p-4 flex flex-col gap-2" : "space-y-2"}>
+          {full && (
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              <span className="mr-auto text-sm font-bold text-slate-800">VCF QC · {have} of {rows.length} samples matched</span>
+              {editButtons}
+              <button type="button" className="btn-ghost !px-2.5 !py-1 !text-xs" onClick={() => setFull(false)} title="Exit full screen (Esc)">
+                <Icon name="x" size={13} /> Exit full screen
+              </button>
+            </div>
+          )}
           {full && error && <Alert kind="error" onDismiss={() => setError(null)}>{error}</Alert>}
           <div className={`border border-slate-200 rounded-lg overflow-auto ${full ? "flex-1" : "max-h-[calc(100vh-24rem)]"}`}>
             <table className="w-full text-sm">
-              <thead className="sticky top-0 bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
-                <tr><th className={TH}>Sample_ID</th><th className={TH}>Gen_ID</th>{(state.vcf_columns || []).map((c) => <th key={c.key} className={`${TH} text-right`}>{c.label}</th>)}<th className={TH}>Status</th></tr>
+              <thead className="sticky top-0 z-10 bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
+                <tr>
+                  {vShown.map((c) => {
+                    const on = vSort.key === c.id;
+                    return (
+                      <th key={c.id} ref={(el) => { vRefs.current[c.id] = el; }} style={vStyle(c.id)}
+                        aria-sort={on ? (vSort.dir === "asc" ? "ascending" : "descending") : "none"}
+                        className={`${TH} group/th align-top ${c.right ? "text-right" : ""} ${c.rules?.length ? "bg-brand-50" : "bg-slate-50"} ${vFrozen(c.id) ? `sticky z-20 ${vEdge(c.id)}` : ""}`}>
+                        <span className={`inline-flex items-center gap-1 ${c.right ? "flex-row-reverse" : ""}`}>
+                          <FreezePinButton on={vFrozen(c.id)} onClick={() => vToggle(c.id)} />
+                          {c.sort ? (
+                            <button type="button" onClick={() => vToggleSort(c.id)}
+                              title={c.id === "status" ? "Sort (click: fails first, again: passes first, again: normal order)" : "Sort (click: low→high, again: high→low, again: normal order)"}
+                              className={`inline-flex items-center gap-1 rounded px-1 -mx-1 uppercase tracking-wide hover:bg-slate-200/70 hover:text-brand-800 ${on ? "text-brand-700" : ""}`}>
+                              {c.head}
+                              <span className="flex flex-col leading-none" aria-hidden="true">
+                                <svg width="8" height="5" viewBox="0 0 10 6" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"
+                                  className={on && vSort.dir === "asc" ? "opacity-100" : "opacity-30"}><path d="M1 5l4-4 4 4" /></svg>
+                                <svg width="8" height="5" viewBox="0 0 10 6" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"
+                                  className={on && vSort.dir === "desc" ? "opacity-100" : "opacity-30"}><path d="M1 1l4 4 4-4" /></svg>
+                              </span>
+                            </button>
+                          ) : c.head}
+                        </span>
+                        {(c.rules || []).map((r) => (
+                          <span key={r.id} title="Pass condition (Configure criteria)" className="mt-0.5 block font-mono text-[0.75rem] font-semibold normal-case tracking-normal text-brand-700">
+                            Pass {ruleCutoff(r)}
+                          </span>
+                        ))}
+                      </th>
+                    );
+                  })}
+                </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {rows.map((r) => {
+                {sortedRows.map((r) => {
                   const bad = qcCulprits(r.qc, qcr.rules);
+                  const dim = !(r.present || editing);
                   return (
-                  <tr key={r.sample_id} className={r.present || editing ? "" : "bg-slate-50/60 text-slate-400"}>
-                    <td className={`${TD} font-mono text-xs`}>{r.sample_id}</td>
-                    <td className={`${TD} font-mono text-xs`}>{r.gen_id || "—"}</td>
-                    {(state.vcf_columns || []).map((c) => (
-                      <td key={c.key} className={`${TD} text-right tabular-nums ${bad[c.key] === "fail" ? QC_HL_CELL : bad[c.key] ? QC_HL_MISSING : ""}`}>
-                        {editing
-                          ? <input inputMode="decimal" className={`w-full min-w-[7rem] rounded px-2 py-1 text-right text-sm outline-none ring-1 ring-inset focus:ring-2 focus:ring-brand-500 ${draft[r.sample_id]?.[c.key] !== undefined ? "ring-brand-400 bg-brand-50/50" : "ring-slate-200"}`}
-                              value={cellVal(r, c.key)} onChange={(e) => setCell(r.sample_id, c.key, e.target.value)} />
-                          : r.present ? fmtNum(r[c.key]) : "—"}
-                      </td>
-                    ))}
-                    <td className={`${TD} whitespace-nowrap`}><QcChip qc={r.qc} rules={qcr.rules} configured={qcr.configured} /></td>
+                  <tr key={r.sample_id} className={`group ${dim ? "bg-slate-50 text-slate-400" : "bg-white hover:bg-slate-50"}`}>
+                    {vShown.map((c) => {
+                      const cls = c.cls ? c.cls(r, bad) : "";
+                      const fz = vFrozen(c.id) ? `sticky z-[5] ${/\bbg-/.test(cls) ? "" : dim ? "bg-slate-50" : "bg-white group-hover:bg-slate-50"} ${vEdge(c.id)}` : "";
+                      return <td key={c.id} style={vStyle(c.id)} className={`${TD} ${cls} ${fz}`}>{c.cell(r, bad)}</td>;
+                    })}
                   </tr>
                   );
                 })}
+                {shownRows.length === 0 && rows.length > 0 && (
+                  <tr>
+                    <td colSpan={vShown.length} className="px-3 py-8 text-center text-sm text-slate-500">
+                      No samples match.{q && <> <button type="button" className="font-semibold text-brand-700 hover:underline" onClick={() => setQuery("")}>Clear search</button></>}
+                    </td>
+                  </tr>
+                )}
               </tbody>
             </table>
           </div>
         </div>
-      )}
-      {files.length > 0 && !locked && (
-        <div className="flex justify-end"><button type="button" className="btn-ghost !text-xs" disabled={!!busy} onClick={() => remove(null)}><Icon name="x" size={14} /> Remove all files</button></div>
       )}
     </section>
   );
