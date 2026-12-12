@@ -1355,7 +1355,7 @@ const HL_TOTAL = {
   grey: "bg-slate-200 font-bold ring-2 ring-inset ring-slate-400",
 };
 const AFTER_PARAM = { reads: "reads_m", size: "read_length", q30: "q30", total: "total_gb" };
-const CHIP = {
+export const CHIP = {
   green: "bg-emerald-100 text-emerald-800", yellow: "bg-yellow-100 text-yellow-800",
   red: "bg-red-100 text-red-800", grey: "bg-slate-200 text-slate-700",
 };
@@ -1370,8 +1370,10 @@ function StatusChip({ status, config }) {
 
 const numText = (v) => (v === null || v === undefined ? "" : String(v));
 
-/** Edit the Exome status thresholds and rules; the server validates before anything is saved. */
-function ThresholdDialog({ analysis, onClose, onSaved }) {
+/** Edit the Exome status thresholds and rules; the server validates before anything is saved.
+ *  Also used by Pre-processing (analysis "preprocessing") with its own title and note. */
+export function ThresholdDialog({ analysis, onClose, onSaved, title = "Configure thresholds — Exome",
+  note = "Status uses After-fastp values only." }) {
   const [data, setData] = useState(null);
   const [form, setForm] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -1408,8 +1410,8 @@ function ThresholdDialog({ analysis, onClose, onSaved }) {
     <div className="fixed inset-0 z-50 grid place-items-center bg-slate-900/50 p-4" role="dialog" aria-modal="true" aria-label="Configure thresholds">
       <div className="flex max-h-[90vh] w-full max-w-4xl flex-col rounded-2xl bg-white shadow-2xl">
         <div className="border-b border-slate-200 px-5 py-4">
-          <h3 className="text-lg font-bold text-slate-900">Configure thresholds — Exome</h3>
-          <p className="text-sm text-slate-500">Status uses After-fastp values only. Tiers are checked top to bottom; the first range that contains the value wins. Leave a bound empty for “no limit”.
+          <h3 className="text-lg font-bold text-slate-900">{title}</h3>
+          <p className="text-sm text-slate-500">{note} Tiers are checked top to bottom; the first range that contains the value wins. Leave a bound empty for “no limit”.
             {data && <span className="ml-1">{data.is_default ? "Currently the reference defaults." : `Last saved by ${data.updated_by}.`}</span>}</p>
         </div>
         <div className="space-y-4 overflow-auto px-5 py-4">

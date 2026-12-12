@@ -13,13 +13,16 @@ from fastapi.responses import FileResponse
 from openpyxl.styles import Font, PatternFill
 from pydantic import BaseModel
 
-from .. import config, models
+from .. import config, models, run_summary
 from ..deps import get_current_user
 
 router = APIRouter(prefix="/api/preprocessing", tags=["preprocessing"])
 
 MAX_BYTES = 50 * 1024 * 1024
-WORKFLOWS = {"wetlab-input", "md5-verification"}
+# run-summary is the Pre-processing stage (the sequencer's demultiplex summary); the other two
+# back the Index / MD5 steps inside Build QC info.
+RUN_SUMMARY = "run-summary"
+WORKFLOWS = {"wetlab-input", "md5-verification", RUN_SUMMARY}
 _RUN = re.compile(r"^[\w][\w.\- ]{0,63}$")
 
 
@@ -56,7 +59,8 @@ class XlsxBody(BaseModel):
 
 
 MAX_CELLS = 2_000_000
-STATUS_COLUMNS = {"md5status", "indexstatus"}
+STATUS_COLUMNS = {"md5status", "indexstatus", "qcstatus"}
+GOOD = {"OK", "PASS"}
 _OK = (PatternFill("solid", fgColor="C6EFCE"), Font(bold=True, color="006100"))
 _BAD = (PatternFill("solid", fgColor="FFC7CE"), Font(bold=True, color="9C0006"))
 
@@ -79,7 +83,7 @@ def to_xlsx(body: XlsxBody, _user: models.User = Depends(get_current_user)):
                 if r == 1:
                     cell.font = Font(bold=True)
                 elif c - 1 in status_cols and (val or "").strip():
-                    cell.fill, cell.font = _OK if val.strip().upper() == "OK" else _BAD
+                    cell.fill, cell.font = _OK if val.strip().upper() in GOOD else _BAD
     buf = io.BytesIO()
     wb.save(buf)
     return Response(buf.getvalue(), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
@@ -113,14 +117,39 @@ def list_files(run: str, workflow: str, _user: models.User = Depends(get_current
 @router.put("/{run}/{workflow}/files")
 async def save_file(run: str, workflow: str, file: UploadFile = File(...), _user: models.User = Depends(get_current_user)):
     name = _safe_name(file.filename)
+    if workflow == RUN_SUMMARY and Path(name).suffix.lower() not in run_summary.ACCEPTED_EXT | {".xls"}:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Upload the run summary as .csv, .txt or .xlsx.")
     data = await file.read(MAX_BYTES + 1)
     if not data:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "File is empty")
     if len(data) > MAX_BYTES:
         raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "File is larger than 50 MB")
-    path = _dir(run, workflow, create=True) / name
+    d = _dir(run, workflow, create=True)
+    path = d / name
     path.write_bytes(data)
+    if workflow == RUN_SUMMARY:  # one run summary per run: a new upload replaces the old one
+        for p in d.iterdir():
+            if p.is_file() and p.name != path.name:
+                p.unlink()
     return _info(path)
+
+
+@router.get("/{run}/run-summary/report")
+def run_summary_report(run: str, _user: models.User = Depends(get_current_user)):
+    """The saved run summary, read into run totals and AND-TP libraries, each with a status from the
+    Pre-processing thresholds (edited like the Fastp ones, under /api/consolidated/fastp-thresholds/preprocessing)."""
+    d = _dir(run, RUN_SUMMARY)
+    files = sorted((p for p in d.iterdir() if p.is_file()), key=lambda p: p.stat().st_mtime) if d.is_dir() else []
+    if not files:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "No run summary uploaded for this run yet")
+    path = files[-1]
+    try:
+        report = run_summary.parse(path.name, path.read_bytes())
+    except run_summary.SummaryError as e:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(e)) from e
+    report["file"] = _info(path)
+    report["run_matches"] = run_summary.matches_run(report["run_info"].get("flowcell", ""), run)
+    return report
 
 
 @router.get("/{run}/{workflow}/files/{name}")

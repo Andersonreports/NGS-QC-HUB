@@ -51,7 +51,19 @@ def _total_gb(a):  # same formula as the Exome script: reads(M) x length / 1000,
     return float(f"{_reads_m(a) * _length(a) / 1000:.2f}")
 
 
-METRICS = {"reads_m": _reads_m, "read_length": _length, "q30": _q30, "total_gb": _total_gb}
+# Pre-processing (sequencer run summary) metrics: a parsed demultiplex row from run_summary.py,
+# already numbers: {output_reads: 44850243, q30: 96.05, yield_gb: 14.35, ...}.
+def _pp_reads_m(s):
+    return float(s["output_reads"]) / 1e6
+
+
+def _pp(key):
+    return lambda s: float(s[key])
+
+
+METRICS = {"reads_m": _reads_m, "read_length": _length, "q30": _q30, "total_gb": _total_gb,
+           "pp_reads_m": _pp_reads_m, "pp_q30": _pp("q30"), "pp_yield_gb": _pp("yield_gb"),
+           "pp_q40": _pp("q40"), "pp_gc": _pp("gc"), "pp_n": _pp("n"), "pp_demultiplex": _pp("demultiplex")}
 
 DEFAULTS = {
     "exome": {
@@ -66,6 +78,33 @@ DEFAULTS = {
              "tiers": {"laboratory": _b(95), "acceptable": _b(85, True), "unusable": _b(None, False, 85)}},
             {"key": "total_gb", "label": "Total Data Generated", "unit": "GB", "enabled": True, "range": [0, None],
              "tiers": {"laboratory": _b(7.5), "acceptable": _b(6.5, True, 7.5, True), "unusable": _b(None, False, 6)}},
+        ],
+    },
+    # Pre-processing stage: the sequencer's run summary, before fastp. Its Output Reads are read
+    # PAIRS (fastp counts Read1 + Read2, so about double), hence half the Fastp read limits; Yield
+    # already counts both reads, so it uses the Fastp "Total Data Generated" limits. Starting values
+    # only: the lab edits them in the Pre-processing tab ("Configure thresholds").
+    "preprocessing": {
+        "tiers": TIERS,
+        "gap_status": UNDEFINED,
+        "parameters": [
+            {"key": "pp_reads_m", "label": "Output Reads", "unit": "Million read pairs", "enabled": True, "range": [0, None],
+             "tiers": {"laboratory": _b(25), "acceptable": _b(22.5, True), "unusable": _b(None, False, 22.5)}},
+            {"key": "pp_q30", "label": "Q30", "unit": "%", "enabled": True, "range": [0, 100],
+             "tiers": {"laboratory": _b(95), "acceptable": _b(85, True), "unusable": _b(None, False, 85)}},
+            {"key": "pp_yield_gb", "label": "Yield", "unit": "Gb", "enabled": True, "range": [0, None],
+             "tiers": {"laboratory": _b(7.5), "acceptable": _b(6.5, True, 7.5, True), "unusable": _b(None, False, 6)}},
+            # Off until the lab sets its own limits ("Use for status" in the dialog). Each tier is one
+            # range, so GC's Fail range covers low GC only; GC above the Acceptable range lands in no
+            # range and is marked Undefined (grey) for review.
+            {"key": "pp_q40", "label": "Q40", "unit": "%", "enabled": False, "range": [0, 100],
+             "tiers": {"laboratory": _b(90), "acceptable": _b(80, True), "unusable": _b(None, False, 80)}},
+            {"key": "pp_gc", "label": "GC", "unit": "%", "enabled": False, "range": [0, 100],
+             "tiers": {"laboratory": _b(40, True, 60, True), "acceptable": _b(35, True, 65, True), "unusable": _b(None, False, 35)}},
+            {"key": "pp_n", "label": "N", "unit": "%", "enabled": False, "range": [0, 100],
+             "tiers": {"laboratory": _b(None, False, 0.1, True), "acceptable": _b(None, False, 0.5, True), "unusable": _b(0.5)}},
+            {"key": "pp_demultiplex", "label": "Demultiplex", "unit": "% of the lane", "enabled": False, "range": [0, 100],
+             "tiers": {"laboratory": _b(0.5, True), "acceptable": _b(0.25, True), "unusable": _b(None, False, 0.25)}},
         ],
     },
 }
@@ -231,7 +270,10 @@ def load(analysis: str) -> dict | None:
     type that has no thresholds."""
     saved = _read().get(analysis)
     if saved:
-        cfg, errs = validate_and_build(analysis, saved.get("config", {}))
+        sub = copy.deepcopy(saved.get("config", {}))
+        have = {p.get("key") for p in sub.get("parameters", []) if isinstance(p, dict)}
+        sub["parameters"] = sub.get("parameters", []) + [p for p in (defaults(analysis) or {}).get("parameters", []) if p["key"] not in have]
+        cfg, errs = validate_and_build(analysis, sub)
         if cfg and not errs:
             return cfg
     return defaults(analysis)
