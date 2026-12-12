@@ -677,9 +677,55 @@ function StageDownload({ ctl, extra = [] }) {
   );
 }
 
-function StageShell({ title, desc, ctl, children, downloads }) {
-  const [slot, setSlot] = useState(null);
+/** The stage's table full-screen state, for FullTable (Sample Info, Gender, HS metrics). */
+const TableFullContext = createContext(null);
+
+/** ⛶ next to Download: shows the stage's table over the whole window. */
+function FullScreenButton({ onClick }) {
   return (
+    <button type="button" className="btn-ghost !h-7 !w-7 !p-0 grid place-items-center" onClick={onClick} title="View the table full screen" aria-label="View the table full screen">
+      <Icon name="expand" size={14} />
+    </button>
+  );
+}
+
+/** Wraps a stage's table: normally shown in place; in full screen it covers the window with only the
+ *  stage title, `tools` (e.g. Edit) and Exit above it. Esc closes it. */
+function FullTable({ tools, children }) {
+  const ctx = useContext(TableFullContext);
+  const open = !!ctx?.full;
+  useEffect(() => {
+    if (!open) return undefined;
+    const onKey = (e) => e.key === "Escape" && ctx.setFull(false);
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open, ctx]);
+  if (!open) return children;
+  return createPortal(
+    <div className="fixed inset-0 z-[100] bg-white p-4 flex flex-col gap-2" role="dialog" aria-modal="true" aria-label={`${ctx.title} table`}>
+      <div className="flex flex-wrap items-center justify-end gap-2">
+        <span className="mr-auto text-sm font-bold text-slate-800">{ctx.title}</span>
+        {tools}
+        <button type="button" className="btn-ghost !px-2.5 !py-1 !text-xs" onClick={() => ctx.setFull(false)} title="Exit full screen (Esc)">
+          <Icon name="x" size={13} /> Exit full screen
+        </button>
+      </div>
+      <div className="table-full flex-1 min-h-0 flex flex-col">{children}</div>
+    </div>,
+    document.body,
+  );
+}
+
+// `fullScreen`: show the ⛶ (only while the stage shows a table). `full` / `onFull`: a stage that draws its
+// own full-screen view (Fastp) passes its state; the others use FullTable around their table.
+function StageShell({ title, desc, ctl, children, downloads, fullScreen = false, full: fullProp, onFull }) {
+  const [slot, setSlot] = useState(null);
+  const [ownFull, setOwnFull] = useState(false);
+  const full = fullProp ?? ownFull;
+  const setFull = onFull ?? setOwnFull;
+  const fullCtx = useMemo(() => ({ full, setFull, title: title.replace(/^\d+\.\s*/, "") }), [full, setFull, title]);
+  return (
+    <TableFullContext.Provider value={fullCtx}>
     <SummarySlotContext.Provider value={slot}>
     <section className="stage-shell space-y-3">
         <div className="border-b border-slate-200 pb-2 flex flex-wrap items-center justify-between gap-x-6 gap-y-1">
@@ -689,6 +735,7 @@ function StageShell({ title, desc, ctl, children, downloads }) {
           </div>
           <div className="ml-auto flex flex-wrap items-center justify-end gap-x-2.5 gap-y-1">
             <div ref={setSlot} />
+            {fullScreen && <FullScreenButton onClick={() => setFull(true)} />}
             <StageDownload ctl={ctl} extra={downloads} />
           </div>
         </div>
@@ -702,6 +749,7 @@ function StageShell({ title, desc, ctl, children, downloads }) {
       {children}
     </section>
     </SummarySlotContext.Provider>
+    </TableFullContext.Provider>
   );
 }
 
@@ -1058,7 +1106,7 @@ function SampleInfoStage({ state, setState, runNumber, continueRef }) {
   ];
 
   return (
-    <StageShell ctl={ctl} title="3. Sample Info">
+    <StageShell ctl={ctl} title="3. Sample Info" fullScreen={hasData || manual || dirty}>
       {!hasData && !manual && !dirty ? (
         <>
           <DropZone title="Upload the sample details file" accept=".xlsx,.xlsm,.csv" busy={ctl.busy === "upload"}
@@ -1096,6 +1144,7 @@ function SampleInfoStage({ state, setState, runNumber, continueRef }) {
               </>
             )}
           </Summary>
+          <FullTable tools={canEdit && <EditToggle editing={editing} onToggle={() => setEditing((v) => !v)} />}>
           <div className="table-scroll border border-slate-200 rounded-lg overflow-auto max-h-[calc(100vh-22rem)] min-h-[16rem]">
             <table className="w-full text-sm">
               <thead className="sticky top-0 z-10 bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
@@ -1136,6 +1185,7 @@ function SampleInfoStage({ state, setState, runNumber, continueRef }) {
               </tbody>
             </table>
           </div>
+          </FullTable>
         </>
       )}
     </StageShell>
@@ -1773,7 +1823,7 @@ Save and move to the next stage anyway? You can come back to add the remaining H
     </td>
   );
   return (
-    <StageShell ctl={ctl} title="4. Primary QC (Fastp)" downloads={[{
+    <StageShell ctl={ctl} title="4. Primary QC (Fastp)" fullScreen={hasData || manual || dirty} full={full} onFull={setFull} downloads={[{
       label: "Fastp values from HTML (Excel)", hint: "Values read from the uploaded fastp HTML reports",
       disabled: !(state.fastp_html?.files || []).some((f) => f.status === "processed"),
       onClick: () => ctl.run("download", () => downloadFastpHtmlExcel(runNumber)),
@@ -2045,7 +2095,7 @@ function ChecklistStage({ state, setState, runNumber, continueRef }) {
   );
 
   return (
-    <StageShell ctl={ctl} title="5. Gender Info">
+    <StageShell ctl={ctl} title="5. Gender Info" fullScreen={(skip || !canEdit) && blocked.length === 0}>
       {blocked.length > 0 && (
         <Alert kind="warn">
           Finish {blocked.map((id) => state.stages[id].title).join(" and ")} first — the checklist is built from {blocked.length > 1 ? "them" : "it"}.
@@ -2139,6 +2189,7 @@ function ChecklistStage({ state, setState, runNumber, continueRef }) {
           </ul>
         </div>
       )}
+      <FullTable>
       <div className="table-scroll border border-slate-200 rounded-lg overflow-auto max-h-[calc(100vh-22rem)] min-h-[16rem]">
         <table className="w-full text-sm">
           <thead className="sticky top-0 z-10 bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
@@ -2197,6 +2248,7 @@ function ChecklistStage({ state, setState, runNumber, continueRef }) {
           </tbody>
         </table>
       </div>
+      </FullTable>
       </>
       )}
     </StageShell>
@@ -2238,7 +2290,7 @@ function HsStage({ state, setState, runNumber, continueRef }) {
   );
 
   return (
-    <StageShell ctl={ctl} title="6. BAM QC - HS metrics">
+    <StageShell ctl={ctl} title="6. BAM QC - HS metrics" fullScreen={mode === null && have > 0}>
       {qcr.dialog}
       {have > 0 && mode === null && !qcr.configured && qcr.bar}
       {mode === "manual" && <HsManual state={state} busy={ctl.busy === "save"} onSave={saveRows} onClose={() => setMode(null)} />}
@@ -2458,6 +2510,7 @@ function HsManual({ state, qcr, busy, onSave, onClose, embedded, readOnly, filte
           </button>
         )}
       </div>
+      <FullTable>
       <div className="border border-slate-200 rounded-lg overflow-auto max-h-[calc(100vh-24rem)] min-h-[12rem]">
         <table className="min-w-full text-xs border-collapse">
           <thead className="sticky top-0 z-20">
@@ -2514,6 +2567,7 @@ function HsManual({ state, qcr, busy, onSave, onClose, embedded, readOnly, filte
           </tbody>
         </table>
       </div>
+      </FullTable>
     </div>
   );
 }
@@ -2692,6 +2746,7 @@ function VcfQcStage({ state, setState, runNumber, continueRef }) {
             { label: "Configure criteria", hint: ruleHint, icon: "notepadPen", onClick: qcr.configure },
             ...(files.length > 0 && !locked && !editing ? [{ label: "Remove all files", icon: "trash", danger: true, onClick: () => remove(null) }] : []),
           ]} />
+          {(have > 0 || editing) && <FullScreenButton onClick={() => setFull(true)} />}
           <button type="button" className="btn-ghost !px-2.5 !py-1 !text-xs" disabled={have === 0 || busy === "download"}
             onClick={() => run("download", () => downloadVcfExcel(runNumber))}><Icon name="download" size={13} /> Download</button>
         </div>

@@ -283,6 +283,9 @@ html { scrollbar-gutter: stable; }
 [data-fs] .stage-shell > .table-scroll { flex: 1 1 auto; flex-shrink: 1; min-height: 12rem; max-height: none; overflow: auto; }
 [data-fs] .table-scroll thead { top: 0; }
 
+/* A stage's table in full screen (FullTable): the table box fills the window below its title row. */
+.table-full > * { flex: 1 1 auto; min-height: 0; max-height: none !important; }
+
 /* Side panel: no scrollbar on show unless the pointer is over it (it rarely overflows). */
 .scroll-quiet { scrollbar-width: none; }
 .scroll-quiet:hover { scrollbar-width: thin; scrollbar-color: rgb(100 116 139 / 0.35) transparent; }
