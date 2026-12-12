@@ -5,56 +5,78 @@ import { ORGS, currentOrgId } from "../orgs";
 import { tidyRun } from "../text";
 
 const SIDEBAR_W = "19.375rem"; // 248px on a laptop; grows with the screen like the rest of the UI
+// Light side panel: white fading into a soft blue, a thin border on the right.
+const PANEL_BG = "bg-gradient-to-b from-white via-brand-50/70 to-brand-100/70 border-r border-slate-200";
 
-/** Navy side panel: app name, the admin's "Viewing as" role picker and the tabs. Fixed on the left
+/** Faint DNA helix drawn at the bottom of the side panel (decoration only). */
+function PanelHelix() {
+  const pts = (phase) => Array.from({ length: 41 }, (_, i) => {
+    const y = i * 12;
+    return `${i ? "L" : "M"}${(60 + 42 * Math.sin(i / 3 + phase)).toFixed(1)} ${y}`;
+  }).join(" ");
+  return (
+    <svg aria-hidden="true" viewBox="0 0 120 480" className="pointer-events-none absolute -bottom-6 -right-6 h-[26rem] w-auto rotate-[24deg] text-brand-400 opacity-[0.22]">
+      <path d={pts(0)} fill="none" stroke="currentColor" strokeWidth="5" strokeLinecap="round" />
+      <path d={pts(Math.PI)} fill="none" stroke="currentColor" strokeWidth="5" strokeLinecap="round" />
+      {Array.from({ length: 20 }, (_, i) => {
+        const k = i * 2 + 1, y = k * 12;
+        const a = 60 + 42 * Math.sin(k / 3), b = 60 + 42 * Math.sin(k / 3 + Math.PI);
+        return <line key={i} x1={a} y1={y} x2={b} y2={y} stroke="currentColor" strokeWidth="3" strokeLinecap="round" opacity="0.7" />;
+      })}
+    </svg>
+  );
+}
+
+/** Light side panel: app name, the admin's "Viewing as" role picker and the tabs. Fixed on the left
  *  on laptops and up (App leaves --sidebar-w of room for it); a slide-in drawer on smaller screens. */
 function SidePanel({ isAdmin, roles, actingRole, onActingRole, tabs, activeTab, onTab, onClose, onHide, onPin }) {
   return (
     <>
-      <div className="flex items-center gap-2.5 px-1">
+      <PanelHelix />
+      <div className="relative flex items-center gap-2.5 px-1">
         <span className="w-10 h-10 shrink-0 rounded-xl bg-brand-600 grid place-items-center text-white shadow-inner">
           <Icon name="dna" size={20} />
         </span>
         <span className="min-w-0 flex-1 leading-tight">
-          <span className="block text-[1.1719rem] font-black tracking-tight text-white truncate">Germline QC Hub</span>
-          <span className="block mt-0.5 text-[0.7031rem] leading-snug font-bold uppercase tracking-[0.06em] text-accent-300 break-words">{ORGS[currentOrgId()]?.name}</span>
+          <span className="block text-[1.1719rem] font-black tracking-tight text-brand-950 truncate">Germline QC Hub</span>
+          <span className="block mt-0.5 text-[0.7031rem] leading-snug font-bold uppercase tracking-[0.06em] text-slate-600 break-words">{ORGS[currentOrgId()]?.name}</span>
         </span>
         {onClose && (
-          <button type="button" onClick={onClose} aria-label="Close menu" className="w-10 h-10 grid place-items-center rounded-lg text-brand-100 hover:bg-white/10">
+          <button type="button" onClick={onClose} aria-label="Close menu" className="w-10 h-10 grid place-items-center rounded-lg text-slate-500 hover:bg-brand-100/70 hover:text-brand-800">
             <Icon name="x" size={20} />
           </button>
         )}
         {onPin && (
           <button type="button" onClick={onPin} aria-label="Keep side panel open" title="Keep side panel open"
-            className="w-8 h-8 shrink-0 grid place-items-center rounded-lg text-brand-200 hover:bg-white/10 hover:text-white">
+            className="w-8 h-8 shrink-0 grid place-items-center rounded-lg text-slate-500 hover:bg-brand-100/70 hover:text-brand-800">
             <Icon name="chevronsRight" size={18} />
           </button>
         )}
         {onHide && (
           <button type="button" onClick={onHide} aria-label="Hide side panel" title="Hide side panel"
-            className="w-8 h-8 shrink-0 grid place-items-center rounded-lg text-brand-200 hover:bg-white/10 hover:text-white">
+            className="w-8 h-8 shrink-0 grid place-items-center rounded-lg text-slate-500 hover:bg-brand-100/70 hover:text-brand-800">
             <Icon name="chevronsLeft" size={18} />
           </button>
         )}
       </div>
 
       {isAdmin && (
-        <label className="block px-1">
-          <span className="block pb-1.5 text-[0.8594rem] font-semibold tracking-wider text-brand-200/80">VIEWING AS</span>
+        <label className="relative block px-1">
+          <span className="block pb-1.5 text-[0.8594rem] font-bold tracking-wider text-slate-700">VIEWING AS</span>
           <select value={actingRole} onChange={(e) => onActingRole(e.target.value)}
-            className="w-full h-10 rounded-lg border border-white/15 bg-brand-900 px-2.5 text-[1.0156rem] font-semibold text-white focus:outline-none focus:ring-2 focus:ring-brand-400">
+            className="w-full h-10 rounded-lg border border-slate-300 bg-white px-2.5 text-[1.0156rem] font-semibold text-brand-950 shadow-sm focus:outline-none focus:ring-2 focus:ring-brand-300">
             {roles.map((rid) => <option key={rid} value={rid}>{ROLES[rid].label}</option>)}
           </select>
         </label>
       )}
 
-      <nav aria-label="Main" className="flex flex-col gap-0.5">
+      <nav aria-label="Main" className="relative flex flex-col gap-0.5">
         {tabs.map((t) => {
           const active = activeTab === t.id;
           return (
             <button key={t.id} type="button" onClick={() => onTab(t.id)} aria-current={active ? "page" : undefined}
               className={`flex items-center gap-3 h-11 px-3 rounded-xl text-sm font-semibold transition-colors ${
-                active ? "bg-brand-600 text-white shadow-sm" : "text-brand-100/85 hover:bg-white/10 hover:text-white"}`}>
+                active ? "bg-brand-600 text-white shadow-md shadow-brand-600/25" : "text-slate-700 hover:bg-brand-100/70 hover:text-brand-800"}`}>
               {t.icon && <Icon name={t.icon} size={19} className="shrink-0" />}
               <span className="flex-1 text-left truncate">{t.label}</span>
               {t.badge > 0 && (
@@ -141,7 +163,7 @@ export default function TopBar({
   return (
     <>
     {hasPanel && !hidden && (
-      <aside className="hidden lg:flex fixed inset-y-0 left-0 z-40 flex-col gap-6 bg-brand-950 px-3 py-4 overflow-y-auto" style={{ width: SIDEBAR_W }}>
+      <aside className={`hidden lg:flex fixed inset-y-0 left-0 z-40 flex-col gap-6 ${PANEL_BG} px-3 py-4 overflow-y-auto overflow-x-hidden`} style={{ width: SIDEBAR_W }}>
         <SidePanel {...panel} onTab={onTab} onHide={() => setHidden(true)} />
       </aside>
     )}
@@ -152,7 +174,7 @@ export default function TopBar({
           onMouseEnter={() => peekLater(true, 120)} onMouseLeave={() => !peek && clearTimeout(peekTimer.current)} />
         <aside ref={peekRef} aria-hidden={!peek}
           onMouseEnter={() => clearTimeout(peekTimer.current)} onMouseLeave={leavePeek}
-          className={`hidden lg:flex fixed inset-y-0 left-0 z-50 flex-col gap-6 bg-brand-950 px-3 py-4 overflow-y-auto shadow-2xl shadow-brand-950/40 transition-transform duration-200 ease-out ${peek ? "translate-x-0" : "-translate-x-full pointer-events-none"}`}
+          className={`hidden lg:flex fixed inset-y-0 left-0 z-50 flex-col gap-6 ${PANEL_BG} px-3 py-4 overflow-y-auto overflow-x-hidden shadow-2xl shadow-brand-950/25 transition-transform duration-200 ease-out ${peek ? "translate-x-0" : "-translate-x-full pointer-events-none"}`}
           style={{ width: SIDEBAR_W }}>
           <SidePanel {...panel} onTab={(id) => { onTab(id); setPeek(false); }} onPin={() => setHidden(false)} />
         </aside>
@@ -161,7 +183,7 @@ export default function TopBar({
     {hasPanel && drawer && (
       <div className="lg:hidden fixed inset-0 z-50">
         <button type="button" aria-label="Close menu" onClick={() => setDrawer(false)} className="absolute inset-0 bg-slate-900/45" />
-        <aside className="absolute inset-y-0 left-0 w-72 max-w-[85vw] flex flex-col gap-6 bg-brand-950 px-3 py-4 shadow-2xl overflow-y-auto">
+        <aside className={`absolute inset-y-0 left-0 w-72 max-w-[85vw] flex flex-col gap-6 ${PANEL_BG} px-3 py-4 shadow-2xl overflow-y-auto overflow-x-hidden`}>
           <SidePanel {...panel} onTab={(id) => { onTab(id); setDrawer(false); }} onClose={() => setDrawer(false)} />
         </aside>
       </div>
