@@ -16,7 +16,7 @@ import AutoPdfPanel from "./AutoPdfPanel";
  * `compact` is for the run page's own top action bar, where a full-size preview
  * already sits right below — so the form skips repeating the file and trims down
  * to just what's needed to act. */
-export default function RunActionForm({ run, user, onDone, inlinePreview = false, compact = false, initialMode, initialFile }) {
+export default function RunActionForm({ run, user, onDone, inlinePreview = false, compact = false, initialMode, initialFile, onOpenFile }) {
   const stage = STAGE_BY_ID[run.current_stage];
 
   if (run.status === "completed") {
@@ -38,26 +38,7 @@ export default function RunActionForm({ run, user, onDone, inlinePreview = false
   // so it's offered here, separately from the isAwaiting gate below.
   if (user.role === "wetlab" && wetlabCanReview(run)) {
     return (
-      <WetlabReviewForm run={run} stage={stage} user={user} onDone={onDone} inlinePreview={inlinePreview} hideFiles={compact} compact={compact} />
-    );
-  }
-
-  // Step 8-9: the Consolidated PDF can be generated from the FastQC folders by the
-  // Primary Team or either head; the Primary Team can still upload one by hand.
-  if (stage.id === "pdf_uploaded" && run.status === "in_progress" &&
-      ["primary_team", "primary_head", "bioinfo_head"].includes(user.role)) {
-    return (
-      <div className="space-y-4">
-        <AutoPdfPanel run={run} onDone={onDone} />
-        {user.role === "primary_team" && (
-          <details className="group rounded-xl border border-slate-200 bg-white">
-            <summary className="cursor-pointer select-none px-3 py-2 text-sm font-semibold text-slate-600">
-              Or upload a PDF manually
-            </summary>
-            <div className="p-3 pt-1"><UploadForm run={run} stage={stage} onDone={onDone} /></div>
-          </details>
-        )}
-      </div>
+      <WetlabReviewForm run={run} stage={stage} user={user} onDone={onDone} inlinePreview={inlinePreview} hideFiles={compact} compact={compact} onOpenFile={onOpenFile} />
     );
   }
 
@@ -74,7 +55,7 @@ export default function RunActionForm({ run, user, onDone, inlinePreview = false
   }
 
   if (stage.review) {
-    return <ReviewForm run={run} stage={stage} user={user} onDone={onDone} inlinePreview={inlinePreview} hideFiles={compact} compact={compact} />;
+    return <ReviewForm run={run} stage={stage} user={user} onDone={onDone} inlinePreview={inlinePreview} hideFiles={compact} compact={compact} onOpenFile={onOpenFile} />;
   }
 
   // Primary Team can build the consolidated Excel in the website instead of uploading a
@@ -82,10 +63,53 @@ export default function RunActionForm({ run, user, onDone, inlinePreview = false
   if (user.role === "primary_team" && stage.id === "excel_uploaded") {
     return <PrimaryExcelStep run={run} initialMode={initialMode} uploadForm={<UploadForm run={run} stage={stage} onDone={onDone} initialFile={initialFile} />} />;
   }
+  // Step 8-9: Primary Team either generates the PDF from the FastQC folders or uploads one.
+  if (user.role === "primary_team" && stage.id === "pdf_uploaded") {
+    return <PdfStep run={run} stage={stage} onDone={onDone} />;
+  }
   if (user.role === "primary_team" && stage.id === "drive_checked") {
     return <RawStep run={run} onDone={onDone} uploadForm={<UploadForm run={run} stage={stage} onDone={onDone} />} />;
   }
   return <UploadForm run={run} stage={stage} onDone={onDone} />;
+}
+
+const PDF_MODES = [
+  { id: "generate", icon: "refresh", title: "Generate PDF", hint: "From the FastQC folders + approved Excel" },
+  { id: "upload", icon: "upload", title: "Upload PDF", hint: "A PDF you made yourself" },
+];
+
+/** Step 8-9 for the Primary Team: one choice, then one form. */
+function PdfStep({ run, stage, onDone }) {
+  const [mode, setMode] = useState("generate");
+  return (
+    <div className="space-y-3">
+      <div role="radiogroup" aria-label="How to provide the Consolidated PDF" className="grid grid-cols-2 gap-2">
+        {PDF_MODES.map((m) => {
+          const on = mode === m.id;
+          return (
+            <button
+              key={m.id}
+              type="button"
+              role="radio"
+              aria-checked={on}
+              onClick={() => setMode(m.id)}
+              className={`flex items-center gap-2.5 rounded-xl border-2 px-3 py-2 text-left transition-colors
+                ${on ? "border-brand-600 bg-brand-50 shadow-sm" : "border-slate-200 bg-white hover:border-brand-300"}`}
+            >
+              <span className={`w-8 h-8 shrink-0 rounded-lg grid place-items-center ${on ? "bg-brand-600 text-white" : "bg-slate-100 text-slate-500"}`}>
+                <Icon name={m.icon} size={15} />
+              </span>
+              <span className="min-w-0">
+                <span className={`block text-sm font-semibold ${on ? "text-brand-900" : "text-slate-700"}`}>{m.title}</span>
+                <span className="block text-xs text-slate-500 truncate">{m.hint}</span>
+              </span>
+            </button>
+          );
+        })}
+      </div>
+      {mode === "generate" ? <AutoPdfPanel run={run} onDone={onDone} /> : <UploadForm run={run} stage={stage} onDone={onDone} />}
+    </div>
+  );
 }
 
 export function UploadForm({ run, stage, onDone, initialFile }) {
@@ -111,6 +135,7 @@ export function UploadForm({ run, stage, onDone, initialFile }) {
       const updated = await api.advanceRun(run.run_number, {
         note,
         files: slots.map((s) => files[s.key]).filter(Boolean),
+        expectedStage: run.current_stage,
       });
       setFiles({});
       setNote("");
@@ -219,8 +244,10 @@ export function FilePicker({ id, slot, file, onPick }) {
   );
 }
 
-export function ReviewForm({ run, stage, user, onDone, hideFiles = false, inlinePreview = false, compact = false }) {
+export function ReviewForm({ run, stage, user, onDone, hideFiles = false, inlinePreview = false, compact = false, onOpenFile }) {
   const [note, setNote] = useState("");
+  // Compact bar: the note box only shows once you ask for it (send back, or add a note).
+  const [noteMode, setNoteMode] = useState(null); // null | "reject" | "approve"
   const [busy, setBusy] = useState(null);
   const [error, setError] = useState(null);
   const [preview, setPreview] = useState(null);
@@ -256,11 +283,13 @@ export function ReviewForm({ run, stage, user, onDone, hideFiles = false, inline
     setBusy(action);
     setError(null);
     try {
-      const updated = await api.advanceRun(run.run_number, { note, action });
+      const updated = await api.advanceRun(run.run_number, { note, action, expectedStage: run.current_stage });
       setNote("");
+      setNoteMode(null);
       onDone(updated);
-      // Approval by either head: pop up the report email for review (never auto-sent).
-      if (action === "approved") openReportMail(run.run_number);
+      // The PDF approval completes the run: pop up the report email for review (never
+      // auto-sent). Approving the Excel does not — the run isn't finished yet.
+      if (action === "approved" && updated.status === "completed") openReportMail(run.run_number);
     } catch (err) {
       setError(err.message);
     } finally {
@@ -272,31 +301,74 @@ export function ReviewForm({ run, stage, user, onDone, hideFiles = false, inline
     // Nothing but what's needed to act: the file it's about, a note (optional
     // unless rejecting), Approve/Reject — no heading, no restated instructions.
     // The actual preview already sits right below on this page.
+    const file = latestWithFiles?.attachments?.[0];
+    const docName = stage.id === "pdf_head_review" ? "PDF" : "Excel";
+    const rejecting = noteMode === "reject";
     return (
-      <div className="space-y-2">
+      <div className="space-y-3">
         {error && <Alert kind="error">{error}</Alert>}
         <div className="flex flex-wrap items-center gap-2.5">
-          {latestWithFiles?.attachments?.[0] && (
-            <div className="flex items-center gap-1.5 text-sm font-semibold text-slate-700 min-w-0 shrink-0 max-w-[16rem]">
-              <Icon name="file" size={14} className="text-slate-400 shrink-0" />
-              <span className="truncate">{latestWithFiles.attachments[0].filename}</span>
-            </div>
-          )}
-          <input
-            className="field flex-1 min-w-[10rem] py-1.5 text-sm"
-            placeholder={noteRequired ? "Note (required to send back)" : "Note (optional)"}
-            value={note}
-            onChange={(e) => setNote(e.target.value)}
-          />
-          <button className="btn-success py-1.5 px-3 text-sm shrink-0" onClick={() => act("approved")} disabled={busy !== null}>
-            {busy === "approved" ? <Spinner /> : <Icon name="check" size={14} strokeWidth={2.4} />}
-            Approve
-          </button>
-          <button className="btn-danger py-1.5 px-3 text-sm shrink-0" onClick={() => act("rejected")} disabled={busy !== null}>
-            {busy === "rejected" ? <Spinner /> : <Icon name="x" size={14} strokeWidth={2.4} />}
-            Request changes
-          </button>
+          {file && <ReviewFileChip file={file} docName={docName} onOpen={onOpenFile} />}
+          <div className="ml-auto flex flex-wrap items-center gap-2">
+            {!noteMode && (
+              <button type="button" className="text-xs font-semibold text-slate-500 hover:text-brand-700 px-2 py-1.5" onClick={() => setNoteMode("approve")}>
+                + Add a note
+              </button>
+            )}
+            {!rejecting && (
+              <>
+                <button
+                  type="button"
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-accent-300 bg-white text-accent-700 hover:bg-accent-50 py-2 px-3.5 text-sm font-semibold shrink-0 transition disabled:opacity-50"
+                  onClick={() => { setNoteMode("reject"); setError(null); }}
+                  disabled={busy !== null}
+                >
+                  <Icon name="x" size={14} strokeWidth={2.4} />
+                  Request changes
+                </button>
+                <button className="btn-success py-2 px-5 text-sm shrink-0 shadow-sm" onClick={() => act("approved")} disabled={busy !== null}>
+                  {busy === "approved" ? <Spinner /> : <Icon name="check" size={15} strokeWidth={2.6} />}
+                  Approve {docName}
+                </button>
+              </>
+            )}
+          </div>
         </div>
+
+        {noteMode && (
+          <div className={`rounded-xl border p-3 fade-up ${rejecting ? "border-accent-200 bg-accent-50/50" : "border-slate-200 bg-slate-50/60"}`}>
+            <label className="block text-xs font-semibold text-slate-600 mb-1.5" htmlFor={`cnote-${run.run_number}`}>
+              {rejecting
+                ? noteRequired
+                  ? "What needs to change? (required)"
+                  : "What needs to change? (optional — errors flagged in the sheet are sent too)"
+                : "Note for the run history (optional)"}
+            </label>
+            <textarea
+              id={`cnote-${run.run_number}`}
+              autoFocus
+              rows={2}
+              className="field text-sm resize-y"
+              placeholder={rejecting ? "e.g. Sample 12's coverage is missing on page 4" : "Anything worth recording with your approval"}
+              value={note}
+              onChange={(e) => setNote(e.target.value)}
+            />
+            <div className="mt-2 flex items-center justify-end gap-2">
+              <button type="button" className="btn-ghost py-1.5 px-3 text-sm" onClick={() => { setNoteMode(null); setError(null); }} disabled={busy !== null}>
+                Cancel
+              </button>
+              {rejecting && (
+                <button className="btn-danger py-1.5 px-4 text-sm" onClick={() => act("rejected")} disabled={busy !== null}>
+                  {busy === "rejected" ? <Spinner /> : <Icon name="x" size={14} strokeWidth={2.4} />}
+                  Send back
+                </button>
+              )}
+              {!rejecting && (
+                <span className="text-xs text-slate-400">Then click <b>Approve {docName}</b> above.</span>
+              )}
+            </div>
+          </div>
+        )}
       </div>
     );
   }
@@ -367,7 +439,7 @@ export function ReviewForm({ run, stage, user, onDone, hideFiles = false, inline
 /** Wet Lab's optional, non-blocking review of the document currently awaiting head
  * approval. It records a note in the run history but never advances or blocks the run —
  * so there's no Approve/Reject, just "Mark reviewed" and a clear "optional" framing. */
-export function WetlabReviewForm({ run, stage, user, onDone, hideFiles = false, inlinePreview = false, compact = false }) {
+export function WetlabReviewForm({ run, stage, user, onDone, hideFiles = false, inlinePreview = false, compact = false, onOpenFile }) {
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
@@ -410,10 +482,7 @@ export function WetlabReviewForm({ run, stage, user, onDone, hideFiles = false, 
         {error && <Alert kind="error">{error}</Alert>}
         <div className="flex flex-wrap items-center gap-2.5">
           {latestWithFiles?.attachments?.[0] && (
-            <div className="flex items-center gap-1.5 text-sm font-semibold text-slate-700 min-w-0 shrink-0 max-w-[16rem]">
-              <Icon name="file" size={14} className="text-slate-400 shrink-0" />
-              <span className="truncate">{latestWithFiles.attachments[0].filename}</span>
-            </div>
+            <ReviewFileChip file={latestWithFiles.attachments[0]} docName={docName} onOpen={onOpenFile} />
           )}
           <input
             className="field flex-1 min-w-[10rem] py-1.5 text-sm"
@@ -483,6 +552,27 @@ export function WetlabReviewForm({ run, stage, user, onDone, hideFiles = false, 
           Mark reviewed
         </button>
       </div>
+    </div>
+  );
+}
+
+/** "Reviewing: <file>" with a button that opens it in the run page's preview. */
+function ReviewFileChip({ file, docName, onOpen }) {
+  const isPdf = /\.pdf$/i.test(file.filename);
+  return (
+    <div className="flex items-center gap-2 min-w-0 max-w-full">
+      <span className={`w-8 h-8 rounded-lg grid place-items-center shrink-0 ${isPdf ? "bg-rose-50 text-rose-600" : "bg-emerald-50 text-emerald-600"}`}>
+        <Icon name="file" size={16} />
+      </span>
+      <span className="min-w-0">
+        <span className="block text-[0.7rem] font-bold uppercase tracking-wider text-slate-400">Reviewing the {docName}</span>
+        <span className="block text-sm font-semibold text-slate-700 truncate max-w-[22rem]" title={file.filename}>{file.filename}</span>
+      </span>
+      {onOpen && (
+        <button type="button" onClick={onOpen} className="shrink-0 inline-flex items-center gap-1.5 rounded-xl bg-brand-50 text-brand-700 hover:bg-brand-100 px-3 py-1.5 text-sm font-semibold transition">
+          <Icon name="search" size={14} /> Open {docName}
+        </button>
+      )}
     </div>
   );
 }

@@ -12,6 +12,8 @@ export default function AutoPdfPanel({ run, onDone }) {
   const [busy, setBusy] = useState(null); // "preview" | "submit"
   const [note, setNote] = useState("");
   const [showLeftOut, setShowLeftOut] = useState(false);
+  // Set once this exact set of pages (same seed) has been opened in a preview.
+  const [previewedSeed, setPreviewedSeed] = useState(null);
 
   const analyse = useCallback(async () => {
     setLoading(true);
@@ -37,6 +39,7 @@ export default function AutoPdfPanel({ run, onDone }) {
       const url = URL.createObjectURL(blob);
       if (win) win.location.href = url;
       else window.location.href = url;
+      setPreviewedSeed(info.seed);
     } catch (e) {
       win?.close();
       setError(e.message);
@@ -64,8 +67,14 @@ export default function AutoPdfPanel({ run, onDone }) {
         </span>
         <div className="min-w-0 flex-1">
           <h3 className="font-semibold text-slate-800">Generate PDF automatically</h3>
-          <p className="text-xs text-slate-500 break-all">
-            FastQC from <span className="font-mono">{info?.share || "the share"}</span> · Before-Fastp / After-Fastp, tables from the approved Excel
+          <p className="text-xs text-slate-500 flex items-center gap-1">
+            Built from the FastQC results and the approved Excel.
+            <span
+              className="inline-flex text-slate-400 hover:text-brand-700 cursor-help"
+              title={`FastQC from ${info?.share || "the share"} (Before-Fastp / After-Fastp); tables from the approved Excel`}
+            >
+              <Icon name="info" size={13} />
+            </span>
           </p>
         </div>
         <button type="button" className="btn-ghost py-1 px-2 text-xs shrink-0" onClick={analyse} disabled={loading || busy}>
@@ -83,82 +92,100 @@ export default function AutoPdfPanel({ run, onDone }) {
 
       {!loading && info && (
         <>
-          <div className="grid grid-cols-3 gap-2">
-            <Stat label="In the PDF" value={info.included.length} tone="brand" />
-            <Stat label="Left out" value={info.left_out.length} tone={info.left_out.length ? "amber" : "slate"} />
-            <Stat label="Warnings" value={info.warnings.length} tone={info.warnings.length ? "rose" : "slate"} />
+          {/* What goes in: three compact chips; "left out" opens its list. */}
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-brand-600 text-white px-3 py-1 text-xs font-semibold shadow-sm">
+              <Icon name="file" size={13} /> {info.included.length} in the PDF
+            </span>
+            {info.left_out.length > 0 ? (
+              <button
+                type="button"
+                onClick={() => setShowLeftOut((v) => !v)}
+                aria-expanded={showLeftOut}
+                title="Samples without FastQC files aren't in the PDF"
+                className="inline-flex items-center gap-1.5 rounded-full bg-amber-50 border border-amber-200 text-amber-800 px-3 py-1 text-xs font-semibold hover:bg-amber-100 transition"
+              >
+                {info.left_out.length} left out (no FastQC files)
+                <Icon name="chevronDown" size={13} className={`transition-transform ${showLeftOut ? "rotate-180" : ""}`} />
+              </button>
+            ) : (
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800 px-3 py-1 text-xs font-semibold">
+                <Icon name="check" size={13} /> Every sample included
+              </span>
+            )}
+            {info.warnings.length > 0 ? (
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-rose-50 border border-rose-200 text-rose-800 px-3 py-1 text-xs font-semibold">
+                <Icon name="alertTriangle" size={13} /> {info.warnings.length} {info.warnings.length === 1 ? "warning" : "warnings"}
+              </span>
+            ) : (
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-white border border-slate-200 text-slate-600 px-3 py-1 text-xs font-semibold">
+                <Icon name="check" size={13} className="text-emerald-600" /> No warnings
+              </span>
+            )}
           </div>
+
+          {showLeftOut && info.left_out.length > 0 && (
+            <ul className="rounded-xl border border-amber-200 bg-amber-50/60 px-3 py-2 space-y-0.5 text-xs text-amber-900 fade-up">
+              {info.left_out.map((s) => (
+                <li key={s.sample_id}><span className="font-mono font-semibold">{s.sample_id}</span> · {s.gen_id || "—"} · {s.reason}</li>
+              ))}
+            </ul>
+          )}
+
+          {info.warnings.length > 0 && (
+            <ul className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 space-y-1 text-xs text-rose-900">
+              {info.warnings.map((w, i) => <li key={i}>• {w}</li>)}
+            </ul>
+          )}
 
           <div className="text-xs text-slate-600">
             <span className="font-semibold text-slate-700">Title:</span> {info.title}
           </div>
 
           <div>
-            <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 mb-1.5">
-              Before / After quality pages (random)
-            </div>
-            <div className="flex flex-wrap gap-1.5">
+            <div className="text-xs font-semibold text-slate-700 mb-0.5">Before / after quality pages</div>
+            <p className="text-xs text-slate-500 mb-1.5">
+              A few samples are picked at random to show their quality charts. Shuffle if you'd like different ones.
+            </p>
+            <div className="flex flex-wrap items-center gap-1.5">
               {info.quality_samples.map((s) => (
                 <span key={s} className="px-2 py-0.5 rounded-full bg-white border border-slate-200 text-xs font-mono text-slate-700">{s}</span>
               ))}
-              <button type="button" className="text-xs text-brand-700 hover:underline px-1" onClick={analyse} disabled={busy}>
-                pick others
+              <button
+                type="button"
+                className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-semibold text-brand-700 hover:bg-brand-50 border border-transparent hover:border-brand-200 transition"
+                onClick={analyse}
+                disabled={busy}
+              >
+                <Icon name="refresh" size={12} /> Shuffle samples
               </button>
             </div>
           </div>
 
-          {info.warnings.length > 0 && (
-            <ul className="rounded-lg border border-rose-200 bg-rose-50 p-2.5 space-y-1 text-xs text-rose-900 max-h-40 overflow-auto">
-              {info.warnings.map((w, i) => <li key={i}>• {w}</li>)}
-            </ul>
-          )}
-
-          {info.left_out.length > 0 && (
-            <div className="rounded-lg border border-amber-200 bg-amber-50/70 text-xs text-amber-900">
-              <button type="button" className="w-full flex items-center justify-between px-2.5 py-2 font-semibold"
-                      onClick={() => setShowLeftOut((v) => !v)}>
-                <span>{info.left_out.length} sample(s) without FastQC files — not in the PDF</span>
-                <span>{showLeftOut ? "Hide" : "Show"}</span>
-              </button>
-              {showLeftOut && (
-                <ul className="px-2.5 pb-2 space-y-0.5 max-h-48 overflow-auto">
-                  {info.left_out.map((s) => (
-                    <li key={s.sample_id}><span className="font-mono">{s.sample_id}</span> · {s.gen_id || "—"} · {s.reason}</li>
-                  ))}
-                </ul>
-              )}
-            </div>
-          )}
-
           <input className="field py-1.5 text-sm" placeholder="Note for the reviewer (optional)"
                  value={note} onChange={(e) => setNote(e.target.value)} />
 
-          <div className="flex flex-wrap gap-2">
-            <button type="button" className="btn-ghost" onClick={preview} disabled={busy !== null}>
-              {busy === "preview" ? <Spinner /> : <Icon name="search" size={15} />} Preview PDF
+          {/* Step 1: preview. Step 2: submit. Submit isn't locked, just nudged. */}
+          <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-slate-100">
+            <button
+              type="button"
+              className={`btn-ghost mt-3 ${previewedSeed === info.seed ? "!text-emerald-700 !border-emerald-200 !bg-emerald-50" : ""}`}
+              onClick={preview}
+              disabled={busy !== null}
+            >
+              {busy === "preview" ? <Spinner /> : <Icon name={previewedSeed === info.seed ? "check" : "search"} size={15} />}
+              {previewedSeed === info.seed ? "Previewed" : "1. Preview PDF"}
             </button>
-            <button type="button" className="btn-primary flex-1 justify-center" onClick={submit} disabled={busy !== null}>
+            <span className="mt-3 text-xs text-slate-400 hidden sm:inline">
+              {previewedSeed === info.seed ? "Looks right? Send it on." : "Check the pages first, then submit."}
+            </span>
+            <button type="button" className="btn-primary mt-3 ml-auto px-5" onClick={submit} disabled={busy !== null}>
               {busy === "submit" ? <Spinner /> : <Icon name="upload" size={15} />}
-              {busy === "submit" ? "Generating & submitting…" : "Generate & submit PDF"}
+              {busy === "submit" ? "Generating & submitting…" : "2. Submit for approval"}
             </button>
           </div>
         </>
       )}
     </section>
-  );
-}
-
-function Stat({ label, value, tone }) {
-  const tones = {
-    brand: "bg-brand-600 text-white border-brand-600",
-    amber: "bg-amber-50 text-amber-800 border-amber-200",
-    rose: "bg-rose-50 text-rose-800 border-rose-200",
-    slate: "bg-white text-slate-700 border-slate-200",
-  };
-  return (
-    <div className={`rounded-xl border px-3 py-2 ${tones[tone]}`}>
-      <div className="text-xl font-bold leading-tight tabular-nums">{value}</div>
-      <div className="text-[11px] font-medium opacity-80">{label}</div>
-    </div>
   );
 }

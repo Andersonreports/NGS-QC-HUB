@@ -246,7 +246,7 @@ function StatusSelect({ value, options, editable, busy, onChange, label }) {
 
 const TH =
   "sticky top-0 z-20 bg-slate-100 text-left text-[0.8594rem] uppercase tracking-wider font-bold text-slate-500 px-4 py-3 border-b border-slate-200 whitespace-nowrap";
-const TD = "px-4 py-3 border-b border-slate-100";
+const TD = "px-4 py-2.5 border-b border-slate-100";
 
 function Chip({ active, disabled, onClick, block, children }) {
   return (
@@ -473,13 +473,22 @@ function FilterMenu({
 }
 
 /** A clickable count in the summary strip; clicking it applies that filter. */
-function SummaryPill({ tone, label, value, active, onClick, title }) {
+function SummaryPill({ tone, label, value, active, onClick, title, zeroLabel }) {
   const tones = {
     slate: { dot: "bg-slate-400", on: "bg-slate-800 text-white border-slate-800" },
     blue: { dot: "bg-brand-500", on: "bg-brand-700 text-white border-brand-700" },
     orange: { dot: "bg-accent-500", on: "bg-accent-600 text-white border-accent-600" },
     violet: { dot: "bg-violet-500", on: "bg-violet-600 text-white border-violet-600" },
   }[tone];
+  // A zero count reads kinder as "No fails ✓" than as a bare "0 Fail".
+  if (zeroLabel && value === 0 && !active) {
+    return (
+      <span className="inline-flex items-center gap-1.5 shrink-0 whitespace-nowrap rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 text-xs font-semibold text-emerald-700">
+        <Icon name="check" size={12} strokeWidth={2.6} />
+        {zeroLabel}
+      </span>
+    );
+  }
   return (
     <button
       type="button"
@@ -521,10 +530,21 @@ export default function SamplePreview({ runNumber, role, onDownload }) {
   const [narrow, setNarrow] = useState(false);
   useEffect(() => {
     if (!rootEl || typeof ResizeObserver === "undefined") return;
-    const ro = new ResizeObserver(([entry]) => setNarrow(entry.contentRect.width < 880));
+    // Only phone-width panes fall back to cards by default; the table scrolls sideways
+    // with a frozen ID column, so it stays the denser, faster view anywhere wider.
+    const ro = new ResizeObserver(([entry]) => setNarrow(entry.contentRect.width < 640));
     ro.observe(rootEl);
     return () => ro.disconnect();
   }, [rootEl]);
+  // Table / cards picked by hand wins over the width default, and is remembered.
+  const [layoutPref, setLayoutPref] = useState(() => {
+    try { return localStorage.getItem("sampleLayout") || "auto"; } catch { return "auto"; }
+  });
+  const pickLayout = (v) => {
+    setLayoutPref(v);
+    try { localStorage.setItem("sampleLayout", v); } catch { /* private mode */ }
+  };
+  const cards = layoutPref === "cards" || (layoutPref === "auto" && narrow);
 
   useEffect(() => {
     if (!expanded) return;
@@ -814,6 +834,25 @@ export default function SamplePreview({ runNumber, role, onDownload }) {
                 onClear={resetFilters}
               />
             )}
+            <div className="hidden sm:inline-flex items-center rounded-xl border border-slate-200 bg-white p-0.5 shadow-sm" role="group" aria-label="Layout">
+              {[
+                ["table", "table", "Compact table"],
+                ["cards", "grid", "Cards"],
+              ].map(([v, icon, tip]) => (
+                <button
+                  key={v}
+                  onClick={() => pickLayout(v)}
+                  title={tip}
+                  aria-label={tip}
+                  aria-pressed={(v === "cards") === cards}
+                  className={`w-8 h-7 grid place-items-center rounded-lg transition-colors ${
+                    (v === "cards") === cards ? "bg-brand-600 text-white" : "text-slate-500 hover:bg-slate-100"
+                  }`}
+                >
+                  <Icon name={icon} size={14} />
+                </button>
+              ))}
+            </div>
             <button
               onClick={exportExcel}
               disabled={!hasSampleColumns || visibleRows.length === 0}
@@ -868,8 +907,8 @@ export default function SamplePreview({ runNumber, role, onDownload }) {
                 title="Show all"
               />
               <SummaryPill tone="blue" label="Pass" value={stats.pass} active={qcs.length === 1 && qcs[0] === "Pass"} onClick={() => setQcs(qcs.length === 1 && qcs[0] === "Pass" ? [] : ["Pass"])} title="Show only QC Pass" />
-              <SummaryPill tone="orange" label="Fail" value={stats.fail} active={qcs.length === 1 && qcs[0] === "Fail"} onClick={() => setQcs(qcs.length === 1 && qcs[0] === "Fail" ? [] : ["Fail"])} title="Show only QC Fail" />
-              <SummaryPill tone="violet" label="Re-seq" value={stats.reseq} active={reseqs.length === 1 && reseqs[0] === "Yes"} onClick={() => setReseqs(reseqs.length === 1 && reseqs[0] === "Yes" ? [] : ["Yes"])} title="Show only samples marked for re-sequencing" />
+              <SummaryPill tone="orange" label="Fail" value={stats.fail} active={qcs.length === 1 && qcs[0] === "Fail"} onClick={() => setQcs(qcs.length === 1 && qcs[0] === "Fail" ? [] : ["Fail"])} title="Show only QC Fail" zeroLabel="No QC fails" />
+              <SummaryPill tone="violet" label="Re-seq" value={stats.reseq} active={reseqs.length === 1 && reseqs[0] === "Yes"} onClick={() => setReseqs(reseqs.length === 1 && reseqs[0] === "Yes" ? [] : ["Yes"])} title="Show only samples marked for re-sequencing" zeroLabel="No re-sequencing needed" />
             </div>
           </div>
         )}
@@ -893,7 +932,7 @@ export default function SamplePreview({ runNumber, role, onDownload }) {
       ) : (
         <div className="flex-1 min-h-0">
           <div className="h-full flex flex-col bg-white">
-            <div className={narrow ? "hidden" : "flex-1 min-h-0 overflow-auto"}>
+            <div className={cards ? "hidden" : "flex-1 min-h-0 overflow-auto"}>
               <table className="w-full min-w-[72rem] text-sm border-separate border-spacing-0">
                 <thead>
                   <tr>
@@ -915,8 +954,9 @@ export default function SamplePreview({ runNumber, role, onDownload }) {
                       tabIndex={0}
                       onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && e.target === e.currentTarget && (e.preventDefault(), setOpenRow(row.row_index))}
                       className={`group cursor-pointer transition-colors hover:bg-brand-50 focus:outline-none focus:bg-brand-50 ${
-                        row.qc_pass === "Fail" ? "bg-accent-50" : i % 2 ? "bg-slate-50" : "bg-white"
+                        row.qc_pass === "Fail" ? "bg-amber-50/80 shadow-[inset_3px_0_0_rgb(251_191_36)]" : i % 2 ? "bg-slate-50" : "bg-white"
                       }`}
+                      title={row.qc_pass === "Fail" && row.qc_reason ? `QC fail: ${row.qc_reason.split(" | ").join("; ")}` : undefined}
                     >
                       {INFO_COLUMNS.map((c) => {
                         const col = colFor(c.key);
@@ -929,7 +969,7 @@ export default function SamplePreview({ runNumber, role, onDownload }) {
                                 <span className="text-slate-300">—</span>
                               ) : (
                                 <span className="flex items-center gap-1.5">
-                                  <span className="truncate font-semibold text-slate-900">{val}</span>
+                                  <span className="truncate font-medium text-slate-800">{val}</span>
                                   <SampleTypeChips name={val} id={valueOf(row, "description")} className="shrink-0" />
                                 </span>
                               )}
@@ -988,7 +1028,7 @@ export default function SamplePreview({ runNumber, role, onDownload }) {
               </table>
             </div>
             {/* Phones and narrow panes: one card per sample instead of an 11-column table */}
-            <div className={narrow ? "flex-1 min-h-0 overflow-auto divide-y divide-slate-100" : "hidden"}>
+            <div className={cards ? "flex-1 min-h-0 overflow-auto divide-y divide-slate-100" : "hidden"}>
               {visibleRows.map((row) => {
                 const name = valueOf(row, "samplename");
                 const sub = [valueOf(row, "description"), valueOf(row, "client")].filter(Boolean).join(" · ");
@@ -1002,12 +1042,12 @@ export default function SamplePreview({ runNumber, role, onDownload }) {
                     tabIndex={0}
                     onClick={() => setOpenRow(row.row_index)}
                     onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && e.target === e.currentTarget && (e.preventDefault(), setOpenRow(row.row_index))}
-                    className={`px-3.5 py-3.5 active:bg-brand-50 focus:outline-none focus:bg-brand-50 ${row.qc_pass === "Fail" ? "bg-accent-50/60" : "bg-white"}`}
+                    className={`px-3.5 py-2.5 active:bg-brand-50 hover:bg-brand-50/40 focus:outline-none focus:bg-brand-50 ${row.qc_pass === "Fail" ? "bg-amber-50/80 shadow-[inset_3px_0_0_rgb(251_191_36)]" : "bg-white"}`}
                   >
                     <div className="flex items-start gap-3">
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-1.5 min-w-0">
-                          <span className="font-semibold text-slate-900 truncate">{name ?? "—"}</span>
+                          <span className="font-medium text-slate-800 truncate">{name ?? "—"}</span>
                           <SampleTypeChips name={name} id={valueOf(row, "description")} className="shrink-0" />
                         </div>
                         <div className="mt-1 flex items-center gap-1.5 flex-wrap">
@@ -1029,7 +1069,7 @@ export default function SamplePreview({ runNumber, role, onDownload }) {
                       </div>
                       <Icon name="chevronRight" size={16} className="text-slate-300 mt-2 shrink-0" />
                     </div>
-                    <div className="mt-3 flex items-center gap-x-4 gap-y-2 flex-wrap">
+                    <div className="mt-2 flex items-center gap-x-4 gap-y-2 flex-wrap">
                       <label className="flex items-center gap-2 text-[0.8594rem] font-bold text-slate-500" onClick={(e) => e.stopPropagation()}>
                         QC
                         <StatusSelect

@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { api } from "../api";
-import { STAGE_BY_ID, canonicalStage } from "../workflow";
+import { STAGE_BY_ID } from "../workflow";
 import { Icon, Spinner, formatDateTime } from "./ui";
 
 // The two head-approval decisions, in order. Each is resolved by whichever team head
@@ -150,47 +150,38 @@ function StatusCard({ run, onViewRun }) {
         </div>
       )}
 
-      {detail && <ApprovalSteps history={detail.history} />}
+      {detail && <ApprovalSteps history={detail.history} documents={detail.documents} />}
     </div>
   );
 }
 
 /** A small vertical stepper — one node per approval, connected by a line, so the
- * sequence reads at a glance instead of as a flat stack of similar-looking lines. */
-function ApprovalSteps({ history }) {
-  // Removing the consolidated Excel/PDF resets the run and logs a "reset" entry —
-  // any approval from before that point no longer holds, since it was approving a
-  // file that's since been replaced.
-  const lastReset = (history || [])
-    .filter((h) => h.action === "reset")
-    .reduce((latest, h) => (!latest || h.created_at > latest ? h.created_at : latest), null);
+ * sequence reads at a glance instead of as a flat stack of similar-looking lines.
+ * Each document's state comes from the server (workflow.document_states), so this view
+ * always agrees with the dashboard, revert and the report mail. */
+const WAITING_TEXT = {
+  none: "not uploaded yet",
+  pending: "awaiting either team head",
+  awaiting_upload: "reopened — awaiting re-submission",
+  stale: "must be regenerated — the Excel changed",
+};
 
+function ApprovalSteps({ history, documents }) {
   const hist = history || [];
 
   return (
     <div className="mt-3">
       {APPROVAL_STAGES.map((stageId, i) => {
-        // The deciding approval/rejection — matched through the legacy alias so runs
-        // that went through the old four-approval flow still resolve onto these nodes.
-        const found = [...hist]
-          .reverse()
-          .find(
-            (h) =>
-              canonicalStage(h.stage_id) === stageId &&
-              (h.action === "approved" || h.action === "rejected") &&
-              (!lastReset || h.created_at > lastReset),
-          );
-        // A later "reverted" entry withdraws that approval — the step is pending again
-        // (the revert itself stays in the run history).
-        const entry =
-          found &&
-          !hist.some((h) => h.action === "reverted" && canonicalStage(h.stage_id) === stageId && h.created_at > found.created_at)
-            ? found
-            : undefined;
-        // Wet Lab's optional, non-blocking reviews of this document.
+        const docKey = stageId === "excel_head_review" ? "excel" : "pdf";
+        const doc = documents?.[docKey] || { state: "none" };
+        const decided = doc.state === "approved" || doc.state === "changes_requested";
+        const entry = decided
+          ? { actor_name: doc.decided_by, created_at: doc.decided_at, note: doc.note, action: doc.state === "approved" ? "approved" : "rejected" }
+          : undefined;
+        // Wet Lab's optional, non-blocking reviews of the current file.
         const docStage = REVIEW_DOC_STAGE[stageId];
         const wetlabReviews = hist.filter(
-          (h) => h.stage_id === docStage && h.action === "reviewed" && (!lastReset || h.created_at > lastReset),
+          (h) => h.stage_id === docStage && h.action === "reviewed" && (!doc.uploaded_at || h.created_at > doc.uploaded_at),
         );
         const meta = STAGE_BY_ID[stageId];
         const pending = !entry;
@@ -207,7 +198,9 @@ function ApprovalSteps({ history }) {
             <span
               className={`absolute left-0 top-0 w-4 h-4 rounded-full flex items-center justify-center shrink-0 ${
                 pending
-                  ? "border-2 border-slate-300 bg-white"
+                  ? doc.state === "stale" || doc.state === "awaiting_upload"
+                    ? "border-2 border-amber-400 bg-amber-50"
+                    : "border-2 border-slate-300 bg-white"
                   : rejected
                   ? "bg-accent-700"
                   : "bg-brand-600"
@@ -220,9 +213,9 @@ function ApprovalSteps({ history }) {
               <span className={`text-sm ${pending ? "text-slate-400" : "font-semibold text-slate-800"}`}>
                 {meta.title}
               </span>
-              <span className="text-xs text-slate-400">
+              <span className={`text-xs ${doc.state === "stale" || doc.state === "awaiting_upload" ? "text-amber-700" : "text-slate-400"}`}>
                 {pending
-                  ? "awaiting either team head"
+                  ? WAITING_TEXT[doc.state] || WAITING_TEXT.pending
                   : `${rejected ? "changes requested" : "approved"} by ${entry.actor_name} · ${formatDateTime(entry.created_at)}`}
               </span>
             </div>

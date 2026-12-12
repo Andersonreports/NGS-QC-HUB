@@ -1,10 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, clearPortalSessions, VSW_ROLES, clearSession, getStoredUser, getToken, getActingRole, setActingRole } from "./api";
 import { isAwaiting } from "./workflow";
 import Analysis from "./components/Analysis";
 import AdminUsers from "./components/AdminUsers";
 import Dashboard from "./components/Dashboard";
-import ApprovalStatus from "./components/ApprovalStatus";
+import RunSidePanel from "./components/RunSidePanel";
 import MonthlyReport from "./components/MonthlyReport";
 import Overview from "./components/Overview";
 import BuildExcel from "./components/BuildExcel";
@@ -102,6 +102,15 @@ export default function App() {
     return () => window.removeEventListener("popstate", onPop);
   }, []);
   const [viewingRun, setViewingRun] = useState(null);
+  // Lets the decorative backdrop fade right down while a run (a work page) is open.
+  useEffect(() => {
+    document.documentElement.dataset.view = viewingRun ? "run" : "list";
+    // Always start a run (and the page you go back to) at the top; otherwise the scroll
+    // left over from the previous page pins the run header straight away and the boxes
+    // that finish loading a moment later slide up underneath it.
+    window.scrollTo({ top: 0, left: 0, behavior: "instant" });
+    return () => { delete document.documentElement.dataset.view; };
+  }, [viewingRun]);
   // Run whose consolidated-Excel builder should open as soon as the Build Excel tab shows.
   const [buildRun, setBuildRun] = useState(null);
   const goBuild = useCallback((runNumber) => {
@@ -235,23 +244,12 @@ export default function App() {
     setRefreshKey((k) => k + 1);
   }
 
-  // Publish the page header's height for the sticky preview panes below, instead
-  // of hard-coding an offset they'd drift out of sync with.
-  useEffect(() => {
-    const header = document.querySelector("header");
-    if (!header) return;
-    const apply = () =>
-      document.documentElement.style.setProperty("--header-h", `${header.offsetHeight}px`);
-    apply();
-    const ro = new ResizeObserver(apply);
-    ro.observe(header);
-    return () => ro.disconnect();
-  }, [user, tab]);
 
   const afterChange = useCallback(
     (message) => {
       setRefreshKey((k) => k + 1);
-      if (message) pushToast({ kind: "success", title: "Saved", text: message });
+      // A string is a plain "Saved" note; an object carries its own title and text.
+      if (message) pushToast(typeof message === "string" ? { kind: "success", title: "Saved", text: message } : { kind: "success", ...message });
     },
     [pushToast]
   );
@@ -345,7 +343,7 @@ export default function App() {
             user={effUser}
             refreshKey={refreshKey}
             onBack={() => setViewingRun(null)}
-            onChanged={() => afterChange("The run has moved to the next step.")}
+            onChanged={(msg) => afterChange(msg || "The run has moved to the next step.")}
             onSilentChange={() => afterChange()}
           />
         ) : tab === "overview" && OVERVIEW_ROLES.includes(effUser.role) ? (
@@ -431,6 +429,15 @@ function WorkView({ user, runs, onViewRun, onChanged, pushToast }) {
  * split the width instead. */
 function WorkflowOverview({ user, runs, onViewRun, onChanged, leftExtra }) {
   const hasLeftContent = Boolean(leftExtra) || runs.some((r) => isAwaiting(r, user.role));
+  // The run shown in the right panel: whatever was clicked, else the most recently
+  // updated run still in progress (else the most recent of any), so it's never empty.
+  const [picked, setPicked] = useState(null);
+  const selectedRun = useMemo(() => {
+    const hit = picked && runs.find((r) => r.run_number === picked);
+    if (hit) return hit;
+    const newest = (list) => list.reduce((a, b) => (!a || b.updated_at > a.updated_at ? b : a), null);
+    return newest(runs.filter((r) => r.status === "in_progress")) || newest(runs);
+  }, [picked, runs]);
 
   // Three columns side by side on desktop, each scrolling internally within a fixed
   // height (matching the header) so the page itself never grows as runs pile up.
@@ -455,10 +462,10 @@ function WorkflowOverview({ user, runs, onViewRun, onChanged, leftExtra }) {
         </div>
       )}
       <div className="min-w-0 xl:min-h-0 order-2 flex flex-col [&>div]:shrink-0 xl:[&>div]:shrink xl:[&>div]:flex-1 xl:[&>div]:min-h-0">
-        <Dashboard user={user} runs={runs} onViewRun={onViewRun} />
+        <Dashboard user={user} runs={runs} onViewRun={onViewRun} selectedRun={selectedRun?.run_number} onSelectRun={setPicked} />
       </div>
       <div className={`min-w-0 xl:min-h-0 order-3 flex flex-col [&>section]:shrink-0 xl:[&>section]:shrink xl:[&>section]:flex-1 xl:[&>section]:min-h-0 ${hasLeftContent ? "lg:col-start-2 xl:col-start-auto" : ""}`}>
-        <ApprovalStatus runs={runs} onViewRun={onViewRun} />
+        <RunSidePanel run={selectedRun} onViewRun={onViewRun} />
       </div>
     </div>
   );

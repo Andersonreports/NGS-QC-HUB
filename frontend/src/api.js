@@ -198,10 +198,13 @@ export const api = {
   runValidation: (runNumber) => request(`/api/runs/${encodeURIComponent(runNumber)}/validation`),
   createRun: (run_number) => request("/api/runs", { method: "POST", json: { run_number } }),
   deleteRun: (runNumber) => request(`/api/runs/${encodeURIComponent(runNumber)}`, { method: "DELETE" }),
-  advanceRun: (runNumber, { note, action, files } = {}) => {
+  // `expectedStage`: the step the user was looking at. The server refuses (409) if the run
+  // has moved on since, so a stale click never lands on a different document.
+  advanceRun: (runNumber, { note, action, files, expectedStage } = {}) => {
     const form = new FormData();
     if (note) form.append("note", note);
     if (action) form.append("action", action);
+    if (expectedStage) form.append("expected_stage", expectedStage);
     (files || []).forEach((f) => form.append("files", f));
     return request(`/api/runs/${encodeURIComponent(runNumber)}/advance`, { method: "POST", form });
   },
@@ -230,10 +233,13 @@ export const api = {
     if (note) form.append("note", note);
     return request(`/api/runs/${encodeURIComponent(runNumber)}/review`, { method: "POST", form });
   },
-  // A head withdraws their own latest approval; the run returns to that approval step.
-  revertApproval: (runNumber, { note } = {}) => {
+  // Either head withdraws a standing approval of `document` ("excel" | "pdf").
+  // mode "review": back to its approval step; "changes": back to Primary Team (note required).
+  revertApproval: (runNumber, { note, document, mode } = {}) => {
     const form = new FormData();
     if (note) form.append("note", note);
+    if (document) form.append("document", document);
+    if (mode) form.append("mode", mode);
     return request(`/api/runs/${encodeURIComponent(runNumber)}/revert-approval`, { method: "POST", form });
   },
   attachmentUrl: (runNumber, attachmentId) =>

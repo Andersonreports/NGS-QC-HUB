@@ -143,7 +143,7 @@ export default function TotalWorkDone({ refreshKey }) {
       ) : data ? (
         <>
           {/* ---- headline numbers ---- */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-4">
+          <div className="stat-grid-lg">
             <BigCard label="Total runs" art="runs" tone="violet" value={data.runs?.total ?? 0} caption="All runs in the system" noun="runs" onOpen={() => setListing({ category: "runs", title: "Total runs", tone: "violet" })} />
             <BigCard label="Total samples" art="samples" tone="blue" value={s.total} caption="In approved runs" onOpen={() => setListing({ category: "total", title: "Total samples", tone: "blue" })} />
             <BigCard label="QC pass" art="pass" tone="green" value={qc.pass} caption="Samples that passed" onOpen={() => setListing({ category: "pass", title: "QC pass", tone: "green" })} />
@@ -153,7 +153,7 @@ export default function TotalWorkDone({ refreshKey }) {
 
           {/* ---- samples by test type ---- */}
           <Block title="Samples by test type">
-            <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3">
+            <div className="stat-grid-sm">
               <SmallCard label="WES" onOpen={() => setListing({ category: "wes", title: "WES", tone: "blue" })} icon="dna" tone="blue" value={s.wes.total} note={`WES ${s.wes.wes} · + Mito ${s.wes.wes_mito}`} />
               <SmallCard label="WGS" onOpen={() => setListing({ category: "wgs", title: "WGS", tone: "violet" })} icon="layers" tone="violet" value={s.wgs} />
               <SmallCard label="Panel" onOpen={() => setListing({ category: "panel", title: "Panel", tone: "teal" })} icon="grid" tone="teal" value={s.panel} />
@@ -209,11 +209,11 @@ function BigCard({ label, art, tone, value, caption, onOpen, noun = "samples" })
   return (
     <Tag
       {...(onOpen ? { type: "button", onClick: onOpen, title: `Show the ${label.toLowerCase()} ${noun}` } : {})}
-      className={`dcard tone-${tone} group w-full text-left ${onOpen ? "cursor-pointer" : ""} px-5 py-5 flex items-center justify-between gap-4 focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-slate-400`}
+      className={`dcard dcard-fluid tone-${tone} group w-full text-left ${onOpen ? "cursor-pointer" : ""} px-5 py-5 flex items-center justify-between gap-3 focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-slate-400`}
     >
-      <div className="min-w-0">
+      <div className="min-w-0 flex-1">
         <div className="font-display text-sm font-semibold tracking-tight text-slate-700">{label}</div>
-        <div className="font-display dnum text-5xl font-extrabold mt-1 tabular-nums tracking-tight leading-none">
+        <div className="font-display dnum dc-num-lg text-5xl font-extrabold mt-1 tabular-nums tracking-tight leading-none">
           {value.toLocaleString()}
         </div>
         <div className="text-xs text-slate-500 mt-2.5 flex items-center gap-1">
@@ -221,7 +221,7 @@ function BigCard({ label, art, tone, value, caption, onOpen, noun = "samples" })
           {onOpen && <Icon name="chevronRight" size={13} className="dicon opacity-60 transition-transform group-hover:translate-x-0.5" />}
         </div>
       </div>
-      <Art3D name={art} size={78} className="shrink-0" />
+      <Art3D name={art} size={78} className="dc-art shrink-0" />
     </Tag>
   );
 }
@@ -232,16 +232,16 @@ function SmallCard({ label, icon, tone, value, note, onOpen }) {
   return (
     <Tag
       {...(onOpen ? { type: "button", onClick: onOpen, title: `Show the ${label} samples` } : {})}
-      className={`dcard tone-${tone} p-4 flex items-start justify-between gap-3 w-full text-left ${onOpen ? "cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-slate-400" : ""}`}
+      className={`dcard dcard-fluid tone-${tone} p-4 flex items-start justify-between gap-3 w-full text-left ${onOpen ? "cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-slate-400" : ""}`}
     >
-      <div className="min-w-0">
+      <div className="min-w-0 flex-1">
         <div className="font-display text-sm font-semibold tracking-tight text-slate-700">{label}</div>
-        <div className="font-display dnum text-3xl font-bold mt-0.5 tabular-nums tracking-tight leading-tight">
+        <div className="font-display dnum dc-num-sm text-3xl font-bold mt-0.5 tabular-nums tracking-tight leading-tight">
           {value.toLocaleString()}
         </div>
         {note && <div className="text-[0.7rem] leading-snug text-slate-500 mt-1">{note}</div>}
       </div>
-      <Art3D name={icon} size={52} className="shrink-0" />
+      <Art3D name={icon} size={52} className="dc-art dc-art-sm shrink-0" />
     </Tag>
   );
 }

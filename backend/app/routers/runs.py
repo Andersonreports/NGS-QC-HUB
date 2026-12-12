@@ -3,6 +3,7 @@ import shutil
 import uuid
 from collections import defaultdict
 from pathlib import Path
+from datetime import timedelta
 from typing import List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, status, Form, UploadFile, File
@@ -17,6 +18,7 @@ from ..workflow import (
     STAGE_BY_ID, STAGE_INDEX, ROLES, FIRST_STAGE_ID, REVIEW_STAGE_IDS, FILE_REQUIRED_STAGES, next_stage_after,
     actor_name_for, can_see_stage, visible_history, stage_roles, wetlab_can_review,
     WETLAB_REVIEW_DOC_STAGE, WETLAB_REVIEWER_NAME,
+    DOCUMENTS, DOC_ORDER, document_for_stage, document_states, documents_out,
 )
 from ..sheet_ingest import ingest_consolidated_excel, looks_like_excel
 from ..email_notify import send_new_transfer_email
@@ -126,6 +128,7 @@ def _detail_out(run: models.Run, viewer_role: str) -> schemas.RunDetailOut:
     visible = visible_history(full_history, viewer_role)
     extra = _send_back_state(full_history, run.status)  # send-back state uses the true history
     extra["file_count"] = sum(len(h.attachments) for h in visible)
+    extra["documents"] = documents_out(full_history, viewer_role)
     if viewer_role != "wetlab":
         saved = _saved_validation(run)
         if saved:
@@ -176,6 +179,7 @@ def list_runs(db: Session = Depends(get_db), user: models.User = Depends(get_cur
         visible = visible_history(full_history, user.role)
         extra = _send_back_state(full_history, run.status)  # send-back state uses the true history
         extra["file_count"] = sum(len(h.attachments) for h in visible)
+        extra["documents"] = documents_out(full_history, user.role)
         extra["has_resequencing"] = run.id in resequencing_run_ids
         extra["standard_al_received"] = run.id in standard_al_run_ids
         if user.role != "wetlab":
@@ -387,12 +391,21 @@ async def advance_run(
     note: Optional[str] = Form(None),
     action: Optional[str] = Form(None),
     files: List[UploadFile] = File(default=[]),
+    expected_stage: Optional[str] = Form(None),
     db: Session = Depends(get_db),
     user: models.User = Depends(get_current_user),
 ):
     run = _run_or_404(db, run_number)
     if run.status == "completed":
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "This run is already completed")
+    # The step the user was looking at when they clicked. If the run has moved on since
+    # (the other head already decided, a new file was uploaded), the click must not be
+    # applied to whatever step the run is at now — e.g. an Excel approval landing on the PDF.
+    if isinstance(expected_stage, str) and expected_stage and expected_stage != run.current_stage:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            f"This run has moved on to '{STAGE_BY_ID[run.current_stage]['title']}' since you opened it — refresh and try again.",
+        )
 
     stage = STAGE_BY_ID[run.current_stage]
     allowed_roles = stage_roles(run.current_stage)
@@ -440,7 +453,15 @@ async def complete_current_stage(db: Session, run: models.Run, user: models.User
     reupload_note = None
     if is_reupload:
         document = "Consolidated Excel" if stage["id"] == "excel_uploaded" else "Consolidated PDF"
-        reupload_note = f"{document} has been reuploaded after requested changes."
+        # Say why the file is being replaced: a send-back, a reopen/removal, or (for the
+        # PDF) because the Excel it was built from has changed since.
+        doc_state = document_states(run.history)[document_for_stage(stage["id"])]["state"]
+        reason = {
+            "changes_requested": "re-uploaded after requested changes",
+            "awaiting_upload": "re-submitted after it was reopened",
+            "stale": "re-generated because the consolidated Excel changed",
+        }.get(doc_state, "re-submitted, replacing the earlier file")
+        reupload_note = f"{document} has been {reason}."
         if note and note.strip():
             reupload_note = f"{reupload_note} {note.strip()}"
 
@@ -516,55 +537,87 @@ async def complete_current_stage(db: Session, run: models.Run, user: models.User
     return _detail_out(_run_or_404(db, run.run_number), user.role)
 
 
-def _revertable_approval(run: models.Run, role: str):
-    """The head approval `role` may revert: the run's most recent approval, if that role
-    gave it and the run has since moved past its review step (or completed). None otherwise."""
-    approvals = sorted(
-        (h for h in run.history if h.action == "approved" and h.stage_id in REVIEW_STAGE_IDS),
-        key=lambda h: h.created_at,
-    )
-    if not approvals:
-        return None
-    last = approvals[-1]
-    if last.actor_role != role:
-        return None
-    if run.status != "completed" and STAGE_INDEX[run.current_stage] <= STAGE_INDEX[last.stage_id]:
-        return None
-    # A later send-back/reset/revert already superseded this approval.
-    if any(h.created_at > last.created_at and h.action in ("rejected", "reset", "reverted") for h in run.history):
-        return None
-    return last
+def reset_to_upload(db: Session, run: models.Run, user: models.User, doc_key: str, note: str,
+                    notice: str, primary_notice: str):
+    """Send a run back to a document's upload step because that file was removed or reopened
+    for editing. One 'reset' entry records it; the document's approval (and any document
+    after it — the PDF is built from the Excel) no longer holds. Shared by file removal and
+    the builder's 'Edit & re-submit', so both behave the same. No commit."""
+    upload_stage = DOCUMENTS[doc_key]["upload"]
+    run.current_stage = upload_stage
+    run.status = "in_progress"
+    db.add(models.HistoryEntry(
+        run_id=run.id, stage_id=upload_stage, action="reset", note=note,
+        actor_user_id=user.id, actor_name=user.full_name, actor_role=user.role,
+    ))
+    for role in ROLLBACK_NOTIFY_ROLES.get(upload_stage, []):
+        _push_notification(db, run, role, notice)
+    _push_notification(db, run, "primary_team", primary_notice)
+
+
+REVERT_MODES = ("review", "changes")
 
 
 @router.post("/{run_number}/revert-approval", response_model=schemas.RunDetailOut)
 def revert_approval(
     run_number: str,
     note: Optional[str] = Form(None),
+    document: Optional[str] = Form(None),
+    mode: Optional[str] = Form(None),
     db: Session = Depends(get_db),
     user: models.User = Depends(require_role("primary_head", "bioinfo_head")),
 ):
-    """Undo the caller's own most recent head approval. The run returns to that
-    head-review step (status in_progress) so it can be approved again or sent back, and a
-    'reverted' history entry records who did it and when. Approval history is kept."""
-    run = _run_or_404(db, run_number)
-    approval = _revertable_approval(run, user.role)
-    if not approval:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, "There is no approval by your role that can be reverted")
+    """Withdraw a head approval that still stands — either head may, just as either may approve.
 
-    stage_id = approval.stage_id
-    document = "consolidated Excel" if stage_id == "excel_head_review" else "consolidated PDF"
-    run.current_stage = stage_id
-    run.status = "in_progress"
+    document: "excel" | "pdf" (default: the latest approved document).
+    mode:     "review"  — back to that document's approval step, to decide again (default);
+              "changes" — straight back to Primary Team for a corrected upload (note required).
+    Withdrawing the Excel approval also withdraws the PDF's, since the PDF is built from it.
+    A 'reverted' entry (plus a 'rejected' one for "changes") records who did it and when."""
+    run = _run_or_404(db, run_number)
+    states = document_states(run.history)
+    if document is None:
+        document = next((k for k in reversed(DOC_ORDER) if states[k]["state"] == "approved"), None)
+        if document is None:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, "There is no approval that can be reverted")
+    if document not in DOCUMENTS:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "document must be 'excel' or 'pdf'")
+    mode = mode or "review"
+    if mode not in REVERT_MODES:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "mode must be 'review' or 'changes'")
+    if states[document]["state"] != "approved":
+        raise HTTPException(status.HTTP_409_CONFLICT,
+                            f"The {DOCUMENTS[document]['label']} is not currently approved — refresh the run")
+    note = note.strip() if note and note.strip() else None
+    if mode == "changes" and not note:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "A note is required when requesting changes")
+
+    doc = DOCUMENTS[document]
+    later_approved = [k for k in DOC_ORDER[DOC_ORDER.index(document) + 1:] if states[k]["state"] == "approved"]
+    now = models.now_utc()
     db.add(models.HistoryEntry(
-        run_id=run.id, stage_id=stage_id, action="reverted",
-        note=note.strip() if note and note.strip() else None,
-        actor_user_id=user.id, actor_name=user.full_name, actor_role=user.role,
+        run_id=run.id, stage_id=doc["review"], action="reverted", note=None if mode == "changes" else note,
+        actor_user_id=user.id, actor_name=user.full_name, actor_role=user.role, created_at=now,
     ))
+    if mode == "changes":
+        # Recorded as a normal send-back too, so "changes requested", the reviewer's note and
+        # the re-upload prompt all work exactly as after a send-back from the approval step.
+        db.add(models.HistoryEntry(
+            run_id=run.id, stage_id=doc["review"], action="rejected", note=note,
+            actor_user_id=user.id, actor_name=user.full_name, actor_role=user.role,
+            created_at=now + timedelta(milliseconds=1),
+        ))
+        run.current_stage = doc["upload"]
+    else:
+        run.current_stage = doc["review"]
+    run.status = "in_progress"
+
+    also = f" The {DOCUMENTS[later_approved[0]]['label']} approval no longer holds either." if later_approved else ""
+    where = "sent back to Primary Team for changes" if mode == "changes" else f"back at {STAGE_BY_ID[doc['review']]['title']}"
     for role in ROLES:
         _push_notification(
             db, run, role,
-            f"Run {run.run_number}: {user.full_name} reverted the {document} approval. "
-            f"It is back at {STAGE_BY_ID[stage_id]['title']}.",
+            f"Run {run.run_number}: {user.full_name} reverted the {doc['label']} approval — {where}.{also}",
         )
     db.commit()
     return _detail_out(_run_or_404(db, run.run_number), user.role)
@@ -685,27 +738,13 @@ def delete_attachment(
         already_moved_on = STAGE_INDEX[run.current_stage] > STAGE_INDEX[stage_id]
 
         if is_latest_and_now_empty and already_moved_on:
-            run.current_stage = stage_id
-            run.status = "in_progress"
-            db.add(models.HistoryEntry(
-                run_id=run.id,
-                stage_id=stage_id,
-                action="reset",
+            reset_to_upload(
+                db, run, user, document_for_stage(stage_id),
                 note=f"{filename} was removed by {user.full_name}. Awaiting re-upload.",
-                actor_user_id=user.id,
-                actor_name=user.full_name,
-                actor_role=user.role,
-            ))
-            for role in ROLLBACK_NOTIFY_ROLES.get(stage_id, []):
-                _push_notification(
-                    db, run, role,
-                    f"Run {run.run_number}: {user.full_name} removed {filename}. "
-                    f"Your approval no longer holds. Primary Team must re-upload it "
-                    f"before this can be reviewed again.",
-                )
-            _push_notification(
-                db, run, "primary_team",
-                f"Run {run.run_number}: {filename} was removed. Re-upload it to continue.",
+                notice=(f"Run {run.run_number}: {user.full_name} removed {filename}. "
+                        f"Any approval of it no longer holds. Primary Team must re-upload it "
+                        f"before this can be reviewed again."),
+                primary_notice=f"Run {run.run_number}: {filename} was removed. Re-upload it to continue.",
             )
 
     db.commit()

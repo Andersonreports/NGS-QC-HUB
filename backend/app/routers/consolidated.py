@@ -1264,23 +1264,13 @@ def reopen_for_editing(run_number: str, db: Session = Depends(get_db), user: mod
     d = _draft(db, run)
     if STAGE_INDEX[run.current_stage] <= STAGE_INDEX["excel_uploaded"]:
         return _state(run, d)  # already editable
-    was = runs_router.STAGE_BY_ID[run.current_stage]["title"]
-    run.current_stage = "excel_uploaded"
-    run.status = "in_progress"
-    db.add(models.HistoryEntry(
-        run_id=run.id, stage_id="excel_uploaded", action="reset",
+    was = "Completed" if run.status == "completed" else runs_router.STAGE_BY_ID[run.current_stage]["title"]
+    runs_router.reset_to_upload(
+        db, run, user, "excel",
         note=f"{user.full_name} reopened the consolidated Excel to edit it (it was at: {was}). Awaiting re-submission.",
-        actor_user_id=user.id, actor_name=user.full_name, actor_role=user.role,
-    ))
-    for role in runs_router.ROLLBACK_NOTIFY_ROLES.get("excel_uploaded", []):
-        runs_router._push_notification(
-            db, run, role,
-            f"Run {run.run_number}: {user.full_name} reopened the consolidated Excel for editing. "
-            f"Any earlier approval no longer holds until it is re-submitted.",
-        )
-    runs_router._push_notification(
-        db, run, "primary_team",
-        f"Run {run.run_number}: the consolidated Excel is open for editing. Re-submit it when done.",
+        notice=(f"Run {run.run_number}: {user.full_name} reopened the consolidated Excel for editing. "
+                f"The Excel approval — and the PDF built from it — no longer hold until it is re-submitted."),
+        primary_notice=f"Run {run.run_number}: the consolidated Excel is open for editing. Re-submit it when done.",
     )
     db.commit()
     return _state(run, d)
@@ -1293,7 +1283,7 @@ async def _accept_raw(run, draft, db, user):
     return await runs_router.advance_run(
         run_number=run.run_number,
         note="Raw Excel received from Wet Lab in the website (RAW Excel) used as the backup.",
-        action=None,
+        action=None, expected_stage=None,
         files=[UploadFile(file=io.BytesIO(al_bytes), size=len(al_bytes), filename=draft.standard_al_filename,
                           headers=Headers({"content-type": XLSX_TYPE}))],
         db=db, user=user,
@@ -1334,7 +1324,7 @@ async def submit(run_number: str, db: Session = Depends(get_db), user: models.Us
                             headers=Headers({"content-type": XLSX_TYPE}))
         return await runs_router.advance_run(
             run_number=run_number, note="Consolidated Excel created stage by stage in the website.",
-            action=None, files=[upload], db=db, user=user,
+            action=None, files=[upload], expected_stage=None, db=db, user=user,
         )
 
 

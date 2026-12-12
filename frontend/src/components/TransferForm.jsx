@@ -170,16 +170,27 @@ export default function TransferForm({ onCreated }) {
         </div>
 
         <div className="pt-1">
-          <button type="submit" className="btn-primary w-full py-3 min-h-[48px] text-base sm:text-sm shadow-sm" disabled={!canSubmit}>
+          <button
+            type="submit"
+            className="btn-primary w-full py-3 min-h-[48px] text-base sm:text-sm shadow-sm disabled:!bg-slate-100 disabled:!text-slate-400 disabled:!shadow-none disabled:border disabled:border-dashed disabled:border-slate-300 disabled:cursor-not-allowed"
+            disabled={!canSubmit}
+          >
             {busy ? <Spinner /> : <Icon name="check" size={16} strokeWidth={2.4} />}
             {busy ? "Saving…" : "Mark as Transferred"}
           </button>
+          {!canSubmit && !busy && (
+            <p className="mt-2 text-xs text-slate-400 text-center">
+              {!runNumber.trim() ? "Enter a run number to continue." : "Choose the RAW Excel to continue."}
+            </p>
+          )}
         </div>
       </form>
 
       <details className="mt-5 border-t border-slate-200 pt-3 group">
-        <summary className="text-sm font-semibold text-slate-700 cursor-pointer select-none">
-          Already transferred? Send or replace the RAW Excel
+        <summary className="list-none [&::-webkit-details-marker]:hidden inline-flex items-center gap-1.5 text-sm font-semibold text-brand-700 hover:text-brand-900 cursor-pointer select-none">
+          <Icon name="upload" size={14} />
+          Replace RAW Excel for an existing run
+          <Icon name="chevronDown" size={14} className="transition-transform group-open:rotate-180" />
         </summary>
         <div className="mt-3 space-y-3">
           <div>

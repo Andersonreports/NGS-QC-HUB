@@ -116,11 +116,14 @@ export default function Backdrop3D() {
             linear-gradient(165deg, rgb(var(--brand-50)) 0%, rgb(var(--brand-100) / .75) 100%); }
         .bd-hex { position: absolute; inset: 0; opacity: .35; -webkit-mask-image: radial-gradient(ellipse at 80% 20%, #000, transparent 70%); mask-image: radial-gradient(ellipse at 80% 20%, #000, transparent 70%);
           background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='56' height='97' viewBox='0 0 56 97'%3E%3Cpath d='M28 2l26 15v30L28 62 2 47V17zM28 62v33M2 47L0 48M54 47l2 1' fill='none' stroke='%231f74c8' stroke-opacity='.2' stroke-width='1.2'/%3E%3C/svg%3E") 0 0 / 56px 97px; }
-        .bd-plane { position: absolute; left: -4%; right: -4%; bottom: -3%; height: 300px; perspective: 800px; -webkit-mask-image: linear-gradient(to top, #000 35%, transparent); mask-image: linear-gradient(to top, #000 35%, transparent); opacity: .8; }
+        .bd-plane { position: absolute; left: -4%; right: -4%; bottom: -3%; height: 300px; perspective: 800px; -webkit-mask-image: linear-gradient(to top, #000 35%, transparent); mask-image: linear-gradient(to top, #000 15%, transparent 75%); opacity: .28; }
         .bd-track { position: absolute; inset: 0; width: 100%; height: 100%; transform: rotateX(52deg); transform-origin: bottom; filter: drop-shadow(0 10px 8px rgba(10,60,80,.18)); }
         .bd-sweep { animation: bd-sweepx 9s linear infinite; }
         @keyframes bd-sweepx { from { transform: translateX(-260px); } to { transform: translateX(1700px); } }
-        .bd-root { position: fixed; inset: 0; z-index: -1; pointer-events: none; overflow: hidden; }
+        .bd-root { position: fixed; inset: 0; z-index: -1; pointer-events: none; overflow: hidden; transition: opacity .5s ease; }
+        /* Work pages (an open run) keep the backdrop almost out of sight so it never competes with the data. */
+        html[data-view="run"] .bd-root > :not(.bd-hex):not(.bd-mesh) { opacity: .08 !important; transition: opacity .5s ease; }
+        html[data-view="run"] .bd-float { animation-play-state: paused; }
         .bd-scene { position: absolute; perspective: 1000px; -webkit-mask-image: linear-gradient(to bottom, transparent, #000 18%, #000 82%, transparent); mask-image: linear-gradient(to bottom, transparent, #000 18%, #000 82%, transparent); }
         .bd-scene:has(.bd-cube) { -webkit-mask-image: none; mask-image: none; }
         .bd-helix { position: relative; width: 200px; transform-style: preserve-3d; animation: bd-spin 36s linear infinite; }

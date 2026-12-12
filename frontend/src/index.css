@@ -180,6 +180,20 @@
 .dnum {
   color: var(--accent);
 }
+
+/* Responsive stat cards: each card is a size container, so the number and art
+   scale with the card's own width (not the viewport), and the art drops out when
+   the card gets too narrow to hold both. */
+.dcard-fluid { container-type: inline-size; }
+.dcard-fluid .dc-art { width: clamp(44px, 28cqi, 78px); height: auto; }
+.dcard-fluid .dc-art-sm { width: clamp(40px, 24cqi, 52px); }
+.dcard-fluid .dc-num-lg { font-size: clamp(2rem, 18cqi, 3rem); }
+.dcard-fluid .dc-num-sm { font-size: clamp(1.5rem, 14cqi, 1.875rem); }
+@container (max-width: 170px) {
+  .dcard-fluid .dc-art { display: none; }
+}
+.stat-grid-lg { display: grid; gap: 1rem; grid-template-columns: repeat(auto-fit, minmax(min(100%, 14.5rem), 1fr)); }
+.stat-grid-sm { display: grid; gap: 0.75rem; grid-template-columns: repeat(auto-fit, minmax(min(100%, 10.5rem), 1fr)); }
 .dicon {
   color: var(--accent);
 }
@@ -268,3 +282,14 @@ html { scrollbar-gutter: stable; }
 [data-fs] .stage-shell > * { margin-top: 0 !important; flex-shrink: 0; }
 [data-fs] .stage-shell > .table-scroll { flex: 1 1 auto; flex-shrink: 1; min-height: 12rem; max-height: none; overflow: auto; }
 [data-fs] .table-scroll thead { top: 0; }
+
+/* Side panel: no scrollbar on show unless the pointer is over it (it rarely overflows). */
+.scroll-quiet { scrollbar-width: none; }
+.scroll-quiet:hover { scrollbar-width: thin; scrollbar-color: rgb(100 116 139 / 0.35) transparent; }
+.scroll-quiet::-webkit-scrollbar { width: 0; }
+.scroll-quiet:hover::-webkit-scrollbar { width: 6px; }
+.scroll-quiet::-webkit-scrollbar-thumb { background: rgb(100 116 139 / 0.35); border-radius: 999px; }
+
+/* Run page: its boxes load in one by one; don't let the browser shift the scroll
+   position to "follow" them, which made sections jump up under the sticky header. */
+html[data-view="run"] { overflow-anchor: none; }

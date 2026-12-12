@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ROLES } from "../workflow";
 import { Icon, timeAgo } from "./ui";
 import { ORGS, currentOrgId } from "../orgs";
@@ -132,6 +132,21 @@ export default function TopBar({
   // Hidden on purpose (laptop and up): the page takes the full width; ☰ in the top bar brings it back.
   const [hidden, setHidden] = useState(() => localStorage.getItem("qchub.sidePanelHidden") === "1");
   const hasPanel = tabs.length > 1 || isAdmin;
+
+  // Publish this header's real height as --header-h for everything that sticks below it
+  // (the run page header, preview panes). Measured from the header itself, on mount and on
+  // every resize, so it can never be missing or stale; a missing value made sticky bars
+  // fall back to a guessed offset and sit on top of the content below.
+  const headerRef = useRef(null);
+  useLayoutEffect(() => {
+    const el = headerRef.current;
+    if (!el) return undefined;
+    const apply = () => document.documentElement.style.setProperty("--header-h", `${el.offsetHeight}px`);
+    apply();
+    const ro = new ResizeObserver(apply);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
   const roles = Object.keys(ROLES).filter((rid) => !switchRoles || switchRoles.includes(rid));
   useEffect(() => {
     localStorage.setItem("qchub.sidePanelHidden", hidden ? "1" : "0");
@@ -163,7 +178,7 @@ export default function TopBar({
   return (
     <>
     {hasPanel && !hidden && (
-      <aside className={`hidden lg:flex fixed inset-y-0 left-0 z-40 flex-col gap-6 ${PANEL_BG} px-3 py-4 overflow-y-auto overflow-x-hidden`} style={{ width: SIDEBAR_W }}>
+      <aside className={`hidden lg:flex fixed inset-y-0 left-0 z-40 flex-col gap-6 ${PANEL_BG} px-3 py-4 overflow-y-auto overflow-x-hidden scroll-quiet`} style={{ width: SIDEBAR_W }}>
         <SidePanel {...panel} onTab={onTab} onHide={() => setHidden(true)} />
       </aside>
     )}
@@ -174,7 +189,7 @@ export default function TopBar({
           onMouseEnter={() => peekLater(true, 120)} onMouseLeave={() => !peek && clearTimeout(peekTimer.current)} />
         <aside ref={peekRef} aria-hidden={!peek}
           onMouseEnter={() => clearTimeout(peekTimer.current)} onMouseLeave={leavePeek}
-          className={`hidden lg:flex fixed inset-y-0 left-0 z-50 flex-col gap-6 ${PANEL_BG} px-3 py-4 overflow-y-auto overflow-x-hidden shadow-2xl shadow-brand-950/25 transition-transform duration-200 ease-out ${peek ? "translate-x-0" : "-translate-x-full pointer-events-none"}`}
+          className={`hidden lg:flex fixed inset-y-0 left-0 z-50 flex-col gap-6 ${PANEL_BG} px-3 py-4 overflow-y-auto overflow-x-hidden scroll-quiet shadow-2xl shadow-brand-950/25 transition-transform duration-200 ease-out ${peek ? "translate-x-0" : "-translate-x-full pointer-events-none"}`}
           style={{ width: SIDEBAR_W }}>
           <SidePanel {...panel} onTab={(id) => { onTab(id); setPeek(false); }} onPin={() => setHidden(false)} />
         </aside>
@@ -188,7 +203,7 @@ export default function TopBar({
         </aside>
       </div>
     )}
-    <header className="sticky top-0 z-30 shadow-lg shadow-brand-950/20">
+    <header ref={headerRef} className="sticky top-0 z-30 shadow-lg shadow-brand-950/20">
       {/* ---------- brand bar ---------- */}
       <div className="relative z-20 text-white bg-gradient-to-r from-brand-950 via-brand-800 to-brand-600">
         {/* soft glows + accent hairline for depth */}
@@ -211,14 +226,14 @@ export default function TopBar({
               )}
               {user.role !== "wetlab" && <a
                 href="/"
-                title="Back to your modules"
-                aria-label="Back to your modules"
+                title="Back to all modules"
+                aria-label="Back to all modules"
                 className="inline-flex items-center gap-1.5 h-9 sm:h-10 px-2 sm:px-3 rounded-lg text-sm font-semibold text-brand-100 hover:bg-white/15 hover:text-white transition-colors"
               >
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <path d="M19 12H5M12 19l-7-7 7-7" />
+                <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M4 4h7v7H4z M13 4h7v7h-7z M4 13h7v7H4z M13 13h7v7h-7z" />
                 </svg>
-                <span className="hidden sm:inline">Back</span>
+                <span className="hidden sm:inline">Modules</span>
               </a>}
             </div>
 
@@ -237,21 +252,24 @@ export default function TopBar({
 
             <div className="md:flex-1 shrink-0 flex items-center justify-end gap-1 sm:gap-2">
               {/* who's signed in — contained, so it reads as an identity, not stray text */}
-              <div className="flex items-center gap-2.5 bg-white/10 backdrop-blur border border-white/20 rounded-full pl-1 pr-1 lg:pl-1.5 lg:pr-4 py-1 lg:py-1.5 shadow-inner">
+              <div className="flex items-center gap-2 bg-white/10 backdrop-blur border border-white/15 rounded-full pl-1 pr-1 lg:pr-3.5 py-1 shadow-inner">
                 <span
-                  className="w-8 h-8 rounded-full flex items-center justify-center text-[0.8594rem] font-extrabold shrink-0"
+                  className="w-7 h-7 rounded-full flex items-center justify-center text-[0.75rem] font-extrabold shrink-0"
                   style={{ background: role?.soft, color: role?.color }}
                 >
                   {initials}
                 </span>
                 <span className="hidden lg:block leading-tight">
-                  <span className="block text-[1.0156rem] font-bold">{user.full_name}</span>
-                  <span
-                    className="block text-[0.8203rem] font-bold uppercase tracking-wide"
-                    style={{ color: role?.onDark }}
-                  >
-                    {role?.label}
-                  </span>
+                  <span className="block text-sm font-semibold">{user.full_name}</span>
+                  {/* The open side panel's "Viewing as" already names the role; don't say it twice. */}
+                  {!(isAdmin && hasPanel && !hidden) && (
+                    <span
+                      className="block text-[0.68rem] font-bold uppercase tracking-wider"
+                      style={{ color: role?.onDark }}
+                    >
+                      {role?.label}
+                    </span>
+                  )}
                 </span>
               </div>
 
@@ -265,7 +283,7 @@ export default function TopBar({
                 >
                   <Icon name="bell" size={19} />
                   {unread > 0 && (
-                    <span className="absolute top-1.5 right-1.5 min-w-[1.05rem] h-[1.05rem] px-1 rounded-full bg-accent-700 text-white text-[0.7812rem] font-extrabold flex items-center justify-center ring-2 ring-brand-900">
+                    <span className="absolute -top-1 -right-1 min-w-[1.15rem] h-[1.15rem] px-1 rounded-full bg-accent-600 text-white text-[0.7rem] leading-none font-extrabold flex items-center justify-center ring-2 ring-brand-900 pointer-events-none">
                       {unread}
                     </span>
                   )}

@@ -1,12 +1,14 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import {
+  ROLES,
+  STAGES,
   STAGE_BY_ID,
   STAGE_INDEX,
+  stageRoles,
   canSeeStage,
   isAwaiting,
   runState,
-  stageLabelFor,
   visibleStages,
   wetlabCanReview,
 } from "../workflow";
@@ -15,9 +17,9 @@ import ExcelPreview from "./ExcelPreview";
 import FileRow from "./FileRow";
 import RunActionForm from "./RunActionForm";
 import ValidationPanel from "./ValidationPanel";
+import RevertDialog from "./RevertDialog";
 
-const REVIEW_STAGES = new Set(["excel_head_review", "pdf_head_review"]);
-import { Alert, Icon, RoleChip, Spinner, formatDateTime } from "./ui";
+import { Alert, Icon, Spinner, formatDateTime } from "./ui";
 
 // Light surface for the bars that would otherwise sit directly on the background photo.
 const BAR = "rounded-2xl bg-white/90 ring-1 ring-white/70 shadow-sm";
@@ -38,7 +40,9 @@ export default function RunHistory({ runNumber, user, onBack, onChanged, onSilen
   // "preview" there just means the side panel is showing its default (files).
   const [view, setView] = useState("preview");
   const [sideOpen, setSideOpen] = useState(true);
-  const [mainMode, setMainMode] = useState("sample"); // "sample" | "excel" | "pdf"
+  // "sample" | "excel" | "pdf"; null = pick for the stage (the PDF while it's up for approval).
+  const [mainMode, setMainMode] = useState(null);
+  const [moreOpen, setMoreOpen] = useState(false);
   const role = user?.role;
 
   useEffect(() => {
@@ -116,25 +120,27 @@ export default function RunHistory({ runNumber, user, onBack, onChanged, onSilen
     }
   }
 
-  const [reverting, setReverting] = useState(false);
-  async function handleRevert() {
-    if (
-      !window.confirm(
-        `Revert your approval of run ${runNumber}? The run will go back to the approval step and no longer count as approved. The revert is recorded in the run history.`
-      )
-    )
-      return;
-    setReverting(true);
-    try {
-      const updated = await api.revertApproval(runNumber);
-      setRun(updated);
-      onChanged?.();
-    } catch (err) {
-      window.alert(err.message);
-    } finally {
-      setReverting(false);
-    }
-  }
+  // Section nav: which section is under the sticky header right now.
+  const [activeSec, setActiveSec] = useState(null);
+  const rootRef = useRef(null);
+  useEffect(() => {
+    const root = rootRef.current;
+    if (!root) return undefined;
+    // The files aside sits beside the samples, so it isn't a stop of its own.
+    const secs = [...root.querySelectorAll('[data-sec]:not([data-sec="files"])')];
+    const onScroll = () => {
+      const line = (parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--header-h")) || 120) + 110;
+      let cur = secs[0]?.dataset.sec ?? null;
+      for (const el of secs) if (el.getBoundingClientRect().top <= line) cur = el.dataset.sec;
+      setActiveSec(cur);
+    };
+    onScroll();
+    window.addEventListener("scroll", onScroll, { passive: true });
+    return () => window.removeEventListener("scroll", onScroll);
+  }, [run]);
+
+  // Which document's approval the revert dialog is open for (null = closed).
+  const [revertDoc, setRevertDoc] = useState(null);
 
   if (error) {
     return (
@@ -161,20 +167,10 @@ export default function RunHistory({ runNumber, user, onBack, onChanged, onSilen
   const state = runState(run);
   // Wet Lab's optional review is actionable too, though the run isn't "awaiting" them.
   const actionable =
-    user && (isAwaiting(run, user.role) || (user.role === "wetlab" && wetlabCanReview(run)) ||
-      // either head may generate the Consolidated PDF automatically at step 8-9
-      (run.status === "in_progress" && run.current_stage === "pdf_uploaded" &&
-        (user.role === "primary_head" || user.role === "bioinfo_head")));
-  // Mirrors the backend rule: a head can revert only their own latest approval, and only
-  // while no later send-back/reset/revert has superseded it and the run has moved past it.
-  const canRevert = (() => {
-    if (role !== "primary_head" && role !== "bioinfo_head") return false;
-    const hist = run.history || [];
-    const last = [...hist].reverse().find((h) => h.action === "approved" && REVIEW_STAGES.has(h.stage_id));
-    if (!last || last.actor_role !== role) return false;
-    if (hist.some((h) => h.created_at > last.created_at && ["rejected", "reset", "reverted"].includes(h.action))) return false;
-    return run.status === "completed" || STAGE_INDEX[run.current_stage] > STAGE_INDEX[last.stage_id];
-  })();
+    user && (isAwaiting(run, user.role) || (user.role === "wetlab" && wetlabCanReview(run)));
+  // The server decides which approvals still stand and may be reverted (either head, either document).
+  const revertable = ["excel", "pdf"].filter((k) => run.documents?.[k]?.can_revert);
+  const canRevert = revertable.length > 0;
   const stages = visibleStages(role);
   const entriesByStage = {};
   (run.history || []).forEach((h) => {
@@ -196,7 +192,15 @@ export default function RunHistory({ runNumber, user, onBack, onChanged, onSilen
         stageId: pdfFile.entry.stage_id,
       }
     : null;
-  const modeNow = mainMode === "pdf" && !pdfSource ? "sample" : mainMode;
+  const autoMode = run.current_stage === "pdf_head_review" && pdfSource ? "pdf" : "sample";
+  const wanted = mainMode ?? autoMode;
+  const modeNow = wanted === "pdf" && !pdfSource ? "sample" : wanted;
+  // "Open PDF / Excel" in the approval bar: show the file under review and bring it into view.
+  const openReviewFile = () => {
+    setMainMode(run.current_stage === "pdf_head_review" && pdfSource ? "pdf" : "sample");
+    setView("preview");
+    requestAnimationFrame(() => scrollToSection(document.querySelector('[data-sec="samples"]')));
+  };
 
   const sideView = view === "status" ? "status" : "files";
   const gridCols = sideOpen ? "lg:grid-cols-[minmax(0,1fr)_22rem] xl:grid-cols-[minmax(0,1fr)_26rem]" : "lg:grid-cols-1";
@@ -205,7 +209,7 @@ export default function RunHistory({ runNumber, user, onBack, onChanged, onSilen
     <FilesPanel
       files={allFiles}
       run={run}
-      preview={preview}
+      activeId={modeNow === "pdf" ? pdfSource?.attachmentId : modeNow === "sample" ? preview?.attachmentId : null}
       role={role}
       onPreview={handlePreview}
       onDeleted={handleFileDeleted}
@@ -225,7 +229,7 @@ export default function RunHistory({ runNumber, user, onBack, onChanged, onSilen
   );
 
   const modeToggle = (
-    <div className="inline-flex items-center gap-1 rounded-xl bg-slate-100 p-1 ml-1" role="tablist" aria-label="Main preview">
+    <div className="inline-flex items-center gap-1 rounded-xl bg-slate-100 p-1" role="tablist" aria-label="What to preview">
       {[
         ["sample", "Samples", "grid", "Sample table"],
         ["excel", "Excel", "table", "Excel / CSV files of this run"],
@@ -249,37 +253,77 @@ export default function RunHistory({ runNumber, user, onBack, onChanged, onSilen
   );
 
   return (
-    <div className="flex flex-col gap-3 sm:gap-4 lg:h-[max(calc(100dvh-var(--header-h,7.5rem)-3rem),46rem)]">
-      {/* Run header */}
-      <div className={`${BAR} flex flex-wrap items-center gap-x-3 gap-y-2 shrink-0 px-3 sm:px-4 py-2.5`}>
+    <div ref={rootRef} className="flex flex-col gap-3 sm:gap-4 w-full max-w-[100rem] mx-auto">
+      {/* Run header + section nav: sticks under the app header while the page scrolls. */}
+      {/* Sits flush under the app header; a frosted strip fills the space above the card so
+          content scrolling underneath never peeks through the gap. */}
+      <div data-run-header className="lg:sticky z-20 shrink-0 lg:-mt-2 lg:pt-2" style={{ top: "var(--header-h, 7.5rem)" }}>
+      <span aria-hidden="true" className="hidden lg:block absolute -inset-x-6 top-0 -bottom-3 bg-[#d8e7f6]/90 backdrop-blur-md [mask-image:linear-gradient(to_bottom,#000_calc(100%-0.75rem),transparent)]" />
+      <div className="relative rounded-2xl bg-white ring-1 ring-slate-200/70 shadow-[0_6px_18px_-8px_rgba(15,40,80,0.25)]">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2 px-3 sm:px-4 py-2.5">
         <BackButton onBack={onBack} />
         <span className="font-mono text-lg font-extrabold">{run.run_number}</span>
         <span className={`chip ${state.chip}`}>{state.label}</span>
-        <span className="text-sm text-slate-500">{stageLabelFor(run, role)}</span>
-        {currentVisible && STAGE_BY_ID[run.current_stage]?.role && <RoleChip role={STAGE_BY_ID[run.current_stage]?.role} />}
-        {modeToggle}
+        <RunProgress run={run} />
+        <span className="hidden lg:block w-px h-6 bg-slate-200 mx-1" />
+        <SectionNav
+          active={activeSec}
+          items={[
+            role !== "wetlab" && currentIdx >= STAGE_INDEX.excel_head_review && { id: "validation", label: "Validation", icon: "circleCheck" },
+            actionable && { id: "action", label: ACTION_LABEL[run.current_stage] || "Your step", icon: "upload", accent: true },
+            { id: "samples", label: "Preview", icon: "grid" },
+            { id: "files", label: "Files", icon: "file", badge: allFiles.length, onPick: () => { setSideOpen(true); setView("files"); } },
+            { id: "status", label: "Status", icon: "clock", target: "files", onPick: () => { setSideOpen(true); setView("status"); } },
+          ].filter(Boolean)}
+          sideView={sideView}
+        />
         <div className="ml-auto flex items-center gap-2">
-          {canRevert && (
-            <button
-              onClick={handleRevert}
-              disabled={reverting}
-              className="btn-ghost py-1.5 px-3 text-xs font-bold text-accent-800"
-              title="Withdraw your approval and send the run back to the approval step"
-            >
-              {reverting ? <Spinner /> : <Icon name="x" size={13} strokeWidth={2.4} />}
-              Revert approval
-            </button>
-          )}
-          {role === "bioinfo_head" && (
-            <button
-              onClick={handleDeleteRun}
-              disabled={deletingRun}
-              className="text-xs font-bold text-accent-800 hover:text-accent-900 flex items-center gap-1.5"
-              title="Permanently remove this run"
-            >
-              {deletingRun ? <Spinner /> : <Icon name="x" size={13} strokeWidth={2.4} />}
-              <span className="hidden sm:inline">Remove run</span>
-            </button>
+          {(canRevert || role === "bioinfo_head") && (
+            <div className="relative">
+              <button
+                onClick={() => setMoreOpen((o) => !o)}
+                onBlur={() => setTimeout(() => setMoreOpen(false), 150)}
+                className="w-9 h-9 grid place-items-center rounded-xl text-slate-500 hover:bg-slate-100 hover:text-slate-800 transition"
+                aria-label="More actions"
+                aria-expanded={moreOpen}
+                title="More actions"
+              >
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.8" /><circle cx="12" cy="12" r="1.8" /><circle cx="19" cy="12" r="1.8" /></svg>
+              </button>
+              {moreOpen && (
+                <div className="absolute right-0 top-full mt-1.5 z-30 w-60 rounded-xl border border-slate-200 bg-white shadow-xl p-1.5 fade-up">
+                  {revertable.map((k) => (
+                    <button
+                      key={k}
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => { setMoreOpen(false); setRevertDoc(k); }}
+                      className="w-full text-left rounded-lg px-3 py-2 hover:bg-slate-50"
+                    >
+                      <span className="flex items-center gap-2 text-sm font-semibold text-slate-800">
+                        <Icon name="refresh" size={14} /> Revert {k === "excel" ? "Excel" : "PDF"} approval
+                      </span>
+                      <span className="block text-xs text-slate-500 pl-[1.4rem]">
+                        Approved by {run.documents[k].decided_by}
+                        {k === "excel" && run.documents.pdf?.state === "approved" ? " · also withdraws the PDF" : ""}
+                      </span>
+                    </button>
+                  ))}
+                  {role === "bioinfo_head" && (
+                    <button
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => { setMoreOpen(false); handleDeleteRun(); }}
+                      disabled={deletingRun}
+                      className="w-full text-left rounded-lg px-3 py-2 hover:bg-rose-50 disabled:opacity-50"
+                    >
+                      <span className="flex items-center gap-2 text-sm font-semibold text-rose-700">
+                        {deletingRun ? <Spinner /> : <Icon name="x" size={14} strokeWidth={2.4} />} Remove run
+                      </span>
+                      <span className="block text-xs text-slate-500 pl-[1.4rem]">Deletes its files and history for good.</span>
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
           )}
           {!sideOpen && (
             <button onClick={() => setSideOpen(true)} className="hidden lg:flex btn-ghost py-1.5 px-3 text-xs" title="Show files and status">
@@ -289,14 +333,32 @@ export default function RunHistory({ runNumber, user, onBack, onChanged, onSilen
           )}
         </div>
       </div>
+      {/* What's next, as the card's bottom strip — part of the sticky header, so it
+          never slides underneath it. */}
+      <NextStep run={run} actionable={actionable} currentVisible={currentVisible} role={role} />
+      </div>
+      </div>
+
+      {revertDoc && (
+        <RevertDialog
+          run={run}
+          document={revertDoc}
+          onClose={() => setRevertDoc(null)}
+          onDone={(updated) => { setRevertDoc(null); setRun(updated); onChanged?.(); }}
+        />
+      )}
 
       {/* Automatic overall status of the submitted consolidated Excel — same for both approvers. */}
-      {role !== "wetlab" && currentIdx >= STAGE_INDEX.excel_head_review && (<ValidationPanel runNumber={run.run_number} version={run.updated_at} />)}
+      {role !== "wetlab" && currentIdx >= STAGE_INDEX.excel_head_review && (
+        <div data-sec="validation" style={SEC_MARGIN}>
+          <ValidationPanel runNumber={run.run_number} version={run.updated_at} />
+        </div>
+      )}
 
       {/* The action itself — Approve/Reject or Upload — sits at the very top, above the
           preview. It's the one thing that matters most when it's your turn. */}
       {actionable && (
-        <section className="card p-3.5 border-l-4 border-l-accent-600 shrink-0">
+        <section data-sec="action" style={SEC_MARGIN} className="card p-3.5 border-l-4 border-l-accent-600 shrink-0">
           {!STAGE_BY_ID[run.current_stage]?.review && (
             <header className="mb-3">
               <h2 className="text-base font-bold">
@@ -308,9 +370,11 @@ export default function RunHistory({ runNumber, user, onBack, onChanged, onSilen
             run={run}
             user={user}
             compact
+            onOpenFile={openReviewFile}
             onDone={(updated) => {
+              const msg = doneMessage(run, updated);
               setRun(updated);
-              onChanged?.();
+              onChanged?.(msg);
             }}
           />
         </section>
@@ -329,11 +393,16 @@ export default function RunHistory({ runNumber, user, onBack, onChanged, onSilen
         />
       </div>
 
-      <div className={`grid grid-cols-1 gap-4 ${gridCols} lg:grid-rows-[minmax(0,1fr)] lg:flex-1 lg:min-h-0 lg:overflow-hidden`}>
+      <div data-sec="samples" style={SEC_MARGIN} className={`grid grid-cols-1 gap-4 items-start ${gridCols}`}>
         {/* Main: the preview. A fixed viewport-relative height below lg (so the sample table
             always has room and scrolls inside it), the remaining height on large screens. */}
-        <div className={`${view === "preview" ? "block" : "hidden"} lg:block min-w-0 lg:h-full lg:min-h-0`}>
-          <div className="h-[calc(100dvh-13rem)] min-h-[26rem] lg:h-full lg:min-h-0">
+        <div className={`${view === "preview" ? "block" : "hidden"} lg:block min-w-0`}>
+          {/* What the preview shows: the one Samples / Excel / PDF switch on the page. */}
+          <div className="flex flex-wrap items-center gap-3 mb-2.5">
+            <span className="text-sm font-bold text-slate-700">Preview</span>
+            {modeToggle}
+          </div>
+          <div className="h-[calc(100dvh-13rem)] min-h-[26rem] lg:h-[calc(100dvh-var(--header-h,7.5rem)-10rem)] lg:min-h-[32rem]">
             <div className="h-full min-h-0">
               {modeNow === "excel" ? (
                 <ExcelPreview files={allFiles} runNumber={run.run_number} />
@@ -349,7 +418,9 @@ export default function RunHistory({ runNumber, user, onBack, onChanged, onSilen
         {/* Side panel: files / status */}
         {sideOpen || view !== "preview" ? (
           <aside
-            className={`${view === "preview" ? "hidden" : "block"} ${sideOpen ? "lg:flex" : "lg:hidden"} min-w-0 lg:flex-col lg:h-full lg:min-h-0`}
+            data-sec="files"
+            style={SEC_MARGIN}
+            className={`${view === "preview" ? "hidden" : "block"} ${sideOpen ? "lg:flex" : "lg:hidden"} min-w-0 lg:flex-col lg:max-h-[calc(100dvh-var(--header-h,7.5rem)-6.5rem)]`}
           >
             <div className="hidden lg:flex items-center gap-2 mb-3 shrink-0">
               <SegTabs
@@ -378,6 +449,72 @@ export default function RunHistory({ runNumber, user, onBack, onChanged, onSilen
         ) : null}
       </div>
     </div>
+  );
+}
+
+/** A friendly toast for what just happened, worked out from the run before and after. */
+function doneMessage(before, after) {
+  const next = STAGE_BY_ID[after.current_stage];
+  if (after.status === "completed") return { title: "All approved 🎉", text: `${after.run_number} is complete and has moved to the Tertiary team.` };
+  if (after.awaiting_reupload && !before.awaiting_reupload) return { title: "Sent back with your note", text: "The Primary Team will fix it and upload again." };
+  if (after.current_stage === before.current_stage) return { title: "Saved ✓", text: "Thanks! The run carries on." };
+  if (after.current_stage === "pdf_head_review") return { title: "PDF sent to the team heads 🎉", text: "You'll get a notification when it's approved." };
+  if (after.current_stage === "excel_head_review") return { title: "Excel sent to the team heads 🎉", text: "You'll get a notification when it's approved." };
+  if (before.current_stage === "excel_head_review") return { title: "Excel approved ✓", text: "The Primary Team can now prepare the consolidated PDF." };
+  return { title: "Done ✓", text: next ? `Next up: ${next.title}.` : "The run has moved to the next step." };
+}
+
+const SEC_MARGIN = { scrollMarginTop: "calc(var(--header-h, 7.5rem) + 5rem)" };
+
+/** Scroll a section so its top lands just below the sticky run header, measured live
+ *  (the header grows with banners like "Waiting on…", so a fixed offset falls short). */
+function scrollToSection(el) {
+  if (!el) return;
+  const hdr = document.querySelector("[data-run-header]");
+  const sticky = hdr && getComputedStyle(hdr).position === "sticky";
+  const top = hdr ? parseFloat(getComputedStyle(hdr).top) || 0 : 0;
+  const offset = sticky ? top + hdr.offsetHeight + 12 : (parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--header-h")) || 0) + 12;
+  window.scrollTo({ top: Math.max(0, window.scrollY + el.getBoundingClientRect().top - offset), behavior: "smooth" });
+}
+
+const ACTION_LABEL = {
+  dashboard_updated: "Mark transferred",
+  drive_checked: "Upload raw",
+  excel_uploaded: "Upload Excel",
+  excel_head_review: "Approve Excel",
+  pdf_uploaded: "Generate PDF",
+  pdf_head_review: "Approve PDF",
+};
+
+/** Sticky jump-links to each part of the run page, highlighting where you are. */
+function SectionNav({ items, active, sideView }) {
+  const go = (it) => {
+    it.onPick?.();
+    const el = document.querySelector(`[data-sec="${it.target || it.id}"]`);
+    // Files/Status sit beside the samples on wide screens; scroll to that row.
+    const target = el && el.getBoundingClientRect().height ? el : document.querySelector('[data-sec="samples"]');
+    scrollToSection(target);
+  };
+  return (
+    <nav className="hidden lg:flex items-center gap-1 overflow-x-auto" aria-label="Sections">
+      {items.map((it) => {
+        // Files/Status are the side panel's two views: mark the open one while it's on screen.
+        const on = it.id === "files" || it.id === "status" ? active === "samples" && sideView === it.id : active === it.id;
+        return (
+          <button
+            key={it.id}
+            onClick={() => go(it)}
+            className={`relative inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-semibold whitespace-nowrap transition-colors ${
+              on ? (it.id === "files" || it.id === "status" ? "bg-brand-50 text-brand-800 ring-1 ring-brand-200" : "bg-brand-600 text-white shadow-sm") : it.accent ? "text-accent-700 hover:bg-accent-50" : "text-slate-500 hover:text-slate-800 hover:bg-slate-100"
+            }`}
+          >
+            <Icon name={it.icon} size={14} />
+            {it.label}
+            {it.badge > 0 && <span className="text-[0.72rem] font-bold rounded-full px-1.5 bg-slate-200 text-slate-700">{it.badge}</span>}
+          </button>
+        );
+      })}
+    </nav>
   );
 }
 
@@ -410,7 +547,14 @@ function SegTabs({ tabs, value, onChange, className = "" }) {
   );
 }
 
-function FilesPanel({ files, run, preview, role, onPreview, onDeleted }) {
+const FILE_STAGE_LABEL = {
+  raw_data_placed: "Raw data",
+  drive_checked: "Raw upload",
+  excel_uploaded: "Excel upload",
+  pdf_uploaded: "PDF upload",
+};
+
+function FilesPanel({ files, run, activeId, role, onPreview, onDeleted }) {
   return (
     <section className="card p-4 sm:p-5">
       <header className="mb-3">
@@ -425,9 +569,11 @@ function FilesPanel({ files, run, preview, role, onPreview, onDeleted }) {
                 runNumber={run.run_number}
                 stageId={entry.stage_id}
                 uploadedBy={`${STAGE_BY_ID[entry.stage_id]?.title ?? ""} · ${entry.actor_name}`}
+                stageLabel={FILE_STAGE_LABEL[entry.stage_id] || STAGE_BY_ID[entry.stage_id]?.title}
+                actor={entry.actor_name}
                 uploadedAt={entry.created_at}
                 onPreview={onPreview}
-                active={preview?.attachmentId === attachment.id}
+                active={activeId === attachment.id}
                 canDelete={role === "primary_team"}
                 onDeleted={onDeleted}
               />
@@ -539,9 +685,89 @@ function StatusPanel({ stages, run, currentIdx, entriesByStage, preview, role, o
 
 function BackButton({ onBack }) {
   return (
-    <button onClick={onBack} className="btn-ghost">
+    <button onClick={onBack} className="btn-ghost" title="Back to the run list">
       <Icon name="arrowLeft" size={15} />
-      Back
+      Runs
     </button>
+  );
+}
+
+// ---- where the run stands ----
+const STEPS = STAGES.filter((s) => s.id !== "completed");
+
+/** Compact segmented bar: one segment per step, hover for the step name. */
+function RunProgress({ run }) {
+  const done = run.status === "completed" ? STEPS.length : Math.min(STAGE_INDEX[run.current_stage] ?? 0, STEPS.length);
+  const fill = run.status === "completed" ? "bg-green-500" : run.awaiting_reupload ? "bg-accent-500" : "bg-brand-500";
+  return (
+    <span className="hidden sm:flex items-center gap-2" aria-label={`Step ${done} of ${STEPS.length}`}>
+      <span className="flex gap-[3px] w-40">
+        {STEPS.map((s, i) => (
+          <span
+            key={s.id}
+            title={`${i + 1}. ${s.title}${i < done ? " ✓" : i === done ? " (now)" : ""}`}
+            className={`h-2 flex-1 rounded-full ${i < done ? fill : i === done ? `${fill} opacity-40 animate-pulse` : "bg-slate-200"}`}
+          />
+        ))}
+      </span>
+      <span className="text-xs font-semibold text-slate-500 tabular-nums whitespace-nowrap">
+        {run.status === "completed"
+          ? "Done"
+          : done + 1 >= STEPS.length
+          ? `Final step · ${STAGE_BY_ID[run.current_stage]?.review ? "awaiting approval" : "almost there"}`
+          : `Step ${done + 1} of ${STEPS.length}`}
+      </span>
+    </span>
+  );
+}
+
+// What to do next, in plain words, for whoever's turn it is.
+const NEXT_TODO = {
+  raw_data_placed: "place the raw data on the common drive.",
+  dashboard_updated: "mark the run as transferred so the Primary Team is notified.",
+  notified: "check the new run data on the common drive.",
+  drive_checked: "check the raw data and upload the raw CSV or Excel as a backup.",
+  excel_uploaded: "build the consolidated Excel and send it for approval.",
+  excel_head_review: "review the consolidated Excel, then approve it or send it back with a note.",
+  pdf_uploaded: "generate the consolidated PDF and send it for head approval.",
+  pdf_head_review: "review the consolidated PDF, then approve it or send it back with a note.",
+};
+
+/** One friendly line under the header: your turn / waiting on someone / all done. */
+function NextStep({ run, actionable, currentVisible, role }) {
+  const stage = STAGE_BY_ID[run.current_stage];
+  let tone, icon, title, text;
+  if (run.status === "completed") {
+    tone = "from-green-50 to-white border-green-200 text-green-900";
+    icon = "🎉";
+    title = "All done!";
+    text = "Every approval is in and the samples have moved to the Tertiary team.";
+  } else if (actionable && !isAwaiting(run, role)) {
+    // Wet Lab's optional, non-blocking review.
+    tone = "from-brand-50 to-white border-brand-200 text-brand-900";
+    icon = "👀";
+    title = "Optional review";
+    text = `You can review the ${(stage?.title || "document").replace(" approval", "")} too. The run won't wait for it.`;
+  } else if (actionable) {
+    tone = run.awaiting_reupload ? "from-accent-50 to-white border-accent-200 text-accent-900" : "from-brand-50 to-white border-brand-200 text-brand-900";
+    icon = run.awaiting_reupload ? "↩️" : "👋";
+    title = run.awaiting_reupload ? "Sent back to you" : "Your turn";
+    text = (run.awaiting_reupload ? "Fix the flagged items, then " : "") + (NEXT_TODO[run.current_stage] || stage?.desc || "");
+    text = text.charAt(0).toUpperCase() + text.slice(1);
+  } else {
+    const owners = stageRoles(run.current_stage);
+    const who = owners.length > 1 ? "either team head" : ROLES[owners[0]]?.label || "the next team";
+    tone = "from-slate-50 to-white border-slate-200 text-slate-700";
+    icon = "⏳";
+    title = `Waiting on ${who}`;
+    text = currentVisible && stage ? `Next up: ${stage.title}. You'll get a notification when it moves.` : "You'll get a notification when it moves.";
+  }
+  return (
+    <div className={`flex items-center gap-2.5 rounded-b-2xl border-t bg-gradient-to-r px-4 py-1.5 ${tone}`}>
+      <span className="text-base leading-none" aria-hidden="true">{icon}</span>
+      <p className="text-sm min-w-0">
+        <span className="font-bold">{title}:</span> {text}
+      </p>
+    </div>
   );
 }

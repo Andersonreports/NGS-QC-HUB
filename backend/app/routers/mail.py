@@ -1,7 +1,9 @@
 """Run Completion Report email. Opened by the approving head (Primary Team Head or Bioinfo
-Head) right after the final approval: GET builds the preview from the run's saved data, POST
-sends exactly that report — never automatically. One mail per approval, enforced here: when an approval is reverted (or the run is sent back / reopened)
-and later approved again, the earlier mail no longer covers the run and a fresh report can be sent."""
+Head) right after the consolidated PDF approval completes the run: GET builds the preview from
+the run's saved data, POST sends exactly that report — never automatically. Approving the Excel
+never opens or allows it. One mail per PDF approval, enforced here: if that approval is withdrawn
+(revert, send-back, Excel reopened) and the PDF is later approved again, the earlier mail no longer
+covers the run and a fresh report can be sent."""
 import logging
 from datetime import datetime, timedelta, timezone
 
@@ -12,6 +14,7 @@ from sqlalchemy.orm import Session
 from .. import config, email_notify, mail_report, models
 from ..database import get_db
 from ..deps import require_role
+from ..workflow import document_states
 from .consolidated import _draft
 
 logger = logging.getLogger("ngsqc.mail")
@@ -21,37 +24,29 @@ HEADS = require_role("bioinfo_head", "primary_head")
 STALE_CLAIM = timedelta(minutes=5)  # a "sending" claim older than this is a crashed attempt
 
 
-SUPERSEDING = ("rejected", "reset", "reverted")  # history actions that withdraw an earlier approval
-
-
 def _utc(dt):
     return dt if dt is None or dt.tzinfo else dt.replace(tzinfo=timezone.utc)
 
 
 def _current_approval(run: models.Run):
-    """The latest head approval, unless a later revert / send-back / reopen withdrew it."""
-    hist = sorted(run.history, key=lambda h: _utc(h.created_at))
-    last = next((h for h in reversed(hist) if h.action == "approved"), None)
-    if last and any(_utc(h.created_at) > _utc(last.created_at) and h.action in SUPERSEDING for h in hist):
-        return None
-    return last
+    """The head approval of the consolidated PDF that currently stands (None if withdrawn)."""
+    pdf = document_states(run.history)["pdf"]
+    return pdf["decision"] if pdf["state"] == "approved" else None
 
 
 def _completed_run(db: Session, run_number: str) -> models.Run:
     run = db.query(models.Run).filter(models.Run.run_number == run_number).first()
     if not run:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Run not found")
-    if not any(h.action == "approved" for h in run.history):
-        raise HTTPException(status.HTTP_409_CONFLICT, "The report can be sent only after a head has approved the run")
-    if _current_approval(run) is None:
+    if run.status != "completed" or _current_approval(run) is None:
         raise HTTPException(status.HTTP_409_CONFLICT,
-                            "The approval was reverted or the run was sent back — approve it again to send the report")
+                            "The report can be sent only once a head has approved the consolidated PDF")
     return run
 
 
 def _approver(run: models.Run) -> dict:
-    """The head who gave the run's final approval (from the history)."""
-    last = next((h for h in sorted(run.history, key=lambda h: h.created_at, reverse=True) if h.action == "approved"), None)
+    """The head whose PDF approval completed the run."""
+    last = _current_approval(run)
     return {"role": last.actor_role, "name": last.actor_name} if last else {}
 
 
@@ -60,9 +55,9 @@ def _mail_row(db: Session, run: models.Run) -> models.RunMail:
     if row:
         # A mail sent before the approval was reverted / the run was sent back belongs to the old
         # approval. The run has been approved again since, so the report is unsent again.
-        if row.state == "sent" and row.sent_at and any(
-            _utc(h.created_at) > _utc(row.sent_at) and h.action in SUPERSEDING for h in run.history
-        ):
+        approval = _current_approval(run)
+        if row.state == "sent" and row.sent_at and approval is not None \
+                and _utc(approval.created_at) > _utc(row.sent_at):
             logger.info("Report mail for %s re-opened: approval was reverted after it was sent", run.run_number)
             row.state, row.sent_at, row.error, row.claimed_at = "pending", None, None, None
             db.commit()

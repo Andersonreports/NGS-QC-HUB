@@ -102,6 +102,8 @@ class RunOut(BaseModel):
     # Automatic overall status of the submitted consolidated Excel (PASS | FAIL | PENDING); not shown to Wet Lab.
     validation_status: Optional[str] = None
     validation_failing: List[str] = []
+    # Current approval state of each document ("excel", "pdf") — see workflow.documents_out.
+    documents: Dict[str, Any] = {}
 
 
 class FileOut(BaseModel):

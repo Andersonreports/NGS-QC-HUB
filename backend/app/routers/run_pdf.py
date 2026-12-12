@@ -6,7 +6,7 @@ GET  /api/runs/{run}/auto-pdf/preview   the PDF, without submitting it
 POST /api/runs/{run}/auto-pdf/submit    builds the PDF and submits it as the step's file
 
 `seed` makes the random quality-page picks repeatable, so the preview and the submitted
-PDF are the same document. Primary Team and either head may use it.
+PDF are the same document. Primary Team only; the heads approve the PDF at step 10.
 """
 import io
 import random
@@ -27,12 +27,12 @@ from .runs import _run_or_404, _submitted_excel, complete_current_stage
 router = APIRouter(prefix="/api/runs", tags=["auto-pdf"])
 
 STAGE = "pdf_uploaded"
-ROLES = {"primary_team", "primary_head", "bioinfo_head"}
+ROLES = {"primary_team"}
 
 
 def _guard(db: Session, run_number: str, user: models.User) -> models.Run:
     if user.role not in ROLES:
-        raise HTTPException(status.HTTP_403_FORBIDDEN, "Only the Primary Team or a team head can generate the PDF")
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Only the Primary Team can generate the PDF")
     run = _run_or_404(db, run_number)
     if run.status == "completed" or run.current_stage != STAGE:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "The run is not at the Consolidated PDF step")

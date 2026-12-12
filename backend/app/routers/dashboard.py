@@ -24,6 +24,7 @@ from .. import models
 from ..config import uploads_dir
 from ..database import get_db
 from ..deps import get_current_user
+from ..workflow import is_document_approved
 
 router = APIRouter(prefix="/api/dashboard", tags=["dashboard"])
 
@@ -211,29 +212,11 @@ def _count_samples(tests: list[str]) -> dict:
     }
 
 
-APPROVER_ROLES = {"primary_head", "bioinfo_head"}
-CONSOLIDATED_STAGE = "excel_uploaded"
-
-
 def _is_approved(history: list) -> bool:
-    """Whether the run's *current* consolidated Excel has been approved by a head
-    (Primary Team Lead or Bioinfo Team Head). Replays the history in order:
-
-      - a head's approval marks it approved;
-      - a (re-)upload of the Excel, its removal, or any reviewer sending the run back
-        clears that approval — the approved file is no longer the one on the run, or
-        the run has gone back for changes — until a head approves again.
-
-    Approvals by other roles (Wet Lab) neither grant nor revoke it."""
-    approved = False
-    for h in sorted(history, key=lambda h: h.created_at):
-        if h.action == "approved" and h.actor_role in APPROVER_ROLES:
-            approved = True
-        elif h.action in ("rejected", "reset", "reverted"):
-            approved = False
-        elif h.stage_id == CONSOLIDATED_STAGE and h.action == "completed":
-            approved = False
-    return approved
+    """Whether the run's *current* consolidated Excel is approved by a head. Only Excel
+    events count (see workflow.document_states): sending back, reverting or removing the
+    PDF leaves the Excel approval — and the run's numbers on the dashboard — in place."""
+    return is_document_approved(history, "excel")
 
 
 def _approved_run_numbers(db: Session) -> set[str]:

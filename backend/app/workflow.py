@@ -169,3 +169,105 @@ def next_stage_after(stage_id: str, action: str) -> str:
     if stage_id in REVIEW_STAGE_IDS and action == "rejected":
         return REJECT_TARGET[stage_id]
     return STAGES[STAGE_INDEX[stage_id] + 1]["id"]
+
+
+# ---------------------------------------------------------------------------
+# Approval state of each document — the ONE place that reads the history to decide
+# whether the consolidated Excel / PDF is currently approved. The dashboard gate, the
+# QC report, the report mail, revert and the UI all use this, so they can't disagree.
+# ---------------------------------------------------------------------------
+
+# In pipeline order: the PDF is built from the Excel, so anything that withdraws the
+# Excel also invalidates the PDF that follows it.
+DOCUMENTS = {
+    "excel": {"upload": "excel_uploaded", "review": "excel_head_review", "label": "consolidated Excel"},
+    "pdf": {"upload": "pdf_uploaded", "review": "pdf_head_review", "label": "consolidated PDF"},
+}
+DOC_ORDER = ["excel", "pdf"]
+_DOC_BY_STAGE = {stage: key for key, d in DOCUMENTS.items() for stage in (d["upload"], d["review"])}
+
+# Document states:
+#   none              never uploaded
+#   pending           uploaded, awaiting a head's decision
+#   approved          a head approved the current file
+#   changes_requested a head sent it back; awaiting a corrected upload
+#   awaiting_upload   the file was removed / reopened for editing; awaiting re-submission
+#   stale             uploaded, but built on an earlier Excel that has since changed; must be redone
+DOC_STATES = ("none", "pending", "approved", "changes_requested", "awaiting_upload", "stale")
+
+
+def document_for_stage(stage_id: str):
+    """'excel' / 'pdf' for a stage that belongs to a document (legacy ids included), else None."""
+    return _DOC_BY_STAGE.get(LEGACY_STAGE_ALIAS.get(stage_id, stage_id))
+
+
+def _sort_key(h):
+    t = h.created_at
+    # SQLite can hand back naive datetimes; all stored times are UTC.
+    return t.replace(tzinfo=None) if t is not None and t.tzinfo else t
+
+
+def document_states(history) -> dict:
+    """Replays a run's history into the current state of each document:
+    {"excel": {"state", "upload", "decision"}, "pdf": {...}}, where `upload` is the entry
+    that uploaded the current file and `decision` the head's approval / send-back of it.
+
+    Rules (each applies only to its own document, plus any document after it):
+      - an upload makes that document pending and later documents stale;
+      - a head approval approves it; a send-back marks it changes_requested;
+      - a revert withdraws its approval (and invalidates later documents);
+      - a reset (file removed / reopened) leaves it awaiting a new upload (later ones stale);
+      - Wet Lab "reviewed" entries never change anything."""
+    st = {k: {"state": "none", "upload": None, "decision": None} for k in DOC_ORDER}
+
+    def invalidate_after(key):
+        for k in DOC_ORDER[DOC_ORDER.index(key) + 1:]:
+            d = st[k]
+            d["decision"] = None
+            if d["upload"] is not None:
+                d["state"] = "stale"
+
+    for h in sorted(history, key=_sort_key):
+        key = document_for_stage(h.stage_id)
+        if key is None:
+            continue
+        d = st[key]
+        stage = LEGACY_STAGE_ALIAS.get(h.stage_id, h.stage_id)
+        is_review = stage == DOCUMENTS[key]["review"]
+        if h.action == "completed" and not is_review:
+            d.update(state="pending", upload=h, decision=None)
+            invalidate_after(key)
+        elif h.action == "approved" and is_review and h.actor_role in HEAD_ROLES:
+            d.update(state="approved", decision=h)
+        elif h.action == "rejected" and is_review:
+            d.update(state="changes_requested", decision=h)
+            invalidate_after(key)
+        elif h.action == "reverted":
+            d.update(state="pending" if d["upload"] is not None else "none", decision=None)
+            invalidate_after(key)
+        elif h.action == "reset":
+            d.update(state="awaiting_upload", decision=None)
+            invalidate_after(key)
+    return st
+
+
+def is_document_approved(history, key: str) -> bool:
+    return document_states(history)[key]["state"] == "approved"
+
+
+def documents_out(history, viewer_role: str) -> dict:
+    """The per-document state for API responses. Either head may revert any approval that
+    still stands — the same rule as approving."""
+    out = {}
+    for key, d in document_states(history).items():
+        dec, up = d["decision"], d["upload"]
+        out[key] = {
+            "state": d["state"],
+            "decided_by": dec.actor_name if dec else None,
+            "decided_role": dec.actor_role if dec else None,
+            "decided_at": dec.created_at if dec else None,
+            "note": dec.note if dec else None,
+            "uploaded_at": up.created_at if up else None,
+            "can_revert": d["state"] == "approved" and viewer_role in HEAD_ROLES,
+        }
+    return out
