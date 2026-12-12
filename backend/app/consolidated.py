@@ -19,7 +19,7 @@ from pathlib import Path
 import openpyxl
 from openpyxl.styles import Font, PatternFill
 
-from .sheet_ingest import _name_key, read_sample_metrics
+from .sheet_ingest import _name_key, hs_id_row, is_hs_sheet, read_sample_metrics
 
 TEMPLATE_PATH = Path(__file__).resolve().parent / "assets" / "consolidated_template.xlsx"
 
@@ -249,11 +249,8 @@ def parse_standard_al(path: str) -> dict:
     except Exception:
         raise StageError("This file could not be read as an Excel workbook (.xlsx).")
     names = {_name_key(n) for n in wb.sheetnames}
-    if names & {"fastp", "hsmetrices", "hsmetrics", "bamqchsmetrics", "checklist", "sampleinfo"}:
-        raise StageError(
-            "This looks like a completed consolidated Excel (it has Sample-Info / Fastp / BAM QC - HS metrics / "
-            "Checklist sheets), not the original RAW Excel file. Use 'Upload consolidated XLSX' for that."
-        )
+    if names & {"fastp", "checklist", "sampleinfo"} or any(is_hs_sheet(n) for n in names):
+        raise StageError("This is a consolidated Excel, not the RAW Excel.")
     ws = next((wb[n] for n in wb.sheetnames if _name_key(n) == "standardal"), None)
     header_row = None
     candidates = [ws] if ws is not None else list(wb.worksheets)
@@ -267,9 +264,7 @@ def parse_standard_al(path: str) -> dict:
         if header_row:
             break
     if not header_row:
-        raise StageError(
-            "No RAW Excel table found. Expected a header row containing 'Sample ID', 'Sample ID-GS' and 'Anderson ID'."
-        )
+        raise StageError("No RAW Excel sample table found in this file.")
     c_name, c_id, c_and = cols.get("sampleid"), cols["sampleidgs"], cols["andersonid"]
     c_note = next((i for k, i in cols.items() if i > c_and and k not in ("",)), None)
     samples, seen, problems = [], {}, []
@@ -808,6 +803,154 @@ def checklist_rows(ordered: list[dict], info: dict, fastp: dict, hs: dict, tat: 
             gender_status(v.get("gender_trf"), v.get("gender_igv")), (review or {}).get(sid) or None,
         ])
     return rows
+
+
+# --------------------------------------------------------------------------- Import a finished workbook
+
+def is_consolidated_workbook(path: str) -> bool:
+    try:
+        wb = openpyxl.load_workbook(path, read_only=True)
+    except Exception:
+        return False
+    try:
+        names = {_name_key(n) for n in wb.sheetnames}
+    finally:
+        wb.close()
+    return "sampleinfo" in names or "fastp" in names
+
+
+def extract_standard_al(src: str, dest: str) -> dict:
+    """Saves the 'Standard AL' tab of a consolidated workbook on its own (exactly as it is) to `dest`,
+    so it can stand in for the RAW Excel, and returns it parsed like one."""
+    wb = openpyxl.load_workbook(src)
+    name = next((n for n in wb.sheetnames if _name_key(n) == "standardal"), None)
+    if name is None:
+        raise StageError("This workbook has no 'Standard AL' sheet, and no RAW Excel was uploaded for this run. "
+                         "Upload the RAW Excel first.")
+    for n in list(wb.sheetnames):
+        if n != name:
+            del wb[n]
+    wb.save(dest)
+    return parse_standard_al(dest)
+
+
+def _sheet_rows(wb, *keys, match=None) -> list | None:
+    name = next((n for n in wb.sheetnames if _name_key(n) in keys or (match and match(_name_key(n)))), None)
+    return [list(r) for r in wb[name].iter_rows(values_only=True)] if name else None
+
+
+def parse_consolidated_workbook(path: str, samples: list[dict]) -> tuple[dict, list[str]]:
+    """Reads a finished consolidated Excel (the layout this website builds: Sample-Info, Fastp,
+    BAM QC - HS metrics, VCF QC, Checklist) back into the builder's stage data, matched to the
+    run's samples by Sample_ID (Anderson ID on the Checklist). Calculated columns (Status, Reason,
+    Overall QC) are not imported: the builder works them out again. Returns (stages, notes) where
+    stages = {sample_info, fastp, fastp_review, hs, hs_review, vcf, tat, review} — each {sample_id: ...}."""
+    sids = [s["sample_id"] for s in samples]
+    by_sid = {s.lower(): s for s in sids}
+    by_and = {(s["anderson_id"] or "").lower(): s["sample_id"] for s in samples if s["anderson_id"]}
+    out = {k: {} for k in ("sample_info", "fastp", "fastp_review", "hs", "hs_review", "vcf", "tat", "review")}
+    notes: list[str] = []
+    text = lambda v: _clean(v)
+
+    wb = openpyxl.load_workbook(path, data_only=True, read_only=True)
+    try:
+        # ---- Sample-Info: header row + an optional sub-header row (Repeat Expansion: Results / Invalid Genotype)
+        rows = _sheet_rows(wb, "sampleinfo")
+        if rows:
+            h = next((i for i, r in enumerate(rows) if any(_name_key(c) == "sampleid" for c in r if c is not None)), None)
+            if h is not None and h + 1 < len(rows):
+                head, sub = list(rows[h]), rows[h + 1]
+                if any(_name_key(c) in ("results", "invalidgenotype") for c in sub if c is not None):
+                    for j, c in enumerate(sub):
+                        if c is not None and j < len(head) and (head[j] is None or _name_key(c) == "results"):
+                            head[j] = "Repeat Expansion - Results" if _name_key(c) == "results" else c
+                    rows = rows[:h] + [head] + rows[h + 2:]
+            try:
+                info, n = _parse_sample_info_table(rows, samples, None)
+                out["sample_info"] = {sid: {k: v for k, v in vals.items() if v is not None} for sid, vals in info.items()}
+                notes += [f"Sample-Info: {x}" for x in n[:10]]
+            except StageError as e:
+                notes.append(f"Sample-Info: {e.message}")
+        else:
+            notes.append("No Sample-Info sheet in this workbook.")
+
+        # ---- Fastp: values + the Review column (Status / Reason are recalculated)
+        rows = _sheet_rows(wb, "fastp")
+        if rows:
+            h = next((i for i, r in enumerate(rows) if any(_name_key(c) == "sampleid" for c in r if c is not None)), None)
+            if h is not None:
+                keys = [_name_key(c) if c is not None else "" for c in rows[h]]
+                id_c = keys.index("sampleid")
+                rev_c = keys.index("review") if "review" in keys else None
+                for r in rows[h + 1:]:
+                    sid = by_sid.get((text(r[id_c]) or "").lower()) if id_c < len(r) else None
+                    if sid and rev_c is not None and rev_c < len(r) and text(r[rev_c]):
+                        out["fastp_review"][sid] = text(r[rev_c])
+        else:
+            notes.append("No Fastp sheet in this workbook.")
+
+        # ---- VCF QC: one row per sample
+        rows = _sheet_rows(wb, "vcfqc")
+        if rows:
+            h = next((i for i, r in enumerate(rows) if any(_name_key(c) == "sampleid" for c in r if c is not None)), None)
+            if h is not None:
+                keys = [_name_key(c) if c is not None else "" for c in rows[h]]
+                id_c = keys.index("sampleid")
+                cols = {key: keys.index(_name_key(head)) for _, key, head, _ in VCF_FIELDS if _name_key(head) in keys}
+                ints = {key for _, key, _, is_int in VCF_FIELDS if is_int}
+                for r in rows[h + 1:]:
+                    sid = by_sid.get((text(r[id_c]) or "").lower()) if id_c < len(r) else None
+                    if not sid:
+                        continue
+                    vals = {}
+                    for key, c in cols.items():
+                        v = _num(r[c]) if c < len(r) else None
+                        if isinstance(v, (int, float)):
+                            vals[key] = int(round(v)) if key in ints else round(float(v), 2)
+                    if vals:
+                        out["vcf"][sid] = vals
+
+        # ---- Checklist: TAT and Review are the only values typed there (matched by Anderson ID)
+        rows = _sheet_rows(wb, "checklist")
+        if rows:
+            h = next((i for i, r in enumerate(rows) if any(_name_key(c) == "andersonid" for c in r if c is not None)), None)
+            if h is not None:
+                keys = [_name_key(c) if c is not None else "" for c in rows[h]]
+                and_c = keys.index("andersonid")
+                for field in ("tat", "review"):
+                    c = keys.index(field) if field in keys else None
+                    if c is None:
+                        continue
+                    for r in rows[h + 1:]:
+                        sid = by_and.get((text(r[and_c]) or "").lower()) if and_c < len(r) else None
+                        if sid and c < len(r) and text(r[c]):
+                            out[field][sid] = text(r[c])
+
+        # ---- BAM QC - HS metrics: the Review row (Status is recalculated)
+        rows = _sheet_rows(wb, match=is_hs_sheet)
+        if rows:
+            start = next((i for i, r in enumerate(rows) if any(_name_key(c) == "genomesize" for c in r[:3] if c is not None)), None)
+            rev = next((r for r in rows if r and _name_key(r[0]) == "review"), None) if start else None
+            if rev:
+                for j, sid in enumerate(hs_id_row(rows, start, 0)):
+                    sid = by_sid.get((text(sid) or "").lower())
+                    if sid and j < len(rev) and text(rev[j]):
+                        out["hs_review"][sid] = text(rev[j])
+    finally:
+        wb.close()
+
+    # Fastp and HS values: the same readers as the stage uploads use for a workbook.
+    raw = Path(path).read_bytes()
+    out["fastp"], n = parse_fastp_files([("workbook.xlsx", raw)], samples, out["sample_info"])
+    notes += [f"Fastp: {x.removeprefix('workbook.xlsx: ')}" for x in n[:10]]
+    out["hs"], n = parse_hs_files([("workbook.xlsx", raw)], samples, {k: v.get("gen_id") for k, v in out["sample_info"].items()})
+    notes += [f"HS metrics: {x.removeprefix('workbook.xlsx: ')}" for x in n[:10]]
+
+    missing = [s for s in sids if s not in out["sample_info"] and s not in out["fastp"]]
+    if missing:
+        notes.append(f"{len(missing)} sample(s) of the RAW Excel are not in this workbook: {', '.join(missing[:8])}"
+                     + (" …" if len(missing) > 8 else ""))
+    return out, notes[:60]
 
 
 # --------------------------------------------------------------------------- Workbook generation

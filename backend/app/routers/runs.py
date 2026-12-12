@@ -6,6 +6,7 @@ from pathlib import Path
 from datetime import timedelta
 from typing import List, Optional
 
+import openpyxl
 from fastapi import APIRouter, Depends, HTTPException, status, Form, UploadFile, File
 from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session, joinedload
@@ -415,6 +416,61 @@ async def advance_run(
     return await complete_current_stage(db, run, user, note, action, files)
 
 
+async def _reject_invalid_raw_excel(files: List[UploadFile]) -> None:
+    """At the 'Raw CSV & Excel upload' step an Excel file is the RAW Excel, so it must read
+    as one. A wrong workbook is refused here instead of moving the run on without it."""
+    import tempfile
+    from .. import consolidated as C
+
+    for f in files:
+        suffix = Path(f.filename or "").suffix.lower()
+        if suffix not in (".xlsx", ".xlsm"):
+            continue
+        contents = await f.read()
+        await f.seek(0)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / f"raw{suffix}"
+            path.write_bytes(contents)
+            try:
+                C.parse_standard_al(str(path))
+            except C.StageError as e:
+                raise HTTPException(
+                    status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    {"message": "Wrong file not the RAW Excel", "details": e.details},
+                )
+            except Exception:
+                raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Wrong file not the RAW Excel")
+
+
+async def reject_invalid_consolidated_excel(files: List[UploadFile]) -> None:
+    """At the 'Consolidated Excel upload' step a workbook must open, and must not be the RAW
+    Excel itself. Checked before anything is stored, so a wrong file never moves the run on."""
+    import tempfile
+    from .. import consolidated as C
+
+    for f in files:
+        suffix = Path(f.filename or "").suffix.lower()
+        if suffix not in (".xlsx", ".xlsm"):
+            continue
+        contents = await f.read()
+        await f.seek(0)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / f"upload{suffix}"
+            path.write_bytes(contents)
+            try:
+                openpyxl.load_workbook(str(path), read_only=True).close()
+            except Exception:
+                raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
+                                    f"{f.filename} could not be read as an Excel workbook (.xlsx).")
+            try:
+                C.parse_standard_al(str(path))
+            except Exception:
+                continue  # not a RAW Excel: fine
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
+                                "This is the RAW Excel, not the consolidated Excel. Build the consolidated Excel "
+                                "from it, or upload the finished consolidated file.")
+
+
 async def complete_current_stage(db: Session, run: models.Run, user: models.User, note: Optional[str],
                                  action: Optional[str], files: List[UploadFile]) -> schemas.RunDetailOut:
     """Records the run's current step as done (or reviewed) with its files and moves the run on.
@@ -435,6 +491,10 @@ async def complete_current_stage(db: Session, run: models.Run, user: models.User
         action = "completed"
         if run.current_stage in FILE_REQUIRED_STAGES and len(files) == 0:
             raise HTTPException(status.HTTP_400_BAD_REQUEST, "At least one attachment is required for this step")
+        if run.current_stage == "drive_checked":
+            await _reject_invalid_raw_excel(files)
+        elif run.current_stage == "excel_uploaded":
+            await reject_invalid_consolidated_excel(files)
 
     # Excel/PDF uploads return here only after a reviewer has requested changes.
     # Keep the original history entry (and therefore its timestamp), but replace its

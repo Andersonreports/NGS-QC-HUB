@@ -134,9 +134,11 @@ export function StandardALPanel({ runNumber, role, onChanged }) {
 
 /* ------------------------------------------------------------- Primary Team entry card */
 
-/** Shown on the run's upload step: upload the RAW Excel if it isn't here yet, then one
- * button that opens the Build Excel tab on this run. */
-function BuildPanel({ run }) {
+/** The "Consolidated Excel upload" step for Primary Team. A strip on top says whether the
+ * RAW Excel is here (then: Build in the website) or missing / not valid (then: upload it);
+ * the consolidated upload form (`uploadForm`) always follows underneath.
+ * `initialMode="upload"`: the caller already offers Build, so only the form is shown. */
+export function PrimaryExcelStep({ run, uploadForm, initialMode }) {
   const goBuild = useContext(BuildNavContext);
   const [status, setStatus] = useState(undefined);
   const refresh = useCallback(() => {
@@ -144,69 +146,34 @@ function BuildPanel({ run }) {
   }, [run.run_number]);
   useEffect(refresh, [refresh]);
 
-  if (status === undefined) return <div className="py-3"><Spinner /></div>;
-  if (!status?.uploaded) {
-    return (
-      <div className="space-y-2">
-        <p className="text-sm text-slate-600">First upload the RAW Excel, then you can build the consolidated Excel from it.</p>
-        <StandardALPanel runNumber={run.run_number} role="primary_team" onChanged={refresh} />
-      </div>
-    );
-  }
+  if (status === undefined) return <div className="py-3 flex justify-center"><Spinner /></div>;
+  if (initialMode === "upload" && status?.uploaded) return uploadForm;
+
   return (
     <div className="space-y-3">
-      <p className="text-sm text-slate-700 flex flex-wrap items-center gap-x-2">
-        <Icon name="circleCheck" size={16} className="text-emerald-600" />
-        <span className="font-semibold">RAW Excel received</span>
-        <span className="text-slate-500">· {status.filename} · {status.sample_count} samples</span>
-      </p>
-      <button className="btn-primary w-full sm:w-auto" onClick={() => goBuild(run.run_number)}>
-        <Icon name="layers" size={15} /> Build consolidated Excel
-      </button>
-    </div>
-  );
-}
-
-function OptionCard({ selected, onSelect, icon, title, text, badge }) {
-  return (
-    <button type="button" onClick={onSelect} aria-pressed={selected}
-      className={`text-left rounded-xl border-2 p-3.5 transition ${selected ? "border-brand-600 bg-brand-50/50" : "border-slate-200 bg-white hover:border-slate-300"}`}>
-      <span className="flex items-center gap-2 text-sm font-semibold text-slate-900">
-        <Icon name={icon} size={15} className="text-brand-700" /> {title}
-        {badge && <span className="ml-auto chip bg-emerald-50 text-emerald-700">{badge}</span>}
-      </span>
-      <span className="block text-xs text-slate-500 mt-1">{text}</span>
-    </button>
-  );
-}
-
-/** The "Consolidated Excel upload" step for Primary Team: two clearly separate ways to
- * reach the same place. `uploadForm` is the existing upload form, unchanged. */
-export function PrimaryExcelStep({ run, uploadForm, initialMode }) {
-  const [status, setStatus] = useState(undefined);
-  const [mode, setMode] = useState(initialMode || null);
-  useEffect(() => {
-    api.standardAlStatus(run.run_number).then(setStatus).catch(() => setStatus(null));
-  }, [run.run_number]);
-  const current = mode || (status?.uploaded ? "build" : "upload");
-
-  // Opened from "Upload file instead" (the card already has "Build in website"): show
-  // just the upload form, not the build-or-upload chooser again.
-  if (initialMode === "upload") return uploadForm;
-
-  return (
-    <div className="space-y-4">
-      <div className="grid sm:grid-cols-2 gap-2.5">
-        <OptionCard selected={current === "upload"} onSelect={() => setMode("upload")} icon="upload"
-          title="Upload completed XLSX" text="You already prepared the consolidated Excel outside the website." />
-        <OptionCard selected={current === "build"} onSelect={() => setMode("build")} icon="layers"
-          title="Create it here, stage by stage"
-          text="Build it in the website from the RAW Excel in four saved stages."
-          badge={status?.uploaded ? "RAW Excel received" : null} />
-      </div>
-      <div className="rounded-xl border border-slate-200 bg-white p-4">
-        {current === "upload" ? uploadForm : <BuildPanel run={run} />}
-      </div>
+      {status?.uploaded ? (
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl bg-emerald-50/70 ring-1 ring-inset ring-emerald-200 px-3 py-2.5">
+          <Icon name="circleCheck" size={16} className="text-emerald-600 shrink-0" />
+          <p className="flex-1 min-w-0 text-xs text-emerald-900">
+            <span className="font-semibold">RAW Excel received</span>
+            <span className="text-emerald-800/70"> · {status.filename} · {status.sample_count} samples</span>
+          </p>
+          <button className="btn-primary !py-1 !px-3 !text-xs" onClick={() => goBuild(run.run_number)}>
+            <Icon name="layers" size={13} /> Build consolidated.xlsx
+          </button>
+        </div>
+      ) : (
+        <div className="rounded-xl bg-amber-50/70 ring-1 ring-inset ring-amber-200 px-3 py-2.5 space-y-2">
+          <p className="flex items-center gap-1.5 text-xs font-semibold text-amber-900">
+            <Icon name="info" size={14} className="shrink-0" /> RAW Excel missing or not valid
+          </p>
+          <p className="text-xs text-amber-900/75">
+            Upload the correct RAW Excel to build the consolidated Excel here, or upload a finished consolidated file below.
+          </p>
+          <StandardALPanel runNumber={run.run_number} role="primary_team" onChanged={refresh} />
+        </div>
+      )}
+      {uploadForm}
     </div>
   );
 }

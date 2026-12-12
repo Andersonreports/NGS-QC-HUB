@@ -1,5 +1,6 @@
-import { useEffect, useState } from "react";
+import { useContext, useEffect, useState } from "react";
 import { useFileDrop } from "../dropFiles";
+import { BuildNavContext } from "../buildNav";
 import { api } from "../api";
 import { ROLES, STAGE_BY_ID, UPLOAD_SLOTS, UPLOAD_ANY_OF, isAwaiting, wetlabCanReview, stageRoles } from "../workflow";
 import AttachmentList from "./AttachmentList";
@@ -45,12 +46,21 @@ export default function RunActionForm({ run, user, onDone, inlinePreview = false
   if (!isAwaiting(run, user.role)) {
     const ownerLabel =
       stageRoles(run.current_stage).map((r) => ROLES[r]?.label).filter(Boolean).join(" or ") || "another team";
+    // Heads can (re)open the report email while their Excel approval stands, e.g. after closing the pop-up.
+    const canMail = (user.role === "primary_head" || user.role === "bioinfo_head") && run.documents?.excel?.state === "approved";
     return (
-      <Alert kind="info">
-        <span className="font-semibold">{stage.title}</span> is with{" "}
-        <span className="font-semibold">{ownerLabel}</span>.
-        You'll be notified when it reaches your team.
-      </Alert>
+      <div className="space-y-2">
+        <Alert kind="info">
+          <span className="font-semibold">{stage.title}</span> is with{" "}
+          <span className="font-semibold">{ownerLabel}</span>.
+          You'll be notified when it reaches your team.
+        </Alert>
+        {canMail && (
+          <button type="button" className="btn-ghost py-1.5 px-3 text-sm" onClick={() => openReportMail(run.run_number)}>
+            <Icon name="mail" size={14} /> Report email
+          </button>
+        )}
+      </div>
     );
   }
 
@@ -60,8 +70,12 @@ export default function RunActionForm({ run, user, onDone, inlinePreview = false
 
   // Primary Team can build the consolidated Excel in the website instead of uploading a
   // finished one. Both routes end in the same upload step; the existing form is unchanged.
-  if (user.role === "primary_team" && stage.id === "excel_uploaded") {
-    return <PrimaryExcelStep run={run} initialMode={initialMode} uploadForm={<UploadForm run={run} stage={stage} onDone={onDone} initialFile={initialFile} />} />;
+  // A finished consolidated Excel goes through the same stage-by-stage workflow as a built one:
+  // it is imported into the builder's stages, analysed there, and submitted from Review & submit.
+  // ("Upload consolidated xlsx" from the raw-file step lands here too, without moving the run.)
+  const uploadingConsolidated = stage.id === "excel_uploaded" || (stage.id === "drive_checked" && initialMode === "upload");
+  if (user.role === "primary_team" && uploadingConsolidated) {
+    return <PrimaryExcelStep run={run} initialMode={initialMode} uploadForm={<ImportConsolidatedForm run={run} initialFile={initialFile} />} />;
   }
   // Step 8-9: Primary Team either generates the PDF from the FastQC folders or uploads one.
   if (user.role === "primary_team" && stage.id === "pdf_uploaded") {
@@ -101,7 +115,7 @@ function PdfStep({ run, stage, onDone }) {
               </span>
               <span className="min-w-0">
                 <span className={`block text-sm font-semibold ${on ? "text-brand-900" : "text-slate-700"}`}>{m.title}</span>
-                <span className="block text-xs text-slate-500 truncate">{m.hint}</span>
+                <span className="block text-xs text-slate-500 leading-snug line-clamp-2">{m.hint}</span>
               </span>
             </button>
           );
@@ -112,10 +126,98 @@ function PdfStep({ run, stage, onDone }) {
   );
 }
 
+/** Server messages that are terse or code-like, reworded so they say what to do next. */
+function friendlyError(message) {
+  if (/not the RAW Excel/i.test(message || "")) {
+    return {
+      slot: "excel",
+      message: "This doesn't look like the RAW Excel.",
+      hint: "Pick the Wet Lab's RAW (Standard-AL) Excel for this run from the common drive.",
+    };
+  }
+  return { slot: null, message, hint: null };
+}
+
+/** The run's short id ("RUN-135C" -> "135C"), used to spot a file picked for a different run. */
+function runToken(runNumber) {
+  return String(runNumber || "").toUpperCase().replace(/^RUN[-_\s]*/, "");
+}
+
+/** When the filename names a sibling run (same number, different letter) instead of this one,
+ * return that run's id — e.g. "SD_FCP-135A-….xlsx" picked for RUN-135C gives "135A". */
+function otherRunInFilename(runNumber, filename) {
+  const token = runToken(runNumber);
+  const m = token.match(/^(\d+)/);
+  if (!m || !filename) return null;
+  const name = filename.toUpperCase();
+  const delimited = (t) => new RegExp(`(^|[^A-Z0-9])${t}([^A-Z0-9]|$)`);
+  if (delimited(token).test(name)) return null;
+  const sibling = name.match(new RegExp(`(?:^|[^A-Z0-9])(${m[1]}[A-Z]*)(?=[^A-Z0-9]|$)`));
+  return sibling && sibling[1] !== token ? sibling[1] : null;
+}
+
+const CONSOLIDATED_SLOT = { key: "excel", label: "Consolidated Excel", accept: ".xlsx,.xlsm" };
+
+/** Upload a finished consolidated Excel: every sheet is read into its builder stage (Sample Info,
+ * Fastp, HS metrics, VCF QC, Checklist) and analysed there, then the builder opens on this run so it
+ * goes through the same stages and the same Review & submit as a workbook built in the website. */
+function ImportConsolidatedForm({ run, initialFile }) {
+  const goBuild = useContext(BuildNavContext);
+  const [file, setFile] = useState(initialFile || null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(null);
+  const mismatch = file ? otherRunInFilename(run.run_number, file.name) : null;
+
+  async function submit(e) {
+    e.preventDefault();
+    setBusy(true);
+    setError(null);
+    try {
+      await api.consolidated.importWorkbook(run.run_number, file);
+      goBuild(run.run_number);
+    } catch (err) {
+      setError({ message: err.message, details: err.details || [] });
+      setBusy(false);
+    }
+  }
+
+  return (
+    <form onSubmit={submit} className="space-y-3">
+      <FilePicker id={`${run.run_number}-import`} slot={CONSOLIDATED_SLOT} file={file} invalid={!!error || !!mismatch}
+        onPick={(f) => { setFile(f); setError(null); }} />
+      {mismatch && (
+        <div className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+          <Icon name="alertTriangle" size={14} className="mt-px shrink-0 text-amber-600" />
+          <span>This file looks like it's for <b>Run {mismatch}</b>, not <b>{run.run_number}</b>. Check you picked the right one.</span>
+        </div>
+      )}
+      {error && (
+        <Alert kind="error">
+          <p className="font-semibold">{error.message}</p>
+          {error.details.length > 0 && (
+            <ul className="mt-1 list-disc pl-5 space-y-0.5 max-h-32 overflow-auto text-xs">
+              {error.details.slice(0, 20).map((d, i) => <li key={i}>{d}</li>)}
+            </ul>
+          )}
+        </Alert>
+      )}
+      <p className="text-xs text-slate-500 flex items-start gap-1.5">
+        <Icon name="info" size={13} className="mt-px shrink-0 text-brand-600" />
+        Each sheet is loaded into its stage and checked like a built Excel. Review the stages, then submit from Review &amp; submit.
+      </p>
+      <button type="submit" className={`${mismatch ? "btn-danger" : "btn-primary"} w-full justify-center`} disabled={busy || !file}>
+        {busy ? <Spinner /> : <Icon name="upload" size={15} />}
+        {busy ? "Reading the workbook…" : "Upload & open the stages"}
+      </button>
+    </form>
+  );
+}
+
 export function UploadForm({ run, stage, onDone, initialFile }) {
   const slots = UPLOAD_SLOTS[stage.id] || [];
   const [files, setFiles] = useState(() => (initialFile && slots[0] ? { [slots[0].key]: initialFile } : {}));
   const [note, setNote] = useState("");
+  const [showNote, setShowNote] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
   const isReupload =
@@ -126,6 +228,18 @@ export function UploadForm({ run, stage, onDone, initialFile }) {
   const missing = anyOf
     ? (slots.some((s) => files[s.key]) ? [] : slots)
     : slots.filter((s) => !files[s.key]);
+  const picked = slots.filter((s) => files[s.key]).length;
+  const mismatches = Object.fromEntries(
+    slots.map((s) => [s.key, files[s.key] ? otherRunInFilename(run.run_number, files[s.key].name) : null]),
+  );
+  const anyMismatch = Object.values(mismatches).some(Boolean);
+  const noteLabel = isReupload ? "Additional comment" : "Note for the next team";
+
+  // A new file means the last upload's error no longer applies.
+  function pick(key, file) {
+    setFiles((f) => ({ ...f, [key]: file }));
+    setError(null);
+  }
 
   async function submit(e) {
     e.preventDefault();
@@ -141,53 +255,114 @@ export function UploadForm({ run, stage, onDone, initialFile }) {
       setNote("");
       onDone(updated);
     } catch (err) {
-      setError(err.message);
+      setError({ ...friendlyError(err.message), details: err.details || [] });
     } finally {
       setBusy(false);
     }
   }
 
+  const docName = stage.id === "excel_uploaded" ? "Excel" : "PDF";
+  const fileWord = `${picked} file${picked === 1 ? "" : "s"}`;
+  const label = busy
+    ? `Uploading ${fileWord}…`
+    : isReupload
+      ? `Re-upload ${docName}`
+      : anyMismatch
+        ? `Upload anyway`
+        : anyOf && picked > 0
+          ? `Upload ${fileWord}`
+          : stage.action || "Submit";
+
+  const errorBox = (e) => (
+    <Alert kind="error">
+      <p className="font-semibold">{e.message}</p>
+      {e.hint && <p className="mt-0.5 text-xs text-rose-800">{e.hint}</p>}
+      {e.details.length > 0 && (
+        <ul className="mt-1 list-disc pl-5 space-y-0.5 max-h-32 overflow-auto text-xs">
+          {e.details.slice(0, 20).map((d, i) => <li key={i}>{d}</li>)}
+        </ul>
+      )}
+    </Alert>
+  );
+  const slotHasError = error?.slot && slots.some((s) => s.key === error.slot);
+
   return (
-    <form onSubmit={submit} className="space-y-4">
-      {error && <Alert kind="error">{error}</Alert>}
+    <form onSubmit={submit} className="space-y-3.5">
+      {error && !slotHasError && errorBox(error)}
       {isReupload && (
         <Alert kind="warn">
-          Upload the corrected file to replace the current {stage.id === "excel_uploaded" ? "Excel" : "PDF"}.
+          Upload the corrected file to replace the current {docName}.
           The original and re-upload timestamps will remain in the history.
         </Alert>
       )}
 
-      {anyOf && slots.length > 1 && (
-        <p className="text-xs text-slate-500">Upload at least one of the files below.</p>
-      )}
-      <div className="grid gap-3 grid-cols-[repeat(auto-fit,minmax(13rem,1fr))]">
+      <div className="space-y-2">
+        {anyOf && slots.length > 1 && (
+          <p className="text-xs font-medium text-slate-500 flex items-center gap-1.5">
+            <Icon name="info" size={13} className="text-brand-600" />
+            Attach either file. One is enough, both is fine.
+          </p>
+        )}
         {slots.map((slot) => (
-          <FilePicker
-            key={slot.key}
-            id={`${run.run_number}-${slot.key}`}
-            slot={slot}
-            file={files[slot.key]}
-            onPick={(file) => setFiles((f) => ({ ...f, [slot.key]: file }))}
-          />
+          <div key={slot.key} className="space-y-1.5">
+            <FilePicker
+              id={`${run.run_number}-${slot.key}`}
+              slot={slot}
+              file={files[slot.key]}
+              optional={anyOf && slots.length > 1}
+              invalid={error?.slot === slot.key || !!mismatches[slot.key]}
+              onPick={(file) => pick(slot.key, file)}
+            />
+            {error?.slot === slot.key && errorBox(error)}
+            {mismatches[slot.key] && (
+              <div className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+                <Icon name="alertTriangle" size={14} className="mt-px shrink-0 text-amber-600" />
+                <span>
+                  This file looks like it's for <b>Run {mismatches[slot.key]}</b>, not <b>{run.run_number}</b>.
+                  Check you picked the right one.
+                </span>
+              </div>
+            )}
+          </div>
         ))}
       </div>
 
-      {stage.id !== "excel_uploaded" && <div>
-        <label className="label" htmlFor={`note-${run.run_number}`}>{isReupload ? "Additional comment (optional)" : "Note (optional)"}</label>
-        <textarea
-          id={`note-${run.run_number}`}
-          className="field"
-          rows={2}
-          placeholder="Anything the next team should know…"
-          value={note}
-          onChange={(e) => setNote(e.target.value)}
-        />
-      </div>}
+      {stage.id !== "excel_uploaded" && (
+        showNote || note ? (
+          <div className="fade-up">
+            <div className="flex items-center justify-between">
+              <label className="label" htmlFor={`note-${run.run_number}`}>{noteLabel} (optional)</label>
+              {!note && (
+                <button type="button" className="text-xs text-slate-400 hover:text-slate-600" onClick={() => setShowNote(false)}>
+                  Hide
+                </button>
+              )}
+            </div>
+            <textarea
+              id={`note-${run.run_number}`}
+              className="field text-sm"
+              rows={2}
+              autoFocus
+              placeholder="Anything the next team should know…"
+              value={note}
+              onChange={(e) => setNote(e.target.value)}
+            />
+          </div>
+        ) : (
+          <button type="button" className="text-xs font-semibold text-brand-700 hover:text-brand-900 inline-flex items-center gap-1" onClick={() => setShowNote(true)}>
+            <Icon name="plus" size={13} strokeWidth={2.4} /> Add a note
+          </button>
+        )
+      )}
 
-      <div className="space-y-2">
-        <button type="submit" className="btn-primary w-full justify-center" disabled={busy || missing.length > 0}>
+      <div className="sticky bottom-0 z-10 -mx-1 px-1 pt-2 pb-1 bg-white/95 backdrop-blur-sm space-y-1.5">
+        <button
+          type="submit"
+          className={`${anyMismatch ? "btn-danger" : "btn-primary"} w-full justify-center`}
+          disabled={busy || missing.length > 0}
+        >
           {busy ? <Spinner /> : <Icon name="upload" size={15} />}
-          {busy ? "Uploading…" : isReupload ? `Re-upload ${stage.id === "excel_uploaded" ? "Excel" : "PDF"}` : stage.action || "Submit"}
+          {label}
         </button>
         {missing.length > 0 && (
           <p className="text-xs text-slate-500 text-center">
@@ -199,44 +374,67 @@ export function UploadForm({ run, stage, onDone, initialFile }) {
   );
 }
 
-export function FilePicker({ id, slot, file, onPick }) {
+export function FilePicker({ id, slot, file, onPick, optional = false, invalid = false }) {
   const { over, dropProps, rejected } = useFileDrop({ accept: slot.accept, onFiles: (f) => onPick(f[0] || null) });
+  const tone = over
+    ? "border-dashed border-brand-500 bg-brand-50 ring-2 ring-brand-200"
+    : invalid
+      ? "border-solid border-rose-300 bg-rose-50/50"
+      : file
+        ? "border-solid border-emerald-300 bg-emerald-50/60"
+        : "border-dashed border-slate-300 bg-white hover:border-brand-400 hover:bg-brand-50/40";
+  const iconTone = invalid && !over
+    ? "bg-rose-100 text-rose-600"
+    : file && !over
+      ? "bg-emerald-100 text-emerald-700"
+      : "bg-brand-50 text-brand-700";
   return (
-    <div className="min-w-0" {...dropProps}>
-      <span className="label">{slot.label}</span>
+    <div className="min-w-0 relative" {...dropProps}>
       <input
         id={id}
         type="file"
         accept={slot.accept}
-        onChange={(e) => onPick(e.target.files?.[0] || null)}
+        onChange={(e) => { onPick(e.target.files?.[0] || null); e.target.value = ""; }}
         className="sr-only peer"
       />
       <label
         htmlFor={id}
-        className={`flex items-center gap-3 rounded-lg border-2 px-3 py-2.5 cursor-pointer transition-colors
-                    peer-focus-visible:ring-2 peer-focus-visible:ring-brand-500
-                    ${over ? "border-brand-600 bg-brand-50 ring-2 ring-brand-300" : file ? "border-solid border-emerald-300 bg-emerald-50/60" : "border-dashed border-slate-300 bg-white hover:border-brand-400 hover:bg-brand-50/40"}`}
+        title={file ? `${file.name} (click or drop to replace)` : undefined}
+        className={`flex items-center gap-3 rounded-xl border-2 pl-2.5 ${file ? "pr-10" : "pr-3"} py-2 cursor-pointer transition-colors
+                    peer-focus-visible:ring-2 peer-focus-visible:ring-brand-500 ${tone}`}
       >
-        <span className={`w-8 h-8 shrink-0 rounded-lg grid place-items-center ${file ? "bg-emerald-100 text-emerald-700" : "bg-brand-50 text-brand-700"}`}>
-          <Icon name={file ? "check" : "upload"} size={15} strokeWidth={2.2} />
+        <span className={`w-8 h-8 shrink-0 rounded-lg grid place-items-center ${iconTone}`}>
+          <Icon name={over ? "upload" : invalid ? "alertTriangle" : file ? "check" : "upload"} size={15} strokeWidth={2.2} />
         </span>
         <span className="min-w-0 flex-1">
-          {file ? (
-            <>
-              <span className="block text-sm font-semibold text-slate-800 truncate">{file.name}</span>
-              <span className="block text-xs text-slate-500">{formatBytes(file.size)} · click or drop to replace</span>
-            </>
+          <span className="flex items-center gap-1.5 text-[0.68rem] font-bold uppercase tracking-wider text-slate-500">
+            {slot.label}
+            {optional && !file && <span className="font-medium normal-case tracking-normal text-slate-400">· optional</span>}
+          </span>
+          {over ? (
+            <span className="block text-sm font-semibold text-brand-700">Drop to select</span>
+          ) : file ? (
+            <span className="flex items-baseline gap-1.5 min-w-0">
+              <span className="text-sm font-semibold text-slate-800 truncate">{file.name}</span>
+              <span className="text-xs text-slate-400 shrink-0">{formatBytes(file.size)}</span>
+            </span>
           ) : (
-            <>
-              <span className="block text-sm font-semibold text-slate-700">Choose file</span>
-              <span className="block text-xs text-slate-400">{over ? "Drop to select" : "Click to browse or drag and drop"}</span>
-            </>
+            <span className="block text-sm text-slate-600">
+              <span className="font-semibold text-brand-700">Choose file</span>
+              <span className="text-slate-400"> or drag here</span>
+            </span>
           )}
         </span>
       </label>
       {file && (
-        <button type="button" className="mt-1 text-xs text-slate-500 hover:text-rose-600 underline" onClick={() => onPick(null)}>
-          Remove file
+        <button
+          type="button"
+          aria-label={`Remove ${file.name}`}
+          title="Remove file"
+          className="absolute right-2 top-1/2 -translate-y-1/2 w-7 h-7 rounded-lg grid place-items-center text-slate-400 hover:text-rose-600 hover:bg-rose-50"
+          onClick={() => onPick(null)}
+        >
+          <Icon name="x" size={14} strokeWidth={2.4} />
         </button>
       )}
       {rejected && <p className="text-xs text-rose-600 mt-1" role="alert">{rejected}</p>}
@@ -287,9 +485,8 @@ export function ReviewForm({ run, stage, user, onDone, hideFiles = false, inline
       setNote("");
       setNoteMode(null);
       onDone(updated);
-      // The PDF approval completes the run: pop up the report email for review (never
-      // auto-sent). Approving the Excel does not — the run isn't finished yet.
-      if (action === "approved" && updated.status === "completed") openReportMail(run.run_number);
+      // Approving the consolidated Excel pops up the report email for review (never auto-sent).
+      if (action === "approved" && stage.id === "excel_head_review") openReportMail(run.run_number);
     } catch (err) {
       setError(err.message);
     } finally {

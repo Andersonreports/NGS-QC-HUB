@@ -46,7 +46,7 @@ export const STAGES = [
     logVerb: "uploaded the raw CSV & Excel",
     heading: "Upload raw CSV & Excel",
     desc: "Check the raw data on the common drive, then upload whichever of the CSV and Excel you have here as backup. One of them is enough, both is fine too.",
-    action: "Upload raw backup",
+    action: "Upload raw files",
     needsFiles: true,
   },
   {

@@ -1,6 +1,6 @@
 import { useContext, useEffect, useState } from "react";
 import { api, downloadStandardAl } from "../api";
-import { STAGE_BY_ID, STAGE_INDEX, isAwaiting, wasSentBack, wetlabCanReview } from "../workflow";
+import { STAGES, STAGE_BY_ID, STAGE_INDEX, isAwaiting, wasSentBack, wetlabCanReview } from "../workflow";
 
 // Automatic overall status of the submitted consolidated Excel (same value the approvers see).
 const VALIDATION_CHIP = {
@@ -38,34 +38,60 @@ export default function PendingRuns({ runs, user, onChanged, onViewRun, title })
   const [limit, setLimit] = useState(10); // page the cards so a backlog doesn't render dozens at once
   const [openRun, setOpenRun] = useState(null);
   const [dropped, setDropped] = useState(null); // file dropped onto a card, handed to its upload form
+  const [flash, setFlash] = useState(null); // { runNumber, text } shown briefly after a successful upload
   const goBuild = useContext(BuildNavContext);
 
-  // With the RAW Excel already received, "Upload file instead" moves the run past the
-  // raw-file step first (no separate confirmation), then opens the consolidated upload.
-  async function openAction(run, canBuild) {
-    if (canBuild && run.current_stage === "drive_checked") {
-      try { await api.consolidated.acceptRaw(run.run_number); onChanged?.(); } catch { /* fall through to the normal form */ }
-    }
+  // Only opens the form. Nothing moves until a file is actually uploaded: from the raw-file
+  // step the upload records the RAW Excel and the consolidated file in one request.
+  function openAction(run) {
     setOpenRun(run.run_number);
   }
 
-  if (mine.length === 0) return null;
+  // After an upload the run leaves this list, so say where it went instead of it just vanishing.
+  function finished(runNumber, updated) {
+    const next = updated?.current_stage && STAGE_BY_ID[updated.current_stage];
+    setFlash({ runNumber, text: next ? `moved to ${next.title}` : "done" });
+    setOpenRun(null);
+    setDropped(null);
+    onChanged?.();
+  }
+  useEffect(() => {
+    if (!flash) return;
+    const t = setTimeout(() => setFlash(null), 5000);
+    return () => clearTimeout(t);
+  }, [flash]);
+
+  if (mine.length === 0 && !flash) return null;
 
   return (
-    <section className="card border border-slate-200 border-l-4 border-l-brand-600 overflow-hidden flex flex-col">
+    <section className="card border border-slate-200 overflow-hidden flex flex-col">
       <header className="flex items-center gap-2.5 px-4 sm:px-5 py-3.5 sm:py-4 border-b border-slate-200 shrink-0">
         <span className="w-8 h-8 rounded-lg bg-brand-50 text-brand-700 flex items-center justify-center shrink-0">
           <Icon name="info" size={16} strokeWidth={2.2} />
         </span>
-        <div className="min-w-0 flex-1">
-          <h2 className="text-base font-bold text-slate-900 truncate">{title}</h2>
-        </div>
-        <span className="chip border border-brand-300 text-brand-800 bg-white ml-auto font-semibold shrink-0 whitespace-nowrap">
-          {mine.length} {mine.length === 1 ? "item" : "items"}
-        </span>
+        <h2 className="text-base font-bold text-slate-900 truncate">{title}</h2>
+        {mine.length > 0 && (
+          <span className="min-w-[1.4rem] h-[1.4rem] px-1.5 rounded-full bg-rose-600 text-white text-xs font-bold grid place-items-center shrink-0 tabular-nums"
+            title={`${mine.length} ${mine.length === 1 ? "run needs" : "runs need"} your action`}>
+            {mine.length}
+          </span>
+        )}
       </header>
 
       <ul className="scroll-area [--scroll-cover:#f8fafc] space-y-3 p-3 sm:p-4 bg-slate-50 flex-1 min-h-0 max-h-[70vh] xl:max-h-none">
+        {flash && (
+          <li className="fade-up rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 flex items-center gap-3" role="status">
+            <span className="w-8 h-8 rounded-full bg-emerald-600 text-white grid place-items-center shrink-0">
+              <Icon name="check" size={15} strokeWidth={2.8} />
+            </span>
+            <p className="text-sm text-emerald-900 min-w-0">
+              <span className="font-mono font-bold">{flash.runNumber}</span> uploaded, {flash.text}.
+            </p>
+            <button type="button" aria-label="Dismiss" className="ml-auto text-emerald-700/60 hover:text-emerald-900" onClick={() => setFlash(null)}>
+              <Icon name="x" size={14} />
+            </button>
+          </li>
+        )}
         {mine.slice(0, limit).map((run) => {
           const stage = STAGE_BY_ID[run.current_stage];
           const isOpen = openRun === run.run_number;
@@ -84,7 +110,7 @@ export default function PendingRuns({ runs, user, onChanged, onViewRun, title })
           return (
             <DropLi key={run.id} className={`rounded-xl border border-l-4 bg-white shadow-sm p-4 ${border}`}
               enabled={canBuild && !stage.review && !isOpen}
-              onFile={(file) => { setDropped({ run: run.run_number, file }); openAction(run, canBuild); }}>
+              onFile={(file) => { setDropped({ run: run.run_number, file }); openAction(run); }}>
               <div className="flex items-start gap-3">
                 <span className={`w-9 h-9 shrink-0 rounded-full grid place-items-center ${badge}`}>
                   <Icon name={info.icon} size={17} strokeWidth={2} />
@@ -119,22 +145,47 @@ export default function PendingRuns({ runs, user, onChanged, onViewRun, title })
 
               {rejected && <ReviewerFeedback run={run} />}
 
+              {isOpen ? (
+                <div className="mt-3.5 pt-3 border-t border-slate-100 fade-up">
+                  <div className="flex items-center gap-3 mb-3">
+                    <RunProgress run={run} />
+                    <button type="button" aria-label="Close" title="Close"
+                      className="ml-auto w-7 h-7 rounded-lg grid place-items-center text-slate-400 hover:text-slate-700 hover:bg-slate-100 shrink-0"
+                      onClick={() => setOpenRun(null)}>
+                      <Icon name="x" size={15} strokeWidth={2.2} />
+                    </button>
+                  </div>
+                  <InlineAction
+                    runNumber={run.run_number}
+                    user={user}
+                    initialMode={canBuild ? "upload" : undefined}
+                    initialFile={dropped?.run === run.run_number ? dropped.file : undefined}
+                    onDone={(updated) => finished(run.run_number, updated)}
+                  />
+                  {user.role === "primary_team" && run.standard_al_received && (
+                    <button className="mt-2 w-full text-xs font-medium text-brand-700 hover:text-brand-900 hover:underline py-1"
+                      onClick={() => downloadStandardAl(run.run_number, `${run.run_number}-Standard-AL.xlsx`)}>
+                      <Icon name="download" size={13} className="inline mr-1 -mt-0.5" />Download Wet Lab Excel
+                    </button>
+                  )}
+                </div>
+              ) : (
               <div className="mt-3.5 pt-3 border-t border-slate-100 flex flex-col gap-2 [&>button]:min-h-[36px] [&>button]:w-full [&>button]:justify-center">
                 {stage.review ? (
                   // A review needs the full preview, which only fits on the run's own page.
                   <button className="btn-primary py-1.5 px-3.5 text-xs" onClick={() => onViewRun(run.run_number)}>Review</button>
                 ) : (
                   <>
-                    {canBuild && !isOpen && (
+                    {canBuild && (
                       <button className="btn-primary py-1.5 px-3.5 text-xs" onClick={() => goBuild(run.run_number)}>
                         <Icon name="layers" size={13} /> {rejected ? "Rebuild consolidated.xlsx" : "Build consolidated.xlsx"}
                       </button>
                     )}
                     <button
-                      className={`${isOpen ? "btn-ghost" : canBuild ? "btn-ghost" : overdue ? "btn-danger" : "btn-primary"} py-1.5 px-3.5 text-xs`}
-                      onClick={() => (isOpen ? setOpenRun(null) : openAction(run, canBuild))}
+                      className={`${canBuild ? "btn-ghost" : overdue ? "btn-danger" : "btn-primary"} py-1.5 px-3.5 text-xs`}
+                      onClick={() => openAction(run)}
                     >
-                      {isOpen ? "Close" : info.action}
+                      {info.action}
                     </button>
                     {user.role === "primary_team" && run.standard_al_received && (
                       <button className="text-xs font-medium text-brand-700 hover:text-brand-900 hover:underline !min-h-0 py-1"
@@ -145,21 +196,6 @@ export default function PendingRuns({ runs, user, onChanged, onViewRun, title })
                   </>
                 )}
               </div>
-
-              {isOpen && (
-                <div className="mt-3 pt-3 border-t border-slate-100 fade-up">
-                  <InlineAction
-                    runNumber={run.run_number}
-                    user={user}
-                    initialMode={canBuild ? "upload" : undefined}
-                    initialFile={dropped?.run === run.run_number ? dropped.file : undefined}
-                    onDone={() => {
-                      setOpenRun(null);
-                      setDropped(null);
-                      onChanged?.();
-                    }}
-                  />
-                </div>
               )}
             </DropLi>
           );
@@ -173,6 +209,23 @@ export default function PendingRuns({ runs, user, onChanged, onViewRun, title })
         )}
       </ul>
     </section>
+  );
+}
+
+/** Thin segmented bar (same as the All runs list) so the open card shows where the run is. */
+const STEP_COUNT = STAGES.length - 1; // "completed" is the end state, not a step
+function RunProgress({ run }) {
+  const done = Math.min(STAGE_INDEX[run.current_stage] ?? 0, STEP_COUNT);
+  const fill = run.awaiting_reupload ? "bg-accent-500" : "bg-brand-500";
+  return (
+    <span className="flex items-center gap-2 min-w-0 flex-1" title={`Step ${done + 1} of ${STEP_COUNT}: ${STAGE_BY_ID[run.current_stage]?.title || ""}`}>
+      <span className="text-[0.68rem] font-bold uppercase tracking-wider text-slate-400 whitespace-nowrap">Step {done + 1}/{STEP_COUNT}</span>
+      <span className="flex gap-[3px] flex-1 max-w-[9rem]">
+        {Array.from({ length: STEP_COUNT }, (_, i) => (
+          <span key={i} className={`h-1.5 flex-1 rounded-full ${i < done ? fill : i === done ? `${fill} opacity-40` : "bg-slate-200"}`} />
+        ))}
+      </span>
+    </span>
   );
 }
 
@@ -197,6 +250,8 @@ function describe(run, user, stage, { rejected, overdue, optional, age }) {
   if (run.current_stage === "drive_checked" && !rejected && !run.standard_al_received) chips.push({ text: "New", cls: "bg-brand-700 text-white" });
   if (run.standard_al_received && user.role === "primary_team" && !stage.review) {
     chips.push({ text: "RAW Excel received", cls: "bg-emerald-50 text-emerald-700" });
+  } else if (user.role === "primary_team" && run.current_stage === "excel_uploaded" && !rejected) {
+    chips.push({ text: "RAW Excel missing", cls: "bg-amber-50 text-amber-800" });
   }
 
   if (stage.review) {

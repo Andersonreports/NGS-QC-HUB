@@ -50,6 +50,10 @@ def _run(db: Session, run_number: str) -> models.Run:
     return run
 
 
+# Raw-step attachments that failed to parse as a RAW Excel (stored paths are unique per upload).
+_not_raw_excel: set[str] = set()
+
+
 def _adopt_raw_attachment(db: Session, run: models.Run) -> Optional[models.ConsolidatedDraft]:
     """A raw .xlsx already uploaded at the 'Raw CSV & Excel upload' step is the RAW Excel.
     Share it with the Build Excel module (as a draft) so nobody uploads it a second time.
@@ -65,6 +69,8 @@ def _adopt_raw_attachment(db: Session, run: models.Run) -> Optional[models.Conso
         src = Path(att.stored_path)
         if src.suffix.lower() not in (".xlsx", ".xlsm") or not src.exists():
             continue
+        if str(src) in _not_raw_excel:  # already tried: not a RAW Excel, don't re-read on every list
+            continue
         run_dir = uploads_dir() / run.run_number / "standard_al"
         run_dir.mkdir(parents=True, exist_ok=True)
         dest = run_dir / Path(att.filename).name
@@ -77,6 +83,7 @@ def _adopt_raw_attachment(db: Session, run: models.Run) -> Optional[models.Conso
             al = C.parse_standard_al(str(dest))
         except Exception:
             dest.unlink(missing_ok=True)
+            _not_raw_excel.add(str(src))
             continue
         d = models.ConsolidatedDraft(
             run_id=run.id, standard_al_path=str(dest), standard_al_filename=Path(att.filename).name,
@@ -1326,6 +1333,103 @@ async def submit(run_number: str, db: Session = Depends(get_db), user: models.Us
             run_number=run_number, note="Consolidated Excel created stage by stage in the website.",
             action=None, files=[upload], expected_stage=None, db=db, user=user,
         )
+
+
+IMPORT_STAGES = ("sample_info", "fastp", "hs_metrics", "checklist")  # completion order (checklist needs the first two)
+
+
+@router.post("/import")
+async def import_workbook(run_number: str, file: UploadFile = File(...), db: Session = Depends(get_db),
+                          user: models.User = Depends(primary)):
+    """A consolidated Excel made outside the website enters the same stage-by-stage workflow as one
+    built here: every sheet is read into its stage (Sample-Info, Fastp, HS metrics, VCF QC, Checklist),
+    merged with what the stage already holds (the file's values win for the samples it has), and each
+    stage is checked with the same validation. Stages that pass are marked complete; the rest stay
+    open with their errors. Nothing is submitted and the run does not move — that happens from
+    Review & submit, exactly as for a built workbook."""
+    run = _run(db, run_number)
+    _editable(run)
+    raw = await _read_upload(file)
+    if Path(file.filename or "").suffix.lower() not in (".xlsx", ".xlsm"):
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "The consolidated Excel must be an .xlsx workbook")
+    import tempfile
+    with tempfile.TemporaryDirectory() as tmp:
+        src = Path(tmp) / "upload.xlsx"
+        src.write_bytes(raw)
+        if not C.is_consolidated_workbook(str(src)):
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, {
+                "message": "This is not a consolidated Excel.",
+                "details": ["It needs a Sample-Info and a Fastp sheet. To start from the RAW Excel, use Build consolidated.xlsx."]})
+        d = _draft(db, run, required=False)
+        if d is None:
+            # No RAW Excel yet: the workbook's own Standard AL sheet becomes the run's RAW Excel.
+            run_dir = uploads_dir() / run.run_number / "standard_al"
+            run_dir.mkdir(parents=True, exist_ok=True)
+            dest = run_dir / f"{Path(file.filename).stem}_Standard_AL.xlsx"
+            try:
+                al = C.extract_standard_al(str(src), str(dest))
+            except C.StageError as e:
+                dest.unlink(missing_ok=True)
+                raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, {"message": e.message, "details": e.details})
+            d = models.ConsolidatedDraft(
+                run_id=run.id, standard_al_path=str(dest), standard_al_filename=dest.name,
+                standard_al_source=user.role, standard_al_by=user.full_name, samples_json=json.dumps(al),
+                data_json=json.dumps({}),
+            )
+            db.add(d)
+            db.flush()
+        samples = _samples(d)["samples"]
+        try:
+            got, notes = C.parse_consolidated_workbook(str(src), samples)
+        except C.StageError as e:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, {"message": e.message, "details": e.details})
+        except Exception:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
+                                {"message": "This workbook could not be read.", "details": []})
+    if not got["sample_info"] and not got["fastp"]:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, {
+            "message": "No sample in this workbook matches this run's RAW Excel.",
+            "details": notes or ["Check that the workbook is for this run (Sample_ID column)."]})
+
+    # Merge into the stages: per sample, the workbook's values replace the stage's.
+    data = _data(d)
+    for sid, vals in got["sample_info"].items():
+        data["sample_info"].setdefault(sid, {}).update(vals)
+    data["fastp"].update(got["fastp"])
+    data["fastp_review"].update(got["fastp_review"])
+    data["hs"].update(got["hs"])
+    for sid, text in got["hs_review"].items():
+        data["hs_notes"].setdefault(sid, {})["review"] = text
+    data["tat"].update(got["tat"])
+    data["review"].update(got["review"])
+    if got["vcf"]:
+        now = datetime.utcnow().isoformat()
+        for sid, vals in got["vcf"].items():
+            entry = f"{sid} ({file.filename})"
+            data["vcf_files"][entry] = {
+                "name": entry, "sha": None, "size": None, "genid": data["sample_info"].get(sid, {}).get("gen_id") or sid,
+                "row_genid": data["sample_info"].get(sid, {}).get("gen_id") or sid, "source": file.filename,
+                "status": "uploaded", "sample_id": None, "message": None, "values": vals, "samples": 1,
+                "uploaded_at": now, "uploaded_by": user.full_name}
+        _match_vcf_files(data, samples)
+    if data["hs"]:
+        data["hs_files"] = sorted(set(data["hs_files"]) | {file.filename})[:200]
+    data["only_processed"] = False
+
+    # Analyse every stage the same way the builder does; complete the ones that pass.
+    al = _samples(d)
+    data["done"] = {}
+    stages = {}
+    for sid in IMPORT_STAGES:
+        errors, warnings = _stage_errors(sid, al if sid == "fastp" else _eff(al, data), data)
+        if not errors and (sid != "hs_metrics" or data["hs"]):
+            data["done"][sid] = True
+        stages[sid] = {"title": C.STAGE_TITLES[sid], "completed": bool(data["done"].get(sid)),
+                       "errors": errors[:20], "warnings": warnings[:10]}
+    data["imported"] = {"filename": file.filename, "by": user.full_name, "at": datetime.utcnow().isoformat()}
+    _save(db, d, data, user)
+    counts = {k: len(got[k]) for k in ("sample_info", "fastp", "hs", "vcf")}
+    return {"matched": counts, "stages": stages, "notes": notes, "state": _state(run, d)}
 
 
 @overview_router.get("/runs")

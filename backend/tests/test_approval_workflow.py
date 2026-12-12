@@ -89,7 +89,7 @@ class ApprovalWorkflowTest(unittest.TestCase):
         self.to_completed()
         self.assertEqual(self.states(), {"excel": "approved", "pdf": "approved"})
         self.assertTrue(self.excel_on_dashboard())
-        self.assertEqual(mail._approver(self.r())["role"], "bioinfo_head")
+        self.assertEqual(mail._approver(self.r())["role"], "primary_head")  # the head who approved the Excel
 
     def test_pdf_send_back_keeps_excel_approved(self):
         self.to_excel_review()
@@ -154,17 +154,20 @@ class ApprovalWorkflowTest(unittest.TestCase):
         self.assertEqual(e.exception.status_code, 409)
         self.assertEqual(self.states()["pdf"], "pending")
 
-    def test_report_mail_only_after_pdf_approval(self):
+    def test_report_mail_opens_after_excel_approval(self):
         self.to_excel_review()
-        self.advance("primary_head", "approved")
-        with self.assertRaises(HTTPException) as e:
+        with self.assertRaises(HTTPException) as e:  # Excel not approved yet
             mail._completed_run(self.db, "R1")
         self.assertEqual(e.exception.status_code, 409)
+        self.advance("primary_head", "approved")
+        self.assertEqual(mail._completed_run(self.db, "R1").run_number, "R1")
+        # Still available through the PDF steps; reverting the PDF leaves the Excel approval standing.
         self.advance("primary_team", files=[_file("r.pdf")])
         self.advance("bioinfo_head", "approved")
-        self.assertEqual(mail._completed_run(self.db, "R1").run_number, "R1")
-        # Reverting the PDF withdraws it again.
         self.revert("primary_head", "pdf")
+        self.assertEqual(mail._completed_run(self.db, "R1").run_number, "R1")
+        # Reverting the Excel approval withdraws it.
+        self.revert("bioinfo_head", "excel")
         with self.assertRaises(HTTPException):
             mail._completed_run(self.db, "R1")
 

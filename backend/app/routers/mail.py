@@ -1,9 +1,9 @@
 """Run Completion Report email. Opened by the approving head (Primary Team Head or Bioinfo
-Head) right after the consolidated PDF approval completes the run: GET builds the preview from
-the run's saved data, POST sends exactly that report — never automatically. Approving the Excel
-never opens or allows it. One mail per PDF approval, enforced here: if that approval is withdrawn
-(revert, send-back, Excel reopened) and the PDF is later approved again, the earlier mail no longer
-covers the run and a fresh report can be sent."""
+Head) right after the consolidated Excel approval: GET builds the preview from the run's saved
+data, POST sends exactly that report — never automatically. It stays available while that Excel
+approval stands (also once the PDF is uploaded / approved). One mail per Excel approval, enforced
+here: if that approval is withdrawn (revert, send-back, Excel reopened) and the Excel is later
+approved again, the earlier mail no longer covers the run and a fresh report can be sent."""
 import logging
 from datetime import datetime, timedelta, timezone
 
@@ -29,23 +29,24 @@ def _utc(dt):
 
 
 def _current_approval(run: models.Run):
-    """The head approval of the consolidated PDF that currently stands (None if withdrawn)."""
-    pdf = document_states(run.history)["pdf"]
-    return pdf["decision"] if pdf["state"] == "approved" else None
+    """The head approval of the consolidated Excel that currently stands (None if withdrawn)."""
+    excel = document_states(run.history)["excel"]
+    return excel["decision"] if excel["state"] == "approved" else None
 
 
 def _completed_run(db: Session, run_number: str) -> models.Run:
+    """The run, once a head's approval of its consolidated Excel stands."""
     run = db.query(models.Run).filter(models.Run.run_number == run_number).first()
     if not run:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Run not found")
-    if run.status != "completed" or _current_approval(run) is None:
+    if _current_approval(run) is None:
         raise HTTPException(status.HTTP_409_CONFLICT,
-                            "The report can be sent only once a head has approved the consolidated PDF")
+                            "The report can be sent only once a head has approved the consolidated Excel")
     return run
 
 
 def _approver(run: models.Run) -> dict:
-    """The head whose PDF approval completed the run."""
+    """The head whose approval of the consolidated Excel stands."""
     last = _current_approval(run)
     return {"role": last.actor_role, "name": last.actor_name} if last else {}
 

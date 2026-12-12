@@ -31,6 +31,17 @@ def _name_key(value) -> str:
     return re.sub(r"[^a-z0-9]", "", str(value).lower())
 
 
+# The HS-metrics tab under any of the names people give it: "BAM QC - HS metrics", "HS Metrics",
+# "HS-Metrices", "HS metrixs", "HS Matrix", "BAM QC HS matrics", ... (a _name_key, so case and
+# punctuation are already ignored): "hs" followed by metric/matric/metrix/matrix spellings.
+_HS_SHEET = re.compile(r"hs(metr|matr)")
+
+
+def is_hs_sheet(key: str) -> bool:
+    """True for a sheet-name key (see _name_key) of the BAM QC - HS metrics tab, however it is spelled."""
+    return bool(_HS_SHEET.search(key))
+
+
 def looks_like_excel(filename: str) -> bool:
     return Path(filename).suffix.lower() in (".xlsx", ".xlsm", ".xls")
 
@@ -186,6 +197,25 @@ def _derived_total_gb(reads, size):
     return f"{round(n * length / 1e9, 2)} GB"
 
 
+def _is_gen_id(v) -> bool:
+    return _name_key(v).startswith("gen")
+
+
+def hs_id_row(rows: list, start: int, label_col: int) -> list:
+    """The row of an HS-metrics sheet holding each column's Sample_ID. Normally the row right above
+    GENOME_SIZE (row `start`); some workbooks put a Gen_ID row in between, so a row of Gen_IDs
+    (GEN_T_2.0.spik_…) is skipped for the row above it."""
+    def ids(i):
+        r = rows[i] if 0 <= i < len(rows) else []
+        return [_cell_value(v) for j, v in enumerate(r) if j != label_col and _cell_value(v) is not None]
+    near = ids(start - 1)
+    if near and sum(_is_gen_id(v) for v in near) > len(near) / 2:
+        above = ids(start - 2)
+        if above and not any(_is_gen_id(v) for v in above) and not any("hsmetrics" in _name_key(v) for v in above):
+            return rows[start - 2]
+    return rows[start - 1]
+
+
 def _find_sheet(wb, predicate):
     name = next((n for n in wb.sheetnames if predicate(_name_key(n))), None)
     return wb[name] if name else None
@@ -238,7 +268,7 @@ def read_sample_metrics(file_path: str) -> dict:
 
         hs: dict = {}
         hs_metrics: list = []
-        ws = _find_sheet(wb, lambda k: k.startswith("hsmetric") or k.startswith("bamqchsmetric"))
+        ws = _find_sheet(wb, is_hs_sheet)
         if ws is None:  # a standalone HS-metrics workbook: sheet may be called anything (e.g. Sheet1)
             for n in wb.sheetnames:
                 if any(_name_key(c) == "genomesize" for r in wb[n].iter_rows(max_row=15, max_col=3, values_only=True) for c in r if c is not None):
@@ -249,7 +279,7 @@ def read_sample_metrics(file_path: str) -> dict:
             start = next((i for i, r in enumerate(rows) if any(_name_key(c) == "genomesize" for c in r[:3] if c is not None)), None)
             if start is not None and start > 0:
                 label_col = next(j for j, c in enumerate(rows[start][:3]) if c is not None and _name_key(c) == "genomesize")
-                ids_row = rows[start - 1]
+                ids_row = hs_id_row(rows, start, label_col)
                 metric_rows = [r for r in rows[start:] if label_col < len(r) and _cell_value(r[label_col]) is not None
                                and _name_key(r[label_col]) not in ("status", "review")]
                 hs_metrics = [str(r[label_col]).strip() for r in metric_rows]

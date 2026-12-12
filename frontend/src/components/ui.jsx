@@ -10,6 +10,7 @@ const ICON_PATHS = {
   download: "M12 4v12M7 11l5 5 5-5M5 20h14",
   bell: "M12 2a5 5 0 0 0-5 5v3.3c0 1.2-2 3.2-2 3.7h14c0-.5-2-2.5-2-3.7V7a5 5 0 0 0-5-5z M9.5 17a2.5 2.5 0 0 0 5 0",
   file: "M7 2.5h6l5 5v14h-12z M13 2.5v5h5 M9.5 12h5 M9.5 15.5h5",
+  folder: "M3 6.5a1.5 1.5 0 0 1 1.5-1.5h4.2l2 2.2h8.8a1.5 1.5 0 0 1 1.5 1.5v9.8a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18.5z",
   clock: "M12 7v5l3 3 M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z",
   search: "M11 19a8 8 0 1 0 0-16 8 8 0 0 0 0 16z M21 21l-4.3-4.3",
   flask: "M9.5 2.5h5 M10.3 2.5v6.2l-5 9.3a2 2 0 0 0 1.8 2.9h9.8a2 2 0 0 0 1.8-2.9l-5-9.3V2.5 M8 15h8",
@@ -118,12 +119,12 @@ export function Alert({ kind = "info", children, onDismiss }) {
   const styles = {
     info: "bg-brand-50 text-brand-900 border-brand-200",
     success: "bg-brand-50 text-brand-900 border-brand-200",
-    error: "bg-accent-200 text-accent-900 border-accent-400",
+    error: "bg-rose-50 text-rose-900 border-rose-200",
     warn: "bg-accent-50 text-accent-900 border-accent-200",
   }[kind];
   return (
-    <div className={`flex items-start gap-2.5 border rounded-lg px-3.5 py-3 text-sm ${styles}`}>
-      <Icon name={kind === "success" ? "check" : kind === "error" ? "x" : "info"} size={16} className="mt-0.5 shrink-0" />
+    <div role={kind === "error" ? "alert" : undefined} className={`flex items-start gap-2.5 border rounded-lg px-3.5 py-3 text-sm ${styles}`}>
+      <Icon name={kind === "success" ? "check" : kind === "error" ? "alertTriangle" : "info"} size={16} className={`mt-0.5 shrink-0 ${kind === "error" ? "text-rose-600" : ""}`} />
       <div className="flex-1">{children}</div>
       {onDismiss && (
         <button onClick={onDismiss} className="opacity-60 hover:opacity-100">

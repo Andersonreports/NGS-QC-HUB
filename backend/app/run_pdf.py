@@ -4,17 +4,17 @@ Recreates the run's results deck that the Primary Team used to assemble by hand:
 
   1. Title
   2. Gender table ........................ Sample-Info sheet of the approved consolidated Excel
-  3. FastQC status checks, Before fastp .. <share>/Before-Fastp/*_R1|R2_fastqc.zip  (summary.txt)
-  4. FastQC status checks, After fastp ... <share>/After-Fastp/*_outfastp_R1|R2_fastqc.zip
+  3. FastQC status checks, Before fastp .. Before folder uploaded by the user, *_R1|R2_fastqc.zip
+  4. FastQC status checks, After fastp ... After folder uploaded by the user, *_outfastp_R1|R2_fastqc.zip
   5. Before/After per-base quality ...... Images/per_base_quality.png of a few randomly picked samples
   6. Fastp comparison .................... Fastp sheet of the approved consolidated Excel
   7. HS Metrics .......................... HS-metrics sheet of the approved consolidated Excel
 
 Only samples that have FastQC output in BOTH folders are reported; the rest are left out and
-listed in the analysis. The share is read where it is; the finished PDF is stored on the run.
+listed in the analysis. Only folders the user uploaded are read (no network share); the
+finished PDF is stored on the run.
 """
 import io
-import os
 import random
 import re
 import zipfile
@@ -29,11 +29,7 @@ from . import consolidated as C
 from . import validation
 from .fastp_scripts import thresholds as FT
 from .sheet_ingest import _cell_value, _find_sheet, _name_key, read_sample_metrics
-from .tenancy import current_org
 
-DEFAULT_SHARE = r"\\192.168.2.37\Team ADVAT"
-BEFORE_DIR = "Before-Fastp"
-AFTER_DIR = "After-Fastp"
 QUALITY_SAMPLES = 4  # samples given Before/After per-base quality pages, picked at random
 
 # FastQC modules in MultiQC's heatmap order (summary.txt name, lower-case -> column title).
@@ -62,11 +58,50 @@ class PdfError(Exception):
     """Something that stops the PDF from being built (shown to the user as is)."""
 
 
-def share_root() -> Path:
-    """Where Before-Fastp / After-Fastp live. FASTQC_SHARE (or <ORG>_FASTQC_SHARE, e.g.
-    CMC_FASTQC_SHARE) overrides the default network share."""
-    org = current_org.get()
-    return Path(os.environ.get(f"{org.upper()}_FASTQC_SHARE") or os.environ.get("FASTQC_SHARE") or DEFAULT_SHARE)
+UPLOADED = "@upload"  # folder spec: the files the user uploaded from their computer for this run
+
+
+def staging_dir(run_number: str, side: str) -> Path:
+    from .config import uploads_dir  # per-org uploads folder
+    safe = re.sub(r"[^A-Za-z0-9_.-]+", "_", run_number)
+    return uploads_dir() / "_auto_pdf" / safe / ("after" if side == "after" else "before")
+
+
+def save_upload(run_number: str, side: str, files: list[tuple[str, bytes]]) -> int:
+    """Replaces the run's uploaded Before/After folder with the FastQC zips among `files`
+    (other files of the chosen folder are ignored). Returns how many were kept."""
+    import shutil
+    d = staging_dir(run_number, side)
+    after = side == "after"
+    right, wrong = {}, {}  # base name -> data; a parent folder may hold both sides' files
+    for name, data in files:
+        base = re.split(r"[\\/]", name)[-1]
+        m = _FASTQC_ZIP.match(base)
+        if not m:
+            continue
+        try:
+            zipfile.ZipFile(io.BytesIO(data)).namelist()
+        except zipfile.BadZipFile as e:
+            raise PdfError(f"{base} is not a readable zip file.") from e
+        trimmed = bool(_OUTFASTP.search(m["stem"]))
+        (right if trimmed == after else wrong).setdefault(base, data)
+    if not right and not wrong:
+        raise PdfError("That folder has no FastQC files (*_R1_fastqc.zip / *_R2_fastqc.zip).")
+    if not right and not after:
+        raise PdfError("That folder holds trimmed FastQC files (*_outfastp_*) — it looks like the "
+                       "After fastp folder. Choose the Before fastp folder here.")
+    # Only one kind: keep it (After output not named *_outfastp is warned about in the analysis).
+    kept = list((right or wrong).items())
+    shutil.rmtree(d, ignore_errors=True)
+    d.mkdir(parents=True, exist_ok=True)
+    for base, data in kept:
+        (d / base).write_bytes(data)
+    return len(kept)
+
+
+def clear_uploads(run_number: str) -> None:
+    import shutil
+    shutil.rmtree(staging_dir(run_number, "before").parent, ignore_errors=True)
 
 
 # --------------------------------------------------------------------------- FastQC folders
@@ -118,9 +153,16 @@ def scan_folder(folder: Path, after: bool, warnings: list[str]) -> dict[str, dic
             continue
         stem = m["stem"]
         trimmed = bool(_OUTFASTP.search(stem))
+        reads = out.setdefault(_name_key(_OUTFASTP.sub("", stem)), {})
+        read = m["read"].upper()
         if trimmed != after:
             wrong_side.append(p.name)
-        out.setdefault(_name_key(_OUTFASTP.sub("", stem)), {})[m["read"].upper()] = p
+            reads.setdefault(read, p)  # a right-side file for the same read wins
+        else:
+            reads[read] = p
+    if wrong_side and len(wrong_side) == sum(len(r) for r in out.values()) and not after:
+        raise PdfError(f"The Before fastp folder ({folder.name}) holds only trimmed FastQC files "
+                       "(*_outfastp_*) — were Before and After swapped?")
     if wrong_side:
         what = "without '_outfastp' (untrimmed?)" if after else "with '_outfastp' (trimmed?)"
         warnings.append(f"{folder.name}: {len(wrong_side)} file(s) {what}, e.g. {wrong_side[0]}")
@@ -171,7 +213,8 @@ def _platform_label(fastp_title, run_number: str) -> tuple[str, str]:
 @dataclass
 class Plan:
     run_number: str
-    share: str
+    before_files: int = 0                                  # samples with FastQC zips in each folder
+    after_files: int = 0
     samples: list[dict] = field(default_factory=list)      # included, in Sample-Info order
     left_out: list[dict] = field(default_factory=list)     # run samples without FastQC files
     unmatched_files: int = 0                               # samples in the folders not in this run
@@ -187,8 +230,8 @@ class Plan:
 
     def summary(self) -> dict:
         return {
-            "share": self.share,
-            "folders": [BEFORE_DIR, AFTER_DIR],
+            "before_samples": self.before_files,
+            "after_samples": self.after_files,
             "included": [{"sample_id": s["sample_id"], "gen_id": s["gen_id"], "sample_name": s["sample_name"]}
                          for s in self.samples],
             "left_out": [{"sample_id": s["sample_id"], "gen_id": s["gen_id"], "sample_name": s["sample_name"],
@@ -216,16 +259,21 @@ def _reads_from_sheet(v) -> int | None:
         return None
 
 
-def analyse(run_number: str, excel_path: str, seed: int | None = None) -> Plan:
-    root = share_root()
-    plan = Plan(run_number=run_number, share=str(root))
-    before_dir, after_dir = root / BEFORE_DIR, root / AFTER_DIR
-    for d in (before_dir, after_dir):
-        try:
-            if not d.is_dir():
-                raise PdfError(f"Folder not found: {d}. Check that the share is reachable from the server.")
-        except OSError as e:
-            raise PdfError(f"Cannot open {d}: {e}") from e
+def analyse(run_number: str, excel_path: str, seed: int | None = None,
+            before: str | None = None, after: str | None = None) -> Plan:
+    """Reads only the Before / After folders the user uploaded for this run. `before` /
+    `after` are kept for API compatibility and must be "@upload" (or omitted)."""
+    for v in (before, after):
+        if v not in (None, UPLOADED):
+            raise PdfError("Upload the Before and After fastp folders from your computer.")
+    plan = Plan(run_number=run_number)
+    dirs = {}
+    for side in ("before", "after"):
+        d = staging_dir(run_number, side)
+        if not d.is_dir() or not any(d.iterdir()):
+            raise PdfError(f"Upload the {side.capitalize()} fastp folder first.")
+        dirs[side] = d
+    before_dir, after_dir = dirs["before"], dirs["after"]
 
     info, fastp_title = _sample_info(excel_path)
     if not info:
@@ -236,6 +284,7 @@ def analyse(run_number: str, excel_path: str, seed: int | None = None) -> Plan:
 
     before_files = scan_folder(before_dir, after=False, warnings=plan.warnings)
     after_files = scan_folder(after_dir, after=True, warnings=plan.warnings)
+    plan.before_files, plan.after_files = len(before_files), len(after_files)
 
     run_keys = set()
     for s in info:
@@ -262,7 +311,7 @@ def analyse(run_number: str, excel_path: str, seed: int | None = None) -> Plan:
     plan.unmatched_files = len((set(before_files) | set(after_files)) - run_keys)
 
     if not plan.samples:
-        raise PdfError(f"None of this run's samples (by Gen_ID) have FastQC files in {before_dir} and {after_dir}. "
+        raise PdfError(f"None of this run's samples (by Gen_ID) have FastQC files in the uploaded folders. "
                        "The folders may hold another run's output.")
 
     # Same data? FastQC read counts must match the Excel's Fastp NUMBER OF READS (R1 + R2).

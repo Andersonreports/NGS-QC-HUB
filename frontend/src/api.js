@@ -163,6 +163,13 @@ function periodQuery(period, fixed = {}) {
   return q ? `?${q}` : "";
 }
 
+// Query string for the auto-PDF endpoints; skips unset values but keeps "" (the share itself).
+function autoPdfQuery(params) {
+  const q = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) if (v !== undefined && v !== null) q.set(k, v);
+  return q.toString();
+}
+
 export const api = {
   login: (username, password, site) =>
     request("/api/auth/login", { method: "POST", json: { username, password, ...(site ? { site } : {}) }, auth: false }),
@@ -214,10 +221,17 @@ export const api = {
   // Step 8-9: Consolidated PDF built automatically from the FastQC folders on the share
   // plus the approved Excel. `seed` keeps the random quality-page picks the same between
   // the analysis, the preview and the submitted PDF.
-  autoPdfAnalyse: (runNumber, seed) =>
-    request(`/api/runs/${encodeURIComponent(runNumber)}/auto-pdf${seed ? `?seed=${seed}` : ""}`),
-  autoPdfPreview: async (runNumber, seed) => {
-    const res = await fetch(`${BASE}/api/runs/${encodeURIComponent(runNumber)}/auto-pdf/preview?seed=${seed}`, {
+  // `folders`: { before, after } — FastQC folders chosen on the share (relative paths).
+  autoPdfAnalyse: (runNumber, seed, folders) =>
+    request(`/api/runs/${encodeURIComponent(runNumber)}/auto-pdf?${autoPdfQuery({ seed, ...folders })}`),
+  // Uploads a Before/After FastQC folder from the user's computer (only the *_fastqc.zip files).
+  autoPdfUploadFolder: (runNumber, side, files) => {
+    const form = new FormData();
+    for (const f of files) form.append("files", f, f.webkitRelativePath || f.name);
+    return request(`/api/runs/${encodeURIComponent(runNumber)}/auto-pdf/upload/${side}`, { method: "POST", form });
+  },
+  autoPdfPreview: async (runNumber, seed, folders) => {
+    const res = await fetch(`${BASE}/api/runs/${encodeURIComponent(runNumber)}/auto-pdf/preview?${autoPdfQuery({ seed, ...folders })}`, {
       headers: authHeaders(),
     });
     if (!res.ok) {
@@ -227,8 +241,8 @@ export const api = {
     }
     return res.blob();
   },
-  autoPdfSubmit: (runNumber, seed, note) =>
-    request(`/api/runs/${encodeURIComponent(runNumber)}/auto-pdf/submit`, { method: "POST", json: { seed, note } }),
+  autoPdfSubmit: (runNumber, seed, note, folders) =>
+    request(`/api/runs/${encodeURIComponent(runNumber)}/auto-pdf/submit`, { method: "POST", json: { seed, note, ...folders } }),
   // Wet Lab's non-blocking review of the document awaiting head approval. Records a
   // note in the run history without advancing the run.
   reviewRun: (runNumber, { note } = {}) => {
@@ -325,6 +339,12 @@ export const api = {
     },
     acceptRaw(run) { return request(`${this.base(run)}/accept-raw`, { method: "POST" }); },
     submit(run) { return request(`${this.base(run)}/submit`, { method: "POST" }); },
+    /** A finished consolidated Excel, read into the builder's stages (nothing is submitted). */
+    importWorkbook(run, file) {
+      const form = new FormData();
+      form.append("file", file);
+      return request(`${this.base(run)}/import`, { method: "POST", form });
+    },
   },
 
   listFiles: (runNumber) =>
