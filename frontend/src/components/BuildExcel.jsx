@@ -124,7 +124,6 @@ function BuildExcelInner({ refreshKey, autoOpenRun, onAutoOpened, onSubmitted, f
         <ConsolidatedBuilder
           runNumber={openRun}
           fs={fs}
-          fsToolbar={toolbar(true)}
           onClose={() => { setOpenRun(null); load(); }}
           onSubmitted={(updated) => { setOpenRun(null); load(); onSubmitted?.(updated); }}
         />

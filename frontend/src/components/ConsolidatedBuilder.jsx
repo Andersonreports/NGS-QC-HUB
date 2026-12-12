@@ -209,7 +209,7 @@ const STEPS = [
   { id: "fastp", n: 4, label: "Sample QC (Fastp)", short: "Fastp", icon: "activity" },
   { id: "checklist", n: 5, label: "Gender Info", icon: "users" },
   { id: "hs_metrics", n: 6, label: "BAM QC - HS metrics", short: "BAM QC - HS", icon: "layers" },
-  { id: "vcf_qc", n: 7, label: "VCF QC", icon: "dna" },
+  { id: "vcf_qc", n: 7, label: "VCF QC", icon: "dna", optional: true },
   { id: "checklist_sheet", n: 8, label: "Checklist", icon: "table" },
   { id: "review", n: 9, label: "Review & submit", short: "Review", icon: "file" },
 ];
@@ -258,71 +258,68 @@ function stepCount(state, id) {
   return n && total ? `${n()}/${total}` : null;
 }
 
-/** Stage timeline: an icon node per stage with its name (and sample count) below, joined by a solid
- *  line where the stage before is done and a dashed one ahead. The current stage carries a halo. */
 /** "done" (green), "partial" (amber: some samples still missing) or "todo" (grey) for one step. */
 function stepStatus(state, s, preDone) {
   const submitted = !state.editable; // the consolidated Excel has been submitted (or the run moved on)
   if (s.wf) return preDone[s.wf] ? "done" : "todo";
   // Checklist and Review & submit are finished only by submitting the consolidated Excel.
   if (s.id === "checklist_sheet" || s.id === "review") return submitted ? "done" : "todo";
-  if (s.id === "vcf_qc") { // optional: done when every sample has data, or once submitted with what it has
+  if (s.id === "vcf_qc") { // optional: done only when every sample has data; some = partial, even once submitted
     const have = (state.vcf || []).filter((r) => r.present).length;
-    return have && (have === (state.vcf || []).length || submitted) ? "done" : have ? "partial" : "todo";
+    return have && have === (state.vcf || []).length ? "done" : have ? "partial" : "todo";
   }
   const st = state.stages[s.id];
   if (st.status === "completed") return st.partial ? "partial" : "done"; // Fastp finished with samples still to come
   return "todo";
 }
 
-// Stage pictures, one per step id (assets/stages/<id>.png).
-const STAGE_IMG = Object.fromEntries(
-  Object.entries(import.meta.glob("../assets/stages/*.png", { eager: true, import: "default" }))
-    .map(([path, url]) => [path.split("/").pop().replace(".png", ""), url]),
-);
-
+/** Stage timeline: a numbered circle per stage (the number matches the stage title, e.g. "7. VCF QC"),
+ *  its name and sample count below. Done = green with a tick, partial = amber ring filled to the share
+ *  of samples that have data, not started = grey; the current stage has a blue ring. */
 function Stepper({ state, step, onStep, preDone = {} }) {
   return (
-    // Its own full-width row under the title, so the ten stages never have to squeeze.
+    // Its own full-width row under the title, so the stages never have to squeeze.
     <nav aria-label="Stages" className="basis-full order-last overflow-x-auto pt-3 border-t border-slate-200/80">
-      <ol className="flex items-start min-w-[40rem] max-w-5xl mx-auto px-1 pt-0.5">
+      <ol className="flex items-start min-w-[40rem] max-w-5xl mx-auto px-1 pt-1">
         {STEPS.map((s, i) => {
           const status = stepStatus(state, s, preDone);
           const done = status === "done";
           const partial = status === "partial";
           const active = step === s.id;
           const count = stepCount(state, s.id);
+          const [have, total] = (count || "").split("/").map(Number);
+          const frac = partial && total ? Math.max(0.06, Math.min(1, have / total)) : 0;
+          const C = 2 * Math.PI * 14; // circumference of the r=14 progress ring
+          const state_ = done ? "done" : partial ? `partly done: ${count || "some samples still missing"}` : "not started";
           return (
             <li key={s.id} className="relative flex-1 flex flex-col items-center">
-              {/* connector to the next stage: solid once this stage is done, dashed ahead */}
+              {/* connector to the next stage: solid green once this stage is done, dashed ahead */}
               {i < STEPS.length - 1 && (
-                <span aria-hidden="true" className={`absolute top-[14px] left-[calc(50%+19px)] right-[calc(-50%+19px)] ${done ? "h-[2px] -mt-px rounded-full bg-teal-700" : "border-t-2 border-dashed border-slate-300"}`} />
+                <span aria-hidden="true" className={`absolute top-[16px] left-[calc(50%+20px)] right-[calc(-50%+20px)] ${done ? "h-[2px] -mt-px rounded-full bg-emerald-600" : "border-t-2 border-dashed border-slate-300"}`} />
               )}
               <button type="button" onClick={() => onStep(s.id)} aria-current={active ? "step" : undefined}
-                title={`${s.n}. ${s.label}${done ? " — done" : partial ? " — partly done (some samples still missing)" : ""}`}
-                className={`group relative grid place-items-center w-7 h-7 rounded-full transition-all duration-300
-                  ${active ? "ring-2 ring-brand-600 ring-offset-1 ring-offset-white scale-110 shadow" : "hover:scale-105"}`}>
-                {STAGE_IMG[s.id] ? (
-                  // Not started yet: shown greyed out until the stage has data.
-                  <img src={STAGE_IMG[s.id]} alt="" draggable={false}
-                    className={`w-7 h-7 object-contain select-none ${active || done || partial ? "" : "grayscale opacity-50 group-hover:opacity-80"}`} />
-                ) : (
-                  <Icon name={s.icon} size={13} className={active ? "text-brand-700" : done ? "text-teal-700" : partial ? "text-amber-600" : "text-slate-400"} />
-                )}
-                {done && (
-                  <span className="absolute -right-0.5 -bottom-0.5 grid place-items-center w-2.5 h-2.5 rounded-full bg-teal-700 text-white ring-[1.5px] ring-white">
-                    <svg viewBox="0 0 20 20" className="w-[6px] h-[6px]" fill="none" stroke="currentColor" strokeWidth="3.5" strokeLinecap="round" strokeLinejoin="round"><path d="M4 10.5l4 4 8-9" /></svg>
-                  </span>
-                )}
+                aria-label={`${s.n}. ${s.label}${s.optional ? " (optional)" : ""}, ${state_}`}
+                title={`${s.n}. ${s.label}${s.optional ? " (optional)" : ""} — ${state_}`}
+                className={`relative grid place-items-center w-8 h-8 rounded-full text-[0.8125rem] font-bold tabular-nums transition-all duration-200
+                  ${active ? "ring-2 ring-brand-600 ring-offset-2 ring-offset-white" : "hover:scale-105"}
+                  ${done ? "bg-emerald-600 text-white" : partial ? "bg-amber-50 text-amber-800" : active ? "bg-brand-50 text-brand-800 border-2 border-brand-600" : "bg-white text-slate-400 border-2 border-slate-300"}`}>
                 {partial && (
-                  <span className="absolute -right-0.5 -bottom-0.5 grid place-items-center w-2.5 h-2.5 rounded-full bg-amber-500 text-white text-[0.5469rem] font-black leading-none ring-[1.5px] ring-white">!</span>
+                  <svg aria-hidden="true" viewBox="0 0 32 32" className="absolute inset-0 w-8 h-8 -rotate-90">
+                    <circle cx="16" cy="16" r="14" fill="none" stroke="#FCD9A8" strokeWidth="3" />
+                    <circle cx="16" cy="16" r="14" fill="none" stroke="#D97706" strokeWidth="3" strokeLinecap="round"
+                      strokeDasharray={`${(frac * C).toFixed(1)} ${C.toFixed(1)}`} />
+                  </svg>
                 )}
+                {done ? (
+                  <svg aria-hidden="true" viewBox="0 0 20 20" className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round"><path d="M4 10.5l4 4 8-9" /></svg>
+                ) : <span className="relative">{s.n}</span>}
               </button>
               <button type="button" tabIndex={-1} onClick={() => onStep(s.id)}
-                className={`mt-1 px-0.5 text-center text-[0.7812rem] leading-tight ${active ? "font-bold text-brand-800" : done ? "font-semibold text-teal-800" : partial ? "font-semibold text-amber-700" : "font-medium text-slate-400"}`}>
-                {/* short name on one line; the full name is in the tooltip. The ring marks the current stage. */}
+                className={`mt-1.5 px-0.5 text-center text-[0.7812rem] leading-tight ${active ? "font-bold text-brand-800" : done ? "font-semibold text-emerald-800" : partial ? "font-semibold text-amber-800" : "font-medium text-slate-500"}`}>
+                {/* short name on one line; the full name is in the tooltip */}
                 <span className="block whitespace-nowrap">{s.short || s.label}</span>
-                {count && <span className={`block mt-px text-[0.7rem] font-normal tabular-nums ${active ? "text-brand-600" : done ? "text-teal-700/80" : "text-slate-400"}`}>{count}</span>}
+                {count && <span className={`block mt-px text-[0.7rem] font-normal tabular-nums ${active ? "text-brand-700" : done ? "text-emerald-700" : partial ? "text-amber-700" : "text-slate-400"}`}>{count}</span>}
+                {s.optional && <span className="mt-0.5 inline-block rounded-full bg-slate-100 px-1.5 text-[0.65rem] font-semibold uppercase tracking-wide text-slate-500">optional</span>}
               </button>
             </li>
           );
@@ -403,6 +400,7 @@ export function ConsolidatedBuilder({ runNumber, onClose, onSubmitted, fs = fals
           <h2 className={`text-lg font-bold text-slate-900`}>Build consolidated Excel <span className={`font-mono text-brand-700`}>· {runNumber}</span></h2>
           {state && <p className={`text-xs truncate text-slate-500`}>{state.standard_al.filename} · {state.standard_al.sample_count} samples</p>}
         </div>
+        {state && !state.editable && <ReopenBanner runNumber={runNumber} setState={setState} setStep={setStep} />}
         {state && <Stepper state={state} step={step} onStep={goTo} preDone={preDone} />}
         {fsToolbar && <div className="shrink-0">{fsToolbar}</div>}
       </header>
@@ -416,9 +414,6 @@ export function ConsolidatedBuilder({ runNumber, onClose, onSubmitted, fs = fals
           <div className={fs ? "flex-1 min-h-0 flex flex-col" : "lg:flex lg:items-stretch lg:min-h-[calc(100vh-15rem)]"}>
             <div className="flex-1 min-w-0 min-h-0 flex flex-col">
               <div className={`flex-1 ${fs ? "min-h-0 overflow-auto" : "p-4 sm:p-6 xl:p-8 bg-white"}`}>
-                {!state.editable && (
-                  <div className="mb-4"><ReopenBanner runNumber={runNumber} setState={setState} setStep={setStep} /></div>
-                )}
                 {gateOpen && (
                   <div className="mb-4"><Alert kind="error" onDismiss={() => setGateMsg(null)}>{gateMsg}</Alert></div>
                 )}
@@ -454,7 +449,8 @@ export function ConsolidatedBuilder({ runNumber, onClose, onSubmitted, fs = fals
   );
 }
 
-/** Shown when the consolidated Excel was already submitted: edit it again and re-submit. */
+/** In the builder header when the consolidated Excel was already submitted: a "Submitted · locked"
+ *  chip and the button to edit it again and re-submit. */
 function ReopenBanner({ runNumber, setState, setStep }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
@@ -473,16 +469,16 @@ function ReopenBanner({ runNumber, setState, setStep }) {
     }
   }
   return (
-    <div className="space-y-2">
-      {error && <Alert kind="error" onDismiss={() => setError(null)}>{error}</Alert>}
-      <div className="flex flex-wrap items-center gap-3 rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-3">
-        <p className="text-sm text-slate-700 flex-1 min-w-[14rem]">
-          This consolidated Excel has been <span className="font-semibold">submitted</span>, so it is locked. You can still edit it and submit it again.
-        </p>
-        <button className="btn-primary" onClick={reopen} disabled={busy}>
-          {busy ? <Spinner /> : <Icon name="notepadPen" size={15} />} Edit &amp; re-submit
-        </button>
-      </div>
+    <div className="flex flex-wrap items-center gap-2">
+      <span title="This consolidated Excel has been submitted, so it is locked. You can still edit it and submit it again."
+        className="inline-flex items-center gap-1.5 rounded-full border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 whitespace-nowrap">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2" /><path d="M8 11V7a4 4 0 0 1 8 0v4" /></svg>
+        Submitted · locked
+      </span>
+      <button className="btn-primary !py-1.5 !px-3 !text-xs" onClick={reopen} disabled={busy}>
+        {busy ? <Spinner /> : <Icon name="notepadPen" size={14} />} Edit &amp; re-submit
+      </button>
+      {error && <span role="alert" className="basis-full text-xs font-semibold text-red-700">{error}</span>}
     </div>
   );
 }
@@ -648,9 +644,55 @@ function StageDownload({ ctl, extra = [] }) {
   );
 }
 
-function StageShell({ title, desc, ctl, children, downloads }) {
-  const [slot, setSlot] = useState(null);
+/** The stage's table full-screen state, for FullTable (Sample Info, Gender, HS metrics). */
+const TableFullContext = createContext(null);
+
+/** ⛶ next to Download: shows the stage's table over the whole window. */
+function FullScreenButton({ onClick }) {
   return (
+    <button type="button" className="btn-ghost !h-7 !w-7 !p-0 grid place-items-center" onClick={onClick} title="View the table full screen" aria-label="View the table full screen">
+      <Icon name="expand" size={14} />
+    </button>
+  );
+}
+
+/** Wraps a stage's table: normally shown in place; in full screen it covers the window with only the
+ *  stage title, `tools` (e.g. Edit) and Exit above it. Esc closes it. */
+function FullTable({ tools, children }) {
+  const ctx = useContext(TableFullContext);
+  const open = !!ctx?.full;
+  useEffect(() => {
+    if (!open) return undefined;
+    const onKey = (e) => e.key === "Escape" && ctx.setFull(false);
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open, ctx]);
+  if (!open) return children;
+  return createPortal(
+    <div className="fixed inset-0 z-[100] bg-white p-4 flex flex-col gap-2" role="dialog" aria-modal="true" aria-label={`${ctx.title} table`}>
+      <div className="flex flex-wrap items-center justify-end gap-2">
+        <span className="mr-auto text-sm font-bold text-slate-800">{ctx.title}</span>
+        {tools}
+        <button type="button" className="btn-ghost !px-2.5 !py-1 !text-xs" onClick={() => ctx.setFull(false)} title="Exit full screen (Esc)">
+          <Icon name="x" size={13} /> Exit full screen
+        </button>
+      </div>
+      <div className="table-full flex-1 min-h-0 flex flex-col">{children}</div>
+    </div>,
+    document.body,
+  );
+}
+
+// `fullScreen`: show the ⛶ (only while the stage shows a table). `full` / `onFull`: a stage that draws its
+// own full-screen view (Fastp) passes its state; the others use FullTable around their table.
+function StageShell({ title, desc, ctl, children, downloads, fullScreen = false, full: fullProp, onFull }) {
+  const [slot, setSlot] = useState(null);
+  const [ownFull, setOwnFull] = useState(false);
+  const full = fullProp ?? ownFull;
+  const setFull = onFull ?? setOwnFull;
+  const fullCtx = useMemo(() => ({ full, setFull, title: title.replace(/^\d+\.\s*/, "") }), [full, setFull, title]);
+  return (
+    <TableFullContext.Provider value={fullCtx}>
     <SummarySlotContext.Provider value={slot}>
     <section className="stage-shell space-y-3">
         <div className="border-b border-slate-200 pb-2 flex flex-wrap items-center justify-between gap-x-6 gap-y-1">
@@ -660,6 +702,7 @@ function StageShell({ title, desc, ctl, children, downloads }) {
           </div>
           <div className="ml-auto flex flex-wrap items-center justify-end gap-x-2.5 gap-y-1">
             <div ref={setSlot} />
+            {fullScreen && <FullScreenButton onClick={() => setFull(true)} />}
             <StageDownload ctl={ctl} extra={downloads} />
           </div>
         </div>
@@ -673,6 +716,7 @@ function StageShell({ title, desc, ctl, children, downloads }) {
       {children}
     </section>
     </SummarySlotContext.Provider>
+    </TableFullContext.Provider>
   );
 }
 
@@ -857,7 +901,7 @@ function useFrozenColumns(columns, initial = []) {
 function FreezePinButton({ on, onClick }) {
   return (
     <button type="button" onClick={onClick} aria-pressed={on} title={on ? "Unfreeze this column" : "Freeze this column"}
-      className={`grid h-5 w-5 place-items-center rounded normal-case transition ${on ? "bg-brand-100 text-brand-700" : "text-slate-400 opacity-50 group-hover/th:opacity-100 focus:opacity-100 hover:bg-slate-200 hover:text-brand-700"}`}>
+      className={`grid h-5 w-5 place-items-center rounded normal-case transition ${on ? "bg-brand-100 text-brand-700" : "text-slate-400 opacity-0 group-hover/th:opacity-100 focus:opacity-100 hover:bg-slate-200 hover:text-brand-700"}`}>
       <Icon name="pushpin" size={12} />
     </button>
   );
@@ -1029,7 +1073,7 @@ function SampleInfoStage({ state, setState, runNumber, continueRef }) {
   ];
 
   return (
-    <StageShell ctl={ctl} title="3. Sample Info">
+    <StageShell ctl={ctl} title="3. Sample Info" fullScreen={hasData || manual || dirty}>
       {!hasData && !manual && !dirty ? (
         <>
           <DropZone title="Upload the sample details file" accept=".xlsx,.xlsm,.csv" busy={ctl.busy === "upload"}
@@ -1067,6 +1111,7 @@ function SampleInfoStage({ state, setState, runNumber, continueRef }) {
               </>
             )}
           </Summary>
+          <FullTable tools={canEdit && <EditToggle editing={editing} onToggle={() => setEditing((v) => !v)} />}>
           <div className="table-scroll border border-slate-200 rounded-lg overflow-auto max-h-[calc(100vh-22rem)] min-h-[16rem]">
             <table className="w-full text-sm">
               <thead className="sticky top-0 z-10 bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
@@ -1107,6 +1152,7 @@ function SampleInfoStage({ state, setState, runNumber, continueRef }) {
               </tbody>
             </table>
           </div>
+          </FullTable>
         </>
       )}
     </StageShell>
@@ -1594,8 +1640,8 @@ function FastpStage({ state, setState, runNumber, continueRef }) {
   const ctl = useStage(state, setState, runNumber, "fastp");
   const [edits, setEdits] = useState({});
   const [manual, setManual] = useState(false);
-  // Filters (one Filter menu in the title row): status tiers, review state, and "Pending" = samples
-  // without all six values (a snapshot, so a row doesn't vanish while its values are typed in).
+  // Filters in the title row: status pills (one tier, or "Pending" = samples without all six values, a
+  // snapshot so a row doesn't vanish while its values are typed in), and the Filter menu for review state.
   const [fStatus, setFStatus] = useState([]);
   const [pendingOnly, setPendingOnly] = useState(null);
   const [query, setQuery] = useState("");
@@ -1744,7 +1790,7 @@ Save and move to the next stage anyway? You can come back to add the remaining H
     </td>
   );
   return (
-    <StageShell ctl={ctl} title="4. Primary QC (Fastp)" downloads={[{
+    <StageShell ctl={ctl} title="4. Primary QC (Fastp)" fullScreen={hasData || manual || dirty} full={full} onFull={setFull} downloads={[{
       label: "Fastp values from HTML (Excel)", hint: "Values read from the uploaded fastp HTML reports",
       disabled: !(state.fastp_html?.files || []).some((f) => f.status === "processed"),
       onClick: () => ctl.run("download", () => downloadFastpHtmlExcel(runNumber)),
@@ -1773,28 +1819,56 @@ Save and move to the next stage anyway? You can come back to add the remaining H
                 className="h-7 w-48 rounded-lg border border-slate-300 bg-white pl-7 pr-2 text-xs text-slate-800 shadow-sm placeholder:text-slate-400 focus:border-brand-400 focus:outline-none focus:ring-2 focus:ring-brand-200" />
             </label>
             {(() => {
+              // Status pills, as on the Gender, HS and VCF stages: click one to show only it, again for all.
               const tiers = state.fastp_thresholds?.config?.tiers || [];
               const count = (fn) => state.fastp.filter(fn).length;
               const pendingIds = state.fastp.filter((r) => !rowReady(r)).map((r) => r.sample_id);
+              const TONE = { green: ["text-emerald-700", "bg-emerald-50 ring-emerald-300"], yellow: ["text-yellow-800", "bg-yellow-50 ring-yellow-300"],
+                red: ["text-rose-700", "bg-rose-50 ring-rose-300"], grey: ["text-slate-600", "bg-slate-100 ring-slate-300"] };
+              const pills = [
+                ...tiers.map((t) => ({ k: t.key, mark: t.pass ? "✓ " : "✗ ", label: t.label.replace(/^(Pass|Fail)\s*–\s*/, "").replace(/ Threshold$/, ""),
+                  full: t.label, tone: TONE[t.color] || TONE.grey, n: count((r) => r.status?.key === t.key) })),
+                { k: "undefined", mark: "", label: "Undefined", full: "Undefined – outside the configured ranges", tone: TONE.grey, n: count((r) => r.status?.key === "undefined"), optional: true },
+                { k: "__pending", mark: "", label: "Pending", full: "Pending – no Fastp values yet", tone: ["text-amber-700", "bg-amber-50 ring-amber-300"], n: pendingIds.length, optional: true },
+              ];
+              const activeKey = pendingOnly ? "__pending" : fStatus.length === 1 ? fStatus[0] : null;
+              const pick = (k) => {
+                if (!k || k === activeKey) { setFStatus([]); setPendingOnly(null); return; }
+                if (k === "__pending") { setFStatus([]); setPendingOnly(new Set(pendingIds)); } else { setPendingOnly(null); setFStatus([k]); }
+              };
               return (
-                <SampleFilterMenu total={state.fastp.length}
-                  toggles={[{ id: "pending", label: "Pending (no Fastp values)", tone: "text-amber-800", count: pendingIds.length, on: !!pendingOnly,
-                    onChange: (on) => setPendingOnly(on ? new Set(pendingIds) : null) }]}
-                  groups={[
-                    { id: "status", label: "Status", value: fStatus, onChange: setFStatus,
-                      options: [...tiers.map((t) => ({ tag: t.key, label: t.label })), { tag: "undefined", label: "Undefined" }]
-                        .map((o) => ({ ...o, count: count((r) => r.status?.key === o.tag) })) },
-                    { id: "review", label: "Review", value: fReview, onChange: setFReview, options: [
-                      { tag: "reviewed", label: "Reviewed (has text)", count: count((r) => !!r.review.trim()) },
-                      { tag: "pending", label: "Not reviewed yet", count: count((r) => !r.review.trim()) },
-                    ] },
-                  ]} />
+                <>
+                  <span className="inline-flex flex-wrap items-center gap-1 text-xs">
+                    <button type="button" onClick={() => pick(null)} aria-pressed={!activeKey} title="Show all samples"
+                      className={`rounded-full px-2 py-0.5 font-semibold tabular-nums whitespace-nowrap transition-colors text-slate-700 ${!activeKey ? "ring-1 ring-inset bg-slate-100 ring-slate-400" : "hover:bg-slate-100"}`}>
+                      All {state.fastp.length}
+                    </button>
+                    {pills.map((p) => {
+                      if (p.optional && p.n === 0 && activeKey !== p.k) return null;
+                      const active = activeKey === p.k;
+                      return (
+                        <span key={p.k} className="inline-flex items-center gap-1">
+                          <span className="text-slate-300">·</span>
+                          <button type="button" onClick={() => pick(p.k)} aria-pressed={active}
+                            title={active ? "Show all samples" : `Show only: ${p.full}`}
+                            className={`rounded-full px-2 py-0.5 font-semibold tabular-nums whitespace-nowrap transition-colors ${p.tone[0]} ${active ? `ring-1 ring-inset ${p.tone[1]}` : "hover:bg-slate-100"} ${p.n === 0 && !active ? "opacity-60" : ""}`}>
+                            {p.mark}{p.n} {p.label}
+                          </button>
+                        </span>
+                      );
+                    })}
+                  </span>
+                  <SampleFilterMenu total={state.fastp.length}
+                    groups={[
+                      { id: "review", label: "Review", value: fReview, onChange: setFReview, options: [
+                        { tag: "reviewed", label: "Reviewed (has text)", count: count((r) => !!r.review.trim()) },
+                        { tag: "pending", label: "Not reviewed yet", count: count((r) => !r.review.trim()) },
+                      ] },
+                    ]} />
+                </>
               );
             })()}
             {canEdit && <EditToggle editing={editing} onToggle={() => setEditing((v) => !v)} />}
-            <button type="button" className="btn-ghost !h-7 !w-7 !p-0 grid place-items-center" onClick={() => setFull(true)} title="View table full screen" aria-label="Full screen">
-              <Icon name="expand" size={14} />
-            </button>
             <input ref={fileInput} type="file" accept=".xlsx,.xlsm" className="hidden"
               onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) ctl.upload(f); }} />
             <MoreMenu small items={[
@@ -1988,7 +2062,7 @@ function ChecklistStage({ state, setState, runNumber, continueRef }) {
   );
 
   return (
-    <StageShell ctl={ctl} title="5. Gender Info">
+    <StageShell ctl={ctl} title="5. Gender Info" fullScreen={(skip || !canEdit) && blocked.length === 0}>
       {blocked.length > 0 && (
         <Alert kind="warn">
           Finish {blocked.map((id) => state.stages[id].title).join(" and ")} first — the checklist is built from {blocked.length > 1 ? "them" : "it"}.
@@ -2082,6 +2156,7 @@ function ChecklistStage({ state, setState, runNumber, continueRef }) {
           </ul>
         </div>
       )}
+      <FullTable>
       <div className="table-scroll border border-slate-200 rounded-lg overflow-auto max-h-[calc(100vh-22rem)] min-h-[16rem]">
         <table className="w-full text-sm">
           <thead className="sticky top-0 z-10 bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
@@ -2140,6 +2215,7 @@ function ChecklistStage({ state, setState, runNumber, continueRef }) {
           </tbody>
         </table>
       </div>
+      </FullTable>
       </>
       )}
     </StageShell>
@@ -2181,7 +2257,7 @@ function HsStage({ state, setState, runNumber, continueRef }) {
   );
 
   return (
-    <StageShell ctl={ctl} title="6. BAM QC - HS metrics">
+    <StageShell ctl={ctl} title="6. BAM QC - HS metrics" fullScreen={mode === null && have > 0}>
       {qcr.dialog}
       {have > 0 && mode === null && !qcr.configured && qcr.bar}
       {mode === "manual" && <HsManual state={state} busy={ctl.busy === "save"} onSave={saveRows} onClose={() => setMode(null)} />}
@@ -2254,10 +2330,15 @@ const HS_CALC = "PCT_TARGET_BASES_0X"; // = 100 - 1X*100, calculated
 
 /** A rule's cutoff in short form, e.g. "≥ 0.95" or "10 – 20" (values as typed in Configure criteria). */
 const RULE_SIGN = { gt: ">", gte: "≥", lt: "<", lte: "≤", eq: "=", neq: "≠" };
+// Large numbers get thousands separators (500000 -> 500,000); decimals stay as typed (0.95).
+const cutoffNum = (v) => {
+  const n = Number(v);
+  return v !== "" && v != null && Number.isFinite(n) && Math.abs(n) >= 1000 ? n.toLocaleString("en-US", { maximumFractionDigits: 6 }) : v;
+};
 function ruleCutoff(r) {
-  if (r.op === "between") return `${r.value} – ${r.value2}`;
-  if (r.op === "outside") return `not ${r.value} – ${r.value2}`;
-  return `${RULE_SIGN[r.op] || r.op} ${r.value}`;
+  if (r.op === "between") return `${cutoffNum(r.value)} – ${cutoffNum(r.value2)}`;
+  if (r.op === "outside") return `not ${cutoffNum(r.value)} – ${cutoffNum(r.value2)}`;
+  return `${RULE_SIGN[r.op] || r.op} ${cutoffNum(r.value)}`;
 }
 
 /** Spreadsheet-style grid: one row per sample, one column per metric. */
@@ -2396,6 +2477,7 @@ function HsManual({ state, qcr, busy, onSave, onClose, embedded, readOnly, filte
           </button>
         )}
       </div>
+      <FullTable>
       <div className="border border-slate-200 rounded-lg overflow-auto max-h-[calc(100vh-24rem)] min-h-[12rem]">
         <table className="min-w-full text-xs border-collapse">
           <thead className="sticky top-0 z-20">
@@ -2452,6 +2534,7 @@ function HsManual({ state, qcr, busy, onSave, onClose, embedded, readOnly, filte
           </tbody>
         </table>
       </div>
+      </FullTable>
     </div>
   );
 }
@@ -2504,7 +2587,7 @@ function VcfQcStage({ state, setState, runNumber, continueRef }) {
     ...(qcr.configured ? [["pass", "✓ ", "Pass", "text-emerald-700", "bg-emerald-50 ring-emerald-300"],
       ["fail", "✗ ", "Fail", "text-rose-700", "bg-rose-50 ring-rose-300"],
       ["incomplete", "", "Incomplete", "text-slate-600", "bg-slate-100 ring-slate-300"]] : []),
-    ["nodata", "", "No data", "text-slate-500", "bg-slate-100 ring-slate-300"],
+    ["nodata", "", "waiting", "text-slate-500", "bg-slate-100 ring-slate-300"],
   ];
   const shownRows = rows.filter((r) => (!show || catOf(r) === show) &&
     (!q || [r.sample_id, r.gen_id].some((x) => String(x ?? "").toLowerCase().includes(q))));
@@ -2582,18 +2665,15 @@ function VcfQcStage({ state, setState, runNumber, continueRef }) {
     <section className="stage-shell space-y-3">
       <div className="border-b border-slate-200 pb-2 flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h3 className="text-lg font-bold text-slate-900 leading-tight">7. VCF QC</h3>
-          {/* One line; the full file rules are in the ⓘ (hover or focus). */}
-          <p className="mt-0.5 flex flex-wrap items-center gap-x-1.5 text-sm text-slate-500">
-            <span className="rounded-full bg-slate-100 px-2 py-0.5 text-xs font-semibold text-slate-600">Optional</span>
-            <span>one <span className="font-mono text-xs">&lt;Gen_ID&gt;_variant_summary_averages.txt</span> per sample, or one combined .tsv / .csv</span>
+          {/* The file rules are in the ⓘ (hover or focus) and in the upload box; "optional" is in the stepper. */}
+          <h3 className="flex items-center gap-2 text-lg font-bold text-slate-900 leading-tight">7. VCF QC
             <span tabIndex={0} role="img" aria-label="File details"
-              title={"Each .txt file is matched to its sample by the Gen_ID in its file name.\nA combined .tsv / .csv needs one row per sample with the columns: sample, total_records, alt_variants, vcf_bytes, bam_bytes.\nSamples without data stay blank."}
+              title={"Upload one <Gen_ID>_variant_summary_averages.txt per sample, or one combined .tsv / .csv.\nEach .txt file is matched to its sample by the Gen_ID in its file name.\nA combined .tsv / .csv needs one row per sample with the columns: sample, total_records, alt_variants, vcf_bytes, bam_bytes.\nSamples without data stay blank."}
               className="grid h-4 w-4 cursor-help place-items-center rounded-full border border-slate-300 text-[0.65rem] font-bold text-slate-400 hover:border-brand-400 hover:text-brand-700 focus:outline-none focus:ring-2 focus:ring-brand-200">i</span>
-          </p>
+          </h3>
         </div>
         <div className="flex flex-wrap items-center justify-end gap-x-2.5 gap-y-1">
-          <span className={`text-xs font-semibold whitespace-nowrap ${allIn ? "text-emerald-700" : "text-slate-700"}`}>{allIn ? "✓ " : ""}{have} of {rows.length} matched</span>
+          <span className={`text-xs font-semibold whitespace-nowrap ${allIn ? "text-emerald-700" : "text-slate-700"}`}>{allIn ? "✓ " : ""}{have} of {rows.length} have VCF data</span>
           <div className="hidden h-1.5 w-20 overflow-hidden rounded-full bg-slate-200/80 sm:block">
             <div className={`h-full ${allIn ? "bg-emerald-500" : "bg-brand-600"}`} style={{ width: `${rows.length ? (have / rows.length) * 100 : 0}%` }} />
           </div>
@@ -2611,7 +2691,7 @@ function VcfQcStage({ state, setState, runNumber, continueRef }) {
                   <span key={k} className="inline-flex items-center gap-1">
                     <span className="text-slate-300">·</span>
                     <button type="button" onClick={() => setShow(active ? null : k)} aria-pressed={active}
-                      title={active ? "Show all samples" : `Show only ${label.toLowerCase()} samples`}
+                      title={active ? "Show all samples" : k === "nodata" ? "Show only the samples still waiting for a VCF file" : `Show only ${label.toLowerCase()} samples`}
                       className={`rounded-full px-2 py-0.5 font-semibold tabular-nums whitespace-nowrap transition-colors ${text} ${active ? `ring-1 ring-inset ${on}` : "hover:bg-slate-100"} ${n === 0 && !active ? "opacity-60" : ""}`}>
                       {mark}{n} {label}
                     </button>
@@ -2633,10 +2713,7 @@ function VcfQcStage({ state, setState, runNumber, continueRef }) {
             { label: "Configure criteria", hint: ruleHint, icon: "notepadPen", onClick: qcr.configure },
             ...(files.length > 0 && !locked && !editing ? [{ label: "Remove all files", icon: "trash", danger: true, onClick: () => remove(null) }] : []),
           ]} />
-          {(have > 0 || editing) && <button type="button" className="grid h-7 w-7 place-items-center rounded-lg border border-slate-300 bg-white text-slate-600 shadow-sm hover:bg-slate-50 hover:text-brand-700"
-            onClick={() => setFull(true)} title="View table full screen" aria-label="View table full screen">
-            <Icon name="expand" size={13} />
-          </button>}
+          {(have > 0 || editing) && <FullScreenButton onClick={() => setFull(true)} />}
           <button type="button" className="btn-ghost !px-2.5 !py-1 !text-xs" disabled={have === 0 || busy === "download"}
             onClick={() => run("download", () => downloadVcfExcel(runNumber))}><Icon name="download" size={13} /> Download</button>
         </div>
@@ -2650,7 +2727,7 @@ function VcfQcStage({ state, setState, runNumber, continueRef }) {
       {files.length === 0 ? (!locked && (
         <div className="max-w-xl mx-auto w-full">
           <DropZone compact multiple accept=".txt,.tsv,.csv" busy={busy === "upload"} title="Upload VCF summary files"
-            hint="Per-sample .txt files, or a combined .tsv / .csv table. Earlier files are kept." onFiles={upload} />
+            hint="One <Gen_ID>_variant_summary_averages.txt per sample, or a combined .tsv / .csv table. Earlier files are kept." onFiles={upload} />
         </div>
       )) : (
         // After the first upload the files fold into one line; it opens by itself while a file needs attention.
@@ -2660,9 +2737,7 @@ function VcfQcStage({ state, setState, runNumber, continueRef }) {
             className="flex cursor-pointer flex-wrap items-center justify-between gap-3 bg-gradient-to-r from-slate-50 to-white px-4 py-2 hover:from-brand-50/60">
             <span className="flex flex-wrap items-center gap-x-2 text-sm">
               <Icon name="file" size={15} className="text-slate-400" />
-              <b className="text-slate-800">{files.length} file{files.length === 1 ? "" : "s"}</b>
-              <span className="text-slate-300">·</span>
-              <span className="text-emerald-700">{fileCount("processed")} matched</span>
+              <b className="text-slate-800">{files.length} file{files.length === 1 ? "" : "s"} uploaded</b>
               {needsLook > 0 && <><span className="text-slate-300">·</span><span className="font-semibold text-amber-700">{needsLook} need{needsLook === 1 ? "s" : ""} a look</span></>}
             </span>
             <span className="flex items-center gap-2" onClick={(e) => e.stopPropagation()}>
@@ -2687,7 +2762,7 @@ function VcfQcStage({ state, setState, runNumber, continueRef }) {
               {!locked && (
                 <div className="max-w-xl mx-auto w-full">
                   <DropZone compact multiple accept=".txt,.tsv,.csv" busy={busy === "upload"} title="Add more VCF summary files"
-                    hint="Per-sample .txt files, or a combined .tsv / .csv table. Earlier files are kept." onFiles={upload} />
+                    hint="One <Gen_ID>_variant_summary_averages.txt per sample, or a combined .tsv / .csv table. Earlier files are kept." onFiles={upload} />
                 </div>
               )}
               <div className="border border-slate-200 rounded-lg overflow-auto max-h-56">
@@ -2719,32 +2794,6 @@ function VcfQcStage({ state, setState, runNumber, continueRef }) {
         </div>
       )}
 
-      {have > 0 && have < rows.length && (() => {
-        // Which samples still have no VCF file, by Gen_ID: the file names to look for.
-        const missing = rows.filter((r) => !r.present);
-        const MAX = 8;
-        return (
-          <div className="flex flex-wrap items-start gap-x-3 gap-y-1 rounded-xl border border-amber-200 bg-amber-50/70 px-4 py-2.5 text-sm">
-            <Icon name="alertTriangle" size={15} className="mt-0.5 shrink-0 text-amber-600" />
-            <div className="min-w-0 flex-1">
-              <span className="font-semibold text-amber-900">No VCF file yet for {missing.length} sample{missing.length === 1 ? "" : "s"}:</span>
-              <span className="ml-1.5 inline-flex flex-wrap gap-1.5 align-middle">
-                {missing.slice(0, MAX).map((r) => (
-                  <span key={r.sample_id} title={r.sample_id}
-                    className={`rounded border px-1.5 py-0.5 font-mono text-xs select-all ${r.gen_id ? "border-amber-200 bg-white text-slate-700" : "border-rose-200 bg-rose-50 text-rose-700"}`}>
-                    {r.gen_id || `${r.sample_id} · no Gen_ID in Sample Info`}
-                  </span>
-                ))}
-                {missing.length > MAX && <span className="text-xs text-amber-800">+{missing.length - MAX} more</span>}
-              </span>
-            </div>
-            {show !== "nodata" && (
-              <button type="button" className="shrink-0 text-xs font-semibold text-amber-800 hover:underline" onClick={() => setShow("nodata")}>Show only these in the table</button>
-            )}
-          </div>
-        );
-      })()}
-
       {have === 0 && !editing && (
         // Nothing uploaded yet: no table of empty rows, just say the stage can be skipped.
         <p className="text-center text-sm text-slate-500">
@@ -2756,7 +2805,7 @@ function VcfQcStage({ state, setState, runNumber, continueRef }) {
         <div className={full ? "fixed inset-0 z-[100] bg-white p-4 flex flex-col gap-2" : "space-y-2"}>
           {full && (
             <div className="flex flex-wrap items-center justify-end gap-2">
-              <span className="mr-auto text-sm font-bold text-slate-800">VCF QC · {have} of {rows.length} samples matched</span>
+              <span className="mr-auto text-sm font-bold text-slate-800">VCF QC · {have} of {rows.length} have VCF data</span>
               {editButtons}
               <button type="button" className="btn-ghost !px-2.5 !py-1 !text-xs" onClick={() => setFull(false)} title="Exit full screen (Esc)">
                 <Icon name="x" size={13} /> Exit full screen
