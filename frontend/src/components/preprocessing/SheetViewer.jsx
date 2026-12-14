@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import * as XLSX from "xlsx";
 import { Icon } from "../ui";
+import { keepExport } from "../../api";
 
 /** Parse a csv/tsv/xlsx/xls File into [{ name, rows: string[][] }]. */
 export async function readSheets(file) {
@@ -121,7 +122,7 @@ function FilterMenu({ options, value, onChange }) {
  * `freezable` adds a pin to each column header that freezes just that column while scrolling sideways;
  *  several columns can be frozen at once (viewing only).
  * `cellOptions(header)` optionally returns the allowed values of a column, edited with a dropdown. */
-export default function SheetViewer({ name, sheets: saved, persisted, saveState, savedAt, onSave, onRemove, removeMessage, columns, cellTone, cellRender, onDownload, cellOptions, rowFilter, freezable }) {
+export default function SheetViewer({ runNumber, name, sheets: saved, persisted, saveState, savedAt, onSave, onRemove, removeMessage, columns, cellTone, cellRender, onDownload, cellOptions, rowFilter, freezable }) {
   const [draft, setDraft] = useState(saved);
   const sheets = draft;
   const edited = draft !== saved;
@@ -206,7 +207,9 @@ export default function SheetViewer({ name, sheets: saved, persisted, saveState,
     if (onDownload) return onDownload(sheets).catch((e) => setErr(e.message || "Could not download."));
     const wb = XLSX.utils.book_new();
     sheets.forEach((s) => XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(s.rows), s.name.slice(0, 31)));
-    XLSX.writeFile(wb, name.replace(/\.(csv|tsv|xls)$/i, "") + (/\.xlsx$/i.test(name) ? "" : ".xlsx"));
+    const fileName = name.replace(/\.(csv|tsv|xls)$/i, "") + (/\.xlsx$/i.test(name) ? "" : ".xlsx");
+    XLSX.writeFile(wb, fileName);
+    keepExport(new Blob([XLSX.write(wb, { bookType: "xlsx", type: "array" })]), fileName, runNumber);
   };
 
   if (!sheet) return <p className="text-xs text-slate-500">No sheet data to show.</p>;

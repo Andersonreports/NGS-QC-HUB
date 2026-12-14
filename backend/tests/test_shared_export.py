@@ -1,6 +1,8 @@
 """Approved documents are copied to the shared drive (NGS_EXPORT_DIR), one folder per run.
 Run from backend/:  .venv/Scripts/python -m unittest discover -s tests -v"""
 import os
+os.environ["NGS_EXPORT_DIR"] = ""  # tests never write to the real shared drive (backend/.env); set before app loads
+import os
 import shutil
 import tempfile
 import unittest
@@ -53,6 +55,47 @@ class CopyApprovedTest(unittest.TestCase):
         f = self.src / "a.xlsx"; f.write_bytes(b"x")
         msg = shared_export.copy_approved(self._run(_att(f, "a_consolidated.xlsx", 1)), "excel_head_review")
         self.assertIn("could not be copied to the shared drive", msg)
+
+
+class SaveExportTest(unittest.TestCase):
+    """Every downloaded file: <share>/<run>/downloads/<file>, or <share>/reports/<file>."""
+    def setUp(self):
+        self.share = Path(tempfile.mkdtemp())
+        os.environ["NGS_EXPORT_DIR"] = str(self.share)
+
+    def tearDown(self):
+        os.environ.pop("NGS_EXPORT_DIR", None)
+        shutil.rmtree(self.share, ignore_errors=True)
+
+    def test_run_file_goes_to_downloads_report_to_reports(self):
+        self.assertIsNone(shared_export.save_export(b"x1", "run135a_checklist.xlsx", "run135a", wait=True))
+        self.assertIsNone(shared_export.save_export(b"m", "Consolidated_December_2026.xlsx", wait=True))
+        self.assertEqual((self.share / "run135a" / "downloads" / "run135a_checklist.xlsx").read_bytes(), b"x1")
+        self.assertEqual((self.share / "reports" / "Consolidated_December_2026.xlsx").read_bytes(), b"m")
+        # A working copy never lands next to (or over) the approved file in <run>/.
+        self.assertFalse((self.share / "run135a" / "run135a_checklist.xlsx").exists())
+
+    def test_same_name_is_replaced(self):
+        shared_export.save_export(b"old", "a.xlsx", "R1", wait=True)
+        shared_export.save_export(b"new", "a.xlsx", "R1", wait=True)
+        self.assertEqual((self.share / "R1" / "downloads" / "a.xlsx").read_bytes(), b"new")
+
+    def test_background_write(self):
+        import threading
+        shared_export.save_export(b"bg", "b.pdf", "R1")
+        for t in threading.enumerate():
+            if t.name == "shared-drive-export":
+                t.join(5)
+        self.assertEqual((self.share / "R1" / "downloads" / "b.pdf").read_bytes(), b"bg")
+
+    def test_unsafe_names_are_cleaned(self):
+        shared_export.save_export(b"x", "../evil:name?.xlsx", "run/1", wait=True)
+        self.assertTrue((self.share / "run_1" / "downloads" / "evil_name_.xlsx").exists())
+
+    def test_not_configured(self):
+        os.environ.pop("NGS_EXPORT_DIR")
+        self.assertIsNone(shared_export.save_export(b"x", "a.xlsx", "R1", wait=True))
+        self.assertEqual(list(self.share.iterdir()), [])
 
 
 class ApprovalCopiesTest(base.ApprovalWorkflowTest):

@@ -94,6 +94,15 @@ export function setActingRole(role) {
 }
 
 /** Authorization + act-as headers for raw fetch() calls (file downloads, previews). */
+/** Keep a file built in the browser on the shared drive, like every other export (the server
+ *  decides where: <run>/downloads/ or reports/). Fire-and-forget: the download never waits for it. */
+export function keepExport(blob, filename, runNumber) {
+  const form = new FormData();
+  form.append("file", blob, filename);
+  if (runNumber) form.append("run_number", runNumber);
+  fetch(`${BASE}/api/exports`, { method: "POST", headers: authHeaders(), body: form }).catch(() => {});
+}
+
 export function authHeaders() {
   const headers = { "X-Org": ORG };
   const token = getToken();
@@ -195,8 +204,10 @@ export const api = {
   },
   ppDelete: (run, wf, name) =>
     request(`/api/preprocessing/${encodeURIComponent(run)}/${wf}/files/${encodeURIComponent(name)}`, { method: "DELETE" }),
-  ppXlsx: async (sheets) => {
-    const res = await fetch(`${BASE}/api/preprocessing/xlsx`, {
+  // `opts.name` / `opts.run`: the download's file name and run, so the server also keeps it on the shared drive.
+  ppXlsx: async (sheets, opts = {}) => {
+    const qs = new URLSearchParams(Object.entries({ name: opts.name, run: opts.run }).filter(([, v]) => v)).toString();
+    const res = await fetch(`${BASE}/api/preprocessing/xlsx${qs ? `?${qs}` : ""}`, {
       method: "POST", headers: { ...authHeaders(), "Content-Type": "application/json" }, body: JSON.stringify({ sheets }),
     });
     if (!res.ok) throw new Error("Could not create the Excel file.");
@@ -286,6 +297,15 @@ export const api = {
   consolidated: {
     base: (run) => `/api/runs/${encodeURIComponent(run)}/consolidated`,
     get(run) { return request(this.base(run)); },
+    // Post-processing → TAT sheet (passed samples only; TAT from the uploaded helper file).
+    tat(run) { return request(`${this.base(run)}/tat`); },
+    uploadTat(run, file) {
+      const form = new FormData();
+      form.append("file", file);
+      return request(`${this.base(run)}/tat/upload`, { method: "POST", form });
+    },
+    removeTat(run) { return request(`${this.base(run)}/tat/upload`, { method: "DELETE" }); },
+    saveTat(run, body) { return request(`${this.base(run)}/tat`, { method: "PUT", json: body }); },
     save(run, stage, rows) { return request(`${this.base(run)}/stages/${stage}`, { method: "PUT", json: { rows } }); },
     upload(run, stage, files) {
       const form = new FormData();
@@ -627,6 +647,44 @@ export async function downloadStageExcel(runNumber, stage, withPrevious) {
   const a = document.createElement("a");
   a.href = url;
   a.download = `${runNumber}_${stage}${withPrevious ? "_with_previous" : ""}.xlsx`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
+
+/** Download the Checklist rows of the samples that passed ("passed") or failed ("failed") Build QC. */
+export async function downloadChecklistSubset(runNumber, which) {
+  const res = await fetch(`${BASE}/api/runs/${encodeURIComponent(runNumber)}/consolidated/${which}/download`, { headers: authHeaders() });
+  if (!res.ok) {
+    let msg = "Could not download the samples.";
+    try { const d = await res.json(); if (typeof d.detail === "string") msg = d.detail; } catch { /* ignore */ }
+    throw new Error(msg);
+  }
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `${runNumber}_${which}_samples.xlsx`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
+
+/** Download a run's TAT sheet (e.g. "SURFSeq - RUN -143B.xlsx"). */
+export async function downloadTatSheet(runNumber) {
+  const res = await fetch(`${BASE}/api/runs/${encodeURIComponent(runNumber)}/consolidated/tat/download`, { headers: authHeaders() });
+  if (!res.ok) {
+    let msg = "Could not download the TAT sheet.";
+    try { const d = await res.json(); if (typeof d.detail === "string") msg = d.detail; } catch { /* ignore */ }
+    throw new Error(msg);
+  }
+  const name = /filename="([^"]+)"/.exec(res.headers.get("Content-Disposition") || "")?.[1] || `${runNumber}_TAT.xlsx`;
+  const url = URL.createObjectURL(await res.blob());
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = name;
   document.body.appendChild(a);
   a.click();
   a.remove();

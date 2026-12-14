@@ -63,7 +63,7 @@ export default function WetLabInput({ runNumber, files, setFiles }) {
           {files.map((f) => (
             <li key={f.id} className="space-y-2">
               {f.sheets ? (
-                <SheetViewer name={f.name} sheets={f.sheets} persisted={f.persisted} saveState={f.saveState} savedAt={f.savedAt} onSave={(sh) => actions.save(f, sh)} onRemove={() => actions.remove(f)} />
+                <SheetViewer runNumber={runNumber} name={f.name} sheets={f.sheets} persisted={f.persisted} saveState={f.saveState} savedAt={f.savedAt} onSave={(sh) => actions.save(f, sh)} onRemove={() => actions.remove(f)} />
               ) : (
                 <ul>
                   <FileItem file={f} onRemove={(id) => setFiles((cur) => cur.filter((x) => x.id !== id))} />

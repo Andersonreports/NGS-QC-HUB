@@ -19,6 +19,7 @@ from sqlalchemy.orm import Session
 from .. import config, models, run_summary
 from ..database import get_db
 from ..deps import get_current_user
+from ..shared_export import save_export  # every exported file is also kept on the shared drive
 
 router = APIRouter(prefix="/api/preprocessing", tags=["preprocessing"])
 
@@ -70,8 +71,10 @@ _BAD = (PatternFill("solid", fgColor="FFC7CE"), Font(bold=True, color="9C0006"))
 
 
 @router.post("/xlsx")
-def to_xlsx(body: XlsxBody, _user: models.User = Depends(get_current_user)):
-    """The viewer's table as .xlsx; md5_status / index_status cells coloured (OK green, anything else red)."""
+def to_xlsx(body: XlsxBody, name: str | None = None, run: str | None = None,
+            _user: models.User = Depends(get_current_user)):
+    """The viewer's table as .xlsx; md5_status / index_status cells coloured (OK green, anything else red).
+    `name` (the download's file name) and `run`: when given, the file is also kept on the shared drive."""
     if sum(len(r) for s in body.sheets for r in s.rows) > MAX_CELLS:
         raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "Sheet is too large to export")
     wb = openpyxl.Workbook()
@@ -90,6 +93,8 @@ def to_xlsx(body: XlsxBody, _user: models.User = Depends(get_current_user)):
                     cell.fill, cell.font = _OK if val.strip().upper() in GOOD else _BAD
     buf = io.BytesIO()
     wb.save(buf)
+    if name:
+        save_export(buf.getvalue(), name, (run or "").strip() or None)
     return Response(buf.getvalue(), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
 
 

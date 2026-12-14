@@ -223,7 +223,8 @@ export default function RunSummary({ runNumber, role, onChanged }) {
     try {
       const head = ["S.No", "Sample_ID", ...GROUPS.flatMap((g) => g.cols.map((c) => `${g.label} ${c.head}`)), "QC_Status", "Status detail", "Reason"];
       const rows = view.map((s) => [String(s.rowNo), s.sample, ...VALUE_COLS.map((c) => (s[c.key] == null ? "" : String(s[c.key]))), s.status.pass === true ? "PASS" : s.status.pass === false ? "FAIL" : "UNDEFINED", s.status.label, s.reason]);
-      const blob = await api.ppXlsx([{ name: "Run summary", rows: [head, ...rows] }]);
+      const blob = await api.ppXlsx([{ name: "Run summary", rows: [head, ...rows] }],
+        { name: `${runNumber}_preprocessing_run_summary.xlsx`, run: runNumber });
       const a = document.createElement("a");
       a.href = URL.createObjectURL(blob);
       a.download = `${runNumber}_preprocessing_run_summary.xlsx`;

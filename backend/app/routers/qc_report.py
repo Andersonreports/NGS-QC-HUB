@@ -22,6 +22,7 @@ from .. import models
 from ..database import get_db
 from ..deps import require_role
 from ..workflow import STAGE_BY_ID, STAGE_INDEX, LEGACY_STAGE_ALIAS
+from ..shared_export import save_export  # every exported file is also kept on the shared drive
 from .dashboard import _approved_run_numbers
 
 router = APIRouter(prefix="/api/qc-report", tags=["qc-report"])
@@ -507,6 +508,7 @@ def download_qc_report_pdf(
 
     pdf = _build_pdf(sections, payload.columns, user.full_name)
     filename = f"QC_Report_{datetime.now().strftime('%Y-%m-%d')}.pdf"
+    save_export(pdf, filename, runs[0].run_number if len(runs) == 1 else None)
     return Response(
         pdf, media_type="application/pdf",
         headers={"Content-Disposition": f'attachment; filename="{filename}"'},

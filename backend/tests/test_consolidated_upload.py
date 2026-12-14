@@ -3,6 +3,8 @@ analysis, same Review & submit) instead of skipping them.
 
 Run from backend/:  .venv/Scripts/python -m unittest discover -s tests -v
 """
+import os
+os.environ["NGS_EXPORT_DIR"] = ""  # tests never write to the real shared drive (backend/.env); set before app loads
 import asyncio
 import io
 import json

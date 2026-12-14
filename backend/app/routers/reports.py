@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 from .. import models, schemas
 from ..database import get_db
 from ..deps import get_current_user, require_role
+from ..shared_export import save_export  # every exported file is also kept on the shared drive
 
 router = APIRouter(prefix="/api/reports", tags=["reports"])
 
@@ -298,6 +299,7 @@ def monthly_report_export(
     wb.save(buf)
     buf.seek(0)
     filename = f"Consolidated_{datetime(year, month, 1).strftime('%B_%Y')}.xlsx"
+    save_export(buf.getvalue(), filename)
     return StreamingResponse(
         buf,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",

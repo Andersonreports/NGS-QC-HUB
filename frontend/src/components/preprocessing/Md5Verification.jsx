@@ -211,7 +211,7 @@ function IssueList({ issues, runNumber, mode, file, builder, actions, quietOk })
       const keep = new Set(issues.filter((x) => x.at[0] === si).map((x) => x.at[1]));
       return { ...sh, rows: [sh.rows[h], ...sh.rows.filter((_, ri) => keep.has(ri))] };
     }).filter((sh) => sh.rows.length > 1);
-    await downloadColoured(`${runNumber}_${what}_failed_samples`, sheets);
+    await downloadColoured(`${runNumber}_${what}_failed_samples`, sheets, runNumber);
   });
 
   // Deletes report rows (every row of a removed sample, or one unmatched row) and saves the report.
@@ -348,11 +348,12 @@ const STATUS_OPTIONS = ["OK", "FAIL", "MISMATCH"];
 const statusOptions = (header) => (["md5status", "indexstatus"].includes(colKey(header)) ? STATUS_OPTIONS : null);
 
 // The server builds the .xlsx so the status colours are kept in the downloaded file.
-async function downloadColoured(name, sheets) {
-  const url = URL.createObjectURL(await api.ppXlsx(sheets));
+async function downloadColoured(name, sheets, runNumber) {
+  const fileName = name.replace(/\.(csv|tsv|txt|md5|xls|xlsx)$/i, "") + ".xlsx";
+  const url = URL.createObjectURL(await api.ppXlsx(sheets, { name: fileName, run: runNumber }));
   const a = document.createElement("a");
   a.href = url;
-  a.download = name.replace(/\.(csv|tsv|txt|md5|xls|xlsx)$/i, "") + ".xlsx";
+  a.download = fileName;
   document.body.appendChild(a);
   a.click();
   a.remove();
@@ -427,7 +428,7 @@ export default function Md5Verification({ runNumber, files, setFiles, mode, buil
             <li key={f.id} className="space-y-2">
               {f.sheets && <IssueList issues={findIssues(f.sheets, mode)} runNumber={runNumber} mode={mode} file={f} builder={builder} actions={actions} quietOk={!!m} />}
               {f.sheets ? (
-                <SheetViewer name={f.name} sheets={notesLast(f.sheets)} persisted={f.persisted} saveState={f.saveState} savedAt={f.savedAt} columns={columns} cellTone={statusTone} cellRender={statusPill} cellOptions={statusOptions} onDownload={(sh) => downloadColoured(f.name, sh)} onSave={(sh) => actions.save(f, sh)} onRemove={canUpload ? () => removeReport(f) : undefined} removeMessage={removeMessage(f)} rowFilter={m ? statusFilter(mode) : undefined} freezable={!!m} />
+                <SheetViewer name={f.name} sheets={notesLast(f.sheets)} persisted={f.persisted} saveState={f.saveState} savedAt={f.savedAt} columns={columns} cellTone={statusTone} cellRender={statusPill} cellOptions={statusOptions} onDownload={(sh) => downloadColoured(f.name, sh, runNumber)} onSave={(sh) => actions.save(f, sh)} onRemove={canUpload ? () => removeReport(f) : undefined} removeMessage={removeMessage(f)} rowFilter={m ? statusFilter(mode) : undefined} freezable={!!m} />
               ) : (
                 <ul>
                   <FileItem file={f} onRemove={(id) => setFiles((cur) => cur.filter((x) => x.id !== id))} />

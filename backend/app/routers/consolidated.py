@@ -26,12 +26,14 @@ from starlette.datastructures import Headers
 from .. import consolidated as C
 from .. import models
 from .. import qc_rules as QR
-from ..config import MAX_UPLOAD_BYTES, uploads_dir
+from .. import tat_sheet as TS
+from ..config import MAX_UPLOAD_BYTES, uploads_dir, POST_PASSED_ONLY
 from ..database import get_db
 from ..deps import get_current_user, require_role
 from ..fastp_scripts import ANALYSES as FASTP_ANALYSES, SCRIPTS as FASTP_SCRIPTS
 from ..fastp_scripts import thresholds as FT
 from ..workflow import STAGE_INDEX
+from ..shared_export import save_export  # every exported file is also kept on the shared drive
 from . import runs as runs_router
 
 router = APIRouter(prefix="/api/runs/{run_number}/consolidated", tags=["consolidated"])
@@ -122,6 +124,7 @@ def _data(d: models.ConsolidatedDraft) -> dict:
     data.setdefault("vcf", {})  # {sample_id: {total_records, alt_variants, merged_vcf_mb, deduped_bam_gb}} — optional stage
     data.setdefault("vcf_files", {})  # {file name: {name, sha, genid, status, sample_id, message, values, samples, ...}}
     data.setdefault("gender_snapshots", {})  # {sample_id: {sry, amely}} IGV picture names from the gender file (app only)
+    data.setdefault("tat_sheet", {})  # Post-processing TAT sheet: {file, by, at, stats, run_no, rows: {ANDERSON ID: ...}, notes: {sample_id: {remarks, couple_id}}}
     data.setdefault("removed", {})  # {sample_id: {reason, by, at}} — taken out of the run (e.g. failed MD5sum)
     return data
 
@@ -305,6 +308,7 @@ def _state(run: models.Run, d: models.ConsolidatedDraft) -> dict:
         "checklist_columns": ["S.No", "Anderson_ID", "Sample_Name", "Test", "TAT", "Gen_ID", "Gender_TRF", "Gender_IGV",
                               "Before Data", "After Data", "Q30", "1X", "20X", "ITDose status", "Repeat Expansion", "Status", "Review"],
         "checklist_failed": _checklist_failed_cells(ordered, data, fp_cfg, hs_cfg),
+        "post_passed_only": POST_PASSED_ONLY,  # Post-processing shows only PASS samples (config.POST_PASSED_ONLY)
         "status_override": {s["sample_id"]: data["status_override"][s["sample_id"]]
                             for s in ordered if s["sample_id"] in data["status_override"]},
         "checklist": [{"sample_id": s["sample_id"], "values": row}
@@ -802,8 +806,10 @@ def download_fastp_html(run_number: str, db: Session = Depends(get_db), user: mo
         ws.column_dimensions[col].width = w
     buf = io.BytesIO()
     wb.save(buf)
+    name = f"{run.run_number}_Fastp_QC_Total_Data.xlsx"
+    save_export(buf.getvalue(), name, run.run_number)
     return Response(buf.getvalue(), media_type=XLSX_TYPE,
-                    headers={"Content-Disposition": f'attachment; filename="{run.run_number}_Fastp_QC_Total_Data.xlsx"'})
+                    headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
 
 # ---- VCF QC: one "<Gen_ID>_variant_summary_averages.txt" per sample (optional stage, never blocks submit) ----
@@ -987,6 +993,7 @@ def download_vcf(run_number: str, db: Session = Depends(get_db), user: models.Us
         d.standard_al_path, ordered, data["sample_info"], data["fastp"], data["hs"], data["tat"],
         al.get("run_label"), al.get("platform"), run.run_number, only_sheets=["VCF QC"], vcf=data["vcf"],
         vcf_qc=vcf_qc)
+    save_export(xlsx, f"{run.run_number}_VCF_QC.xlsx", run.run_number)
     return Response(xlsx, media_type=XLSX_TYPE,
                     headers={"Content-Disposition": f'attachment; filename="{run.run_number}_VCF_QC.xlsx"'})
 
@@ -1304,6 +1311,7 @@ def preview(run_number: str, db: Session = Depends(get_db), user: models.User = 
 def download(run_number: str, db: Session = Depends(get_db), user: models.User = Depends(readers)):
     run = _run(db, run_number)
     xlsx, _ = _generate(run, _draft(db, run))
+    save_export(xlsx, f"{run.run_number}_consolidated.xlsx", run.run_number)
     return Response(xlsx, media_type=XLSX_TYPE,
                     headers={"Content-Disposition": f'attachment; filename="{run.run_number}_consolidated.xlsx"'})
 
@@ -1325,6 +1333,16 @@ def download_stage(run_number: str, stage: str, with_previous: bool = False,
     if not _has_data(stage, data):
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "There is no data in this stage yet")
     stages = C.STAGE_IDS[: C.STAGE_IDS.index(stage) + 1] if with_previous else [stage]
+    xlsx = _partial_workbook(run, d, [_STAGE_SHEETS[x] for x in stages])
+    suffix = f"{stage}_with_previous" if with_previous else stage
+    save_export(xlsx, f"{run.run_number}_{suffix}.xlsx", run.run_number)
+    return Response(xlsx, media_type=XLSX_TYPE,
+                    headers={"Content-Disposition": f'attachment; filename="{run.run_number}_{suffix}.xlsx"'})
+
+
+def _partial_workbook(run: models.Run, d: models.ConsolidatedDraft, sheets: list[str]) -> bytes:
+    """Some sheets of the consolidated workbook as the data stands now (no completion required)."""
+    al, data = _samples(d), _data(d)
     ordered = C.ordered_samples(al["samples"], data["sample_info"])
     fp_analysis = data.get("fastp_analysis") or "exome"
     fp_cfg = FT.load(fp_analysis)
@@ -1339,14 +1357,207 @@ def download_stage(run_number: str, stage: str, with_previous: bool = False,
     xlsx, _, _ = C.build_workbook(
         d.standard_al_path, ordered, data["sample_info"], data["fastp"], data["hs"], data["tat"],
         al.get("run_label"), al.get("platform"), run.run_number,
-        only_sheets=[_STAGE_SHEETS[x] for x in stages], review=data["review"], vcf=data["vcf"],
+        only_sheets=sheets, review=data["review"], vcf=data["vcf"],
         fastp_status=fastp_status, fastp_reason=fastp_reason, fastp_review=data["fastp_review"],
         hs_notes=data["hs_notes"], hs_qc=hs_qc, vcf_qc=vcf_qc, hs_rules=bool(hs_cfg), vcf_rules=bool(vcf_cfg),
         status_override=data["status_override"],
     )
-    suffix = f"{stage}_with_previous" if with_previous else stage
-    return Response(xlsx, media_type=XLSX_TYPE,
-                    headers={"Content-Disposition": f'attachment; filename="{run.run_number}_{suffix}.xlsx"'})
+    return xlsx
+
+
+def _checklist_subset(db: Session, run_number: str, failed: bool) -> Response:
+    """The Checklist rows of the samples that passed (or failed) Build QC, as Excel: Status PASS / FAIL
+    after any Status set by hand. Only PASS samples go on to Post-processing; the failed ones (with
+    their reasons in Status) are listed and downloaded separately."""
+    run = _run(db, run_number)
+    wb = openpyxl.load_workbook(io.BytesIO(_partial_workbook(run, _draft(db, run), ["Checklist"])))
+    ws = wb["Checklist"]
+    head = [str(c.value or "").strip() for c in ws[1]]
+    if "Status" not in head:
+        raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, "The Checklist sheet has no Status column")
+    col = head.index("Status") + 1
+    for r in range(ws.max_row, 1, -1):  # bottom-up, so deleting a row never shifts one still to check
+        is_fail = str(ws.cell(r, col).value or "").strip().upper().startswith("FAIL")
+        is_pass = str(ws.cell(r, col).value or "").strip().upper().startswith("PASS")
+        if not (is_fail if failed else is_pass):
+            ws.delete_rows(r)
+    if ws.max_row < 2:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST,
+                            "No samples failed Build QC in this run" if failed else "No samples passed Build QC in this run")
+    ws.title = "Failed samples" if failed else "Passed samples"
+    ws.freeze_panes = "A2"
+    buf = io.BytesIO()
+    wb.save(buf)
+    name = f"{run.run_number}_{'failed' if failed else 'passed'}_samples.xlsx"
+    save_export(buf.getvalue(), name, run.run_number)
+    return Response(buf.getvalue(), media_type=XLSX_TYPE,
+                    headers={"Content-Disposition": f'attachment; filename="{name}"'})
+
+
+@router.get("/failed/download")
+def download_failed(run_number: str, db: Session = Depends(get_db), user: models.User = Depends(readers)):
+    """Samples that failed Build QC, with the reasons (Post-processing → Checklist → Failed samples)."""
+    return _checklist_subset(db, run_number, failed=True)
+
+
+@router.get("/passed/download")
+def download_passed(run_number: str, db: Session = Depends(get_db), user: models.User = Depends(readers)):
+    """Samples that passed Build QC: the ones that go on to Post-processing."""
+    return _checklist_subset(db, run_number, failed=False)
+
+
+# --------------------------------------------------------------------------- Post-processing: TAT sheet
+
+def _checklist_statuses(d: models.ConsolidatedDraft) -> dict:
+    """{sample_id: Checklist Status}: "PASS" or "FAIL – <stages>", a Status set by hand winning —
+    the same result as the Checklist sheet's Status column."""
+    al, data = _samples(d), _data(d)
+    ordered = C.ordered_samples(al["samples"], data["sample_info"])
+    fp_cfg = FT.load(data.get("fastp_analysis") or "exome")
+    hs_cfg, vcf_cfg = QR.load("hs_metrics"), QR.load("vcf_qc")
+    out = {}
+    for s in ordered:
+        sid = s["sample_id"]
+        manual = data["status_override"].get(sid)
+        if manual in ("PASS", "FAIL"):
+            out[sid] = manual
+            continue
+        v = data["sample_info"].get(sid) or {}
+        out[sid] = C.checklist_status(
+            FT.evaluate(fp_cfg, (data["fastp"].get(sid) or {}).get("after") or {}),
+            QR.evaluate(hs_cfg, data["hs"].get(sid)), bool(hs_cfg), bool(data["hs"].get(sid)),
+            (data["hs_notes"].get(sid) or {}).get("status"), QR.evaluate(vcf_cfg, data["vcf"].get(sid)), bool(vcf_cfg),
+            bool(data["vcf"].get(sid)), v.get("gender_trf"), v.get("gender_igv"))
+    return out
+
+
+def _tat_view(run: models.Run, d: models.ConsolidatedDraft) -> dict:
+    """The TAT sheet of a run: one row per sample that passed Build QC (only those go on to
+    Post-processing), TAT from the uploaded helper file, Remarks / Couple-ID typed in the app."""
+    al, data = _samples(d), _data(d)
+    ts = data["tat_sheet"]
+    run_no = ts.get("run_no") or TS.default_run_no(al.get("platform"), al.get("run_label"), run.run_number)
+    statuses = _checklist_statuses(d)
+    found, notes = ts.get("rows") or {}, ts.get("notes") or {}
+    rows, failed = [], []
+    for s in C.ordered_samples(al["samples"], data["sample_info"]):
+        sid = s["sample_id"]
+        if POST_PASSED_ONLY and not str(statuses.get(sid, "")).upper().startswith("PASS"):
+            failed.append({"sample_id": sid, "anderson_id": s["anderson_id"], "sample_name": s["sample_name"],
+                           "status": statuses.get(sid)})
+            continue
+        v = data["sample_info"].get(sid) or {}
+        hit = found.get(str(s["anderson_id"] or "").strip().upper())
+        n = notes.get(sid) or {}
+        rows.append({
+            "sample_id": sid, "sample_name": s["sample_name"], "anderson_id": s["anderson_id"],
+            "gen_id": v.get("gen_id"), "test": v.get("test"), "client": v.get("client"),
+            "tat": (hit or {}).get("tat") or "", "tat_raw": (hit or {}).get("tat_raw") or "",
+            "received": (hit or {}).get("received") or "", "category": (hit or {}).get("category") or "",
+            "in_file": hit is not None, "conflict": (hit or {}).get("conflict") or [],
+            "remarks": n.get("remarks") or "", "couple_id": n.get("couple_id") or "",
+        })
+    return {
+        "run_number": run.run_number, "run_no": run_no, "rows": rows, "failed": failed,
+        "passed_only": POST_PASSED_ONLY,
+        "file": {k: ts.get(k) for k in ("name", "by", "at", "stats")} if ts.get("name") else None,
+    }
+
+
+@router.get("/tat")
+def get_tat(run_number: str, db: Session = Depends(get_db), user: models.User = Depends(readers)):
+    run = _run(db, run_number)
+    return _tat_view(run, _draft(db, run))
+
+
+@router.post("/tat/upload")
+async def upload_tat(run_number: str, file: UploadFile = File(...), db: Session = Depends(get_db),
+                     user: models.User = Depends(readers)):
+    """The Genome analyst project's TAT helper (TSV / CSV / Excel). It lists samples of many runs:
+    only this run's samples are kept (matched on Anderson ID); the rest is counted, not stored."""
+    run = _run(db, run_number)
+    d = _draft(db, run)
+    raw = await _read_upload(file)
+    wanted = {str(s["anderson_id"] or "").strip().upper() for s in _samples(d)["samples"] if s.get("anderson_id")}
+    try:
+        res = TS.parse(raw, file.filename or "", wanted)
+    except TS.TatFileError as e:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(e))
+    data = _data(d)
+    ts = data["tat_sheet"]
+    ts.update(name=file.filename, by=user.full_name, at=datetime.utcnow().isoformat(timespec="seconds"),
+              stats=res["stats"], rows=res["rows"])
+    _save(db, d, data, user)
+    return _tat_view(run, d)
+
+
+@router.delete("/tat/upload")
+def remove_tat_file(run_number: str, db: Session = Depends(get_db), user: models.User = Depends(readers)):
+    """Remove the uploaded TAT helper file (its TATs go with it). Run_No and the typed
+    Remarks / Couple-ID stay, so a new upload picks up where the sheet was."""
+    run = _run(db, run_number)
+    d = _draft(db, run)
+    data = _data(d)
+    ts = data["tat_sheet"]
+    if not ts.get("name"):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "No TAT file has been uploaded for this run")
+    for k in ("name", "by", "at", "stats", "rows"):
+        ts.pop(k, None)
+    _save(db, d, data, user)
+    return _tat_view(run, d)
+
+
+class TatSheetBody(BaseModel):
+    run_no: Optional[str] = None
+    rows: List[dict] = []  # {sample_id, remarks?, couple_id?}
+
+
+@router.put("/tat")
+def save_tat(run_number: str, body: TatSheetBody, db: Session = Depends(get_db), user: models.User = Depends(readers)):
+    """Run_No and each sample's Remarks / Couple-ID (typed in the app; not in the helper file)."""
+    run = _run(db, run_number)
+    d = _draft(db, run)
+    data = _data(d)
+    ts = data["tat_sheet"]
+    if body.run_no is not None:
+        v = body.run_no.strip()
+        if len(v) > 100:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, "Run_No is limited to 100 characters")
+        ts["run_no"] = v or None
+    ids = {s["sample_id"] for s in _samples(d)["samples"]}
+    notes = ts.setdefault("notes", {})
+    for row in body.rows:
+        sid = row.get("sample_id")
+        if sid not in ids:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, f"Unknown sample '{sid}'")
+        n = notes.setdefault(sid, {})
+        for field, limit in (("remarks", 500), ("couple_id", 50)):
+            if field in row:
+                t = str(row.get(field) or "").strip()
+                if len(t) > limit:
+                    raise HTTPException(status.HTTP_400_BAD_REQUEST, f"{field} is limited to {limit} characters")
+                if t:
+                    n[field] = t
+                else:
+                    n.pop(field, None)
+        if not n:
+            notes.pop(sid, None)
+    _save(db, d, data, user)
+    return _tat_view(run, d)
+
+
+@router.get("/tat/download")
+def download_tat(run_number: str, db: Session = Depends(get_db), user: models.User = Depends(readers)):
+    """The TAT sheet as Excel, e.g. 'SURFSeq - RUN -143B.xlsx' (also kept on the shared drive)."""
+    run = _run(db, run_number)
+    view = _tat_view(run, _draft(db, run))
+    if not view["rows"]:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "No samples have passed Build QC in this run yet")
+    xlsx = TS.workbook([[view["run_no"], r["received"], r["sample_name"], r["anderson_id"], r["gen_id"], r["test"], r["client"],
+                         r["tat"], r["remarks"], r["couple_id"]] for r in view["rows"]])
+    name = re.sub(r'[\\/:*?"<>|]+', "_", view["run_no"]).strip() + ".xlsx"
+    save_export(xlsx, name, run.run_number)
+    return Response(xlsx, media_type=XLSX_TYPE, headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
 
 @router.post("/reopen")

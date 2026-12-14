@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { api, downloadSampleReport } from "../api";
+import { api, downloadSampleReport, keepExport } from "../api";
 import { Alert, ClientChip, SampleTypeChips, sampleTypeCell, GenderChip, Icon, Spinner } from "./ui";
 
 const QC_OPTIONS = ["Pass", "Fail"];
@@ -996,7 +996,9 @@ export default function SamplePreview({ runNumber, role, onDownload }) {
       ]
         .filter(Boolean)
         .join("_");
-      XLSX.writeFile(wb, `${runNumber}_Samples${tag ? `_${tag}` : ""}.xlsx`);
+      const fileName = `${runNumber}_Samples${tag ? `_${tag}` : ""}.xlsx`;
+      XLSX.writeFile(wb, fileName);
+      keepExport(new Blob([XLSX.write(wb, { bookType: "xlsx", type: "array" })]), fileName, runNumber);
     } catch (e) {
       setSaveError(`Could not export: ${e.message}`);
     }

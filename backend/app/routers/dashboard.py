@@ -25,6 +25,7 @@ from ..config import uploads_dir
 from ..database import get_db
 from ..deps import get_current_user
 from ..workflow import is_document_approved
+from ..shared_export import save_export  # every exported file is also kept on the shared drive
 
 router = APIRouter(prefix="/api/dashboard", tags=["dashboard"])
 
@@ -619,8 +620,10 @@ def export_total_work_done(
             f"Unsupported format. Supported: {', '.join(sorted(EXPORT_FORMATS))}",
         )
     filename = f"Total_Work_Done_{datetime.now().strftime('%Y-%m-%d')}.pdf"
+    pdf = _build_pdf(_compute(db, year, month, (run or "").strip() or None))
+    save_export(pdf, filename, (run or "").strip() or None)
     return Response(
-        _build_pdf(_compute(db, year, month, (run or "").strip() or None)),
+        pdf,
         media_type="application/pdf",
         headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
@@ -727,10 +730,10 @@ def export_total_work_done_samples(
     items = [i for i in items if _item_matches(i, q)]
     safe = re.sub(r"[^A-Za-z0-9]+", "_", label).strip("_")
     filename = f"{safe}_{datetime.now().strftime('%Y-%m-%d')}.pdf"
+    pdf = _build_sample_list_pdf(label, items, " ".join(x for x in (run, _period_label(year, month)) if x), q)
+    save_export(pdf, filename, run)
     return Response(
-        _build_sample_list_pdf(
-            label, items, " ".join(x for x in (run, _period_label(year, month)) if x), q,
-        ),
+        pdf,
         media_type="application/pdf",
         headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )

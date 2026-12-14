@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { api, downloadFastpHtmlExcel, downloadGeneratedConsolidated, downloadStageExcel, downloadStandardAl, downloadVcfExcel } from "../api";
+import { api, downloadChecklistSubset, downloadFastpHtmlExcel, downloadGeneratedConsolidated, downloadStageExcel, downloadStandardAl, downloadVcfExcel } from "../api";
 import { Alert, ClientChip, SampleTypeChips, sampleTypeCell, GenderChip, Icon, Spinner, formatDateTime } from "./ui";
 import { TestTag } from "./SamplePreview";
 import { BuildNavContext } from "../buildNav";
@@ -2982,10 +2982,16 @@ function ChecklistSheetView({ sheet, state, setState, runNumber, editing, onDone
   const G = { trf: head.indexOf("Gender_TRF"), igv: head.indexOf("Gender_IGV") };
   const mergeGender = G.trf >= 0 && G.igv >= 0; // website only: one "Gender TRF / IGV" column
   const findCols = ["Anderson_ID", "Sample_Name", "Gen_ID"].map((n) => head.indexOf(n)).filter((i) => i >= 0);
-  const body = sheet.rows.map((row, r) => ({ row, r })).slice(headRows).filter(({ row }) => A < 0 || String(row[A] ?? "").trim());
   const sidOf = (row) => (A >= 0 ? bySample[String(row[A])] ?? null : null);
   const parsed = (row) => parseChecklistStatus(row[S]);
   const statusOf = (row) => parsed(row).key || "";
+  const allBody = sheet.rows.map((row, r) => ({ row, r })).slice(headRows).filter(({ row }) => A < 0 || String(row[A] ?? "").trim());
+  // Post-processing: only the samples that passed Build QC go on; the others are listed separately below.
+  // While editing, every sample is in the table, so a failed one can be set to PASS by hand.
+  // The rule can be switched off on the server (config.POST_PASSED_ONLY) while testing with incomplete runs.
+  const passedOnly = postEdit && !editing && !!state.post_passed_only;
+  const body = passedOnly ? allBody.filter(({ row }) => statusOf(row) === "PASS") : allBody;
+  const failedBody = passedOnly ? allBody.filter(({ row }) => statusOf(row) !== "PASS") : [];
   const mismatch = (row) => mergeGender && genderMismatch(row[G.trf], row[G.igv]);
   const TESTS = {
     all: () => true,
@@ -3249,7 +3255,8 @@ function ChecklistSheetView({ sheet, state, setState, runNumber, editing, onDone
     ["missing", "Data missing", "border-slate-300 text-slate-700 bg-slate-50", "bg-slate-600 border-slate-600 text-white", "hourglass", "Samples with a QC stage still missing its data"],
     ["manual", "Set by hand", "border-violet-200 text-violet-800 bg-violet-50/60", "bg-violet-600 border-violet-600 text-white", "notepadPen", "Samples whose Status was chosen by hand"],
     ["mismatch", "Gender mismatch", "border-amber-200 text-amber-800 bg-amber-50/60", "bg-amber-500 border-amber-500 text-white", "users", "Gender_TRF and Gender_IGV disagree"],
-  ].filter(([k]) => (k === "mismatch" ? mergeGender : ["all", "pass", "fail"].includes(k) || counts[k] > 0 || show === k));
+  ].filter(([k]) => !(passedOnly && ["pass", "fail", "missing"].includes(k))) // Post-processing: every row shown passed
+    .filter(([k]) => (k === "mismatch" ? mergeGender : ["all", "pass", "fail"].includes(k) || counts[k] > 0 || show === k));
   const stages = Object.entries(stageCounts).sort((a, b) => b[1] - a[1]);
 
   return (
@@ -3321,16 +3328,22 @@ function ChecklistSheetView({ sheet, state, setState, runNumber, editing, onDone
           </thead>
           <tbody>{visible.map(bodyRow)}</tbody>
         </table>
-        {visible.length === 0 && (
+        {visible.length === 0 && (passedOnly && body.length === 0 ? (
+          <p className="px-3 py-8 text-center text-xs text-slate-500">No samples have passed Build QC yet, so none go on to Post-processing. See the failed samples below.</p>
+        ) : (
           <p className="px-3 py-8 text-center text-xs text-slate-500">
             No samples match{q ? <> “{query}”</> : null}{show !== "all" || stage ? " in this filter" : ""}. <button className="text-brand-700 font-semibold hover:underline" onClick={clearFilters}>Show all</button>
           </p>
-        )}
+        ))}
       </div>
       {filtered && visible.length > 0 && (
         <p className="text-xs text-slate-500">
           Showing {visible.length} of {counts.all} samples. <button className="text-brand-700 font-semibold hover:underline" onClick={clearFilters}>Clear filters</button>
         </p>
+      )}
+      {passedOnly && failedBody.length > 0 && (
+        <FailedSamples rows={failedBody.map(({ row }) => row)} head={head} statusCol={S} runNumber={runNumber}
+          manual={(row) => { const sid = sidOf(row); return !!(sid && state.status_override?.[sid]); }} />
       )}
 
       {editing && (
@@ -3349,6 +3362,62 @@ function ChecklistSheetView({ sheet, state, setState, runNumber, editing, onDone
         </div>
       )}
     </div>
+  );
+}
+
+/** Post-processing → Checklist: the samples that did not pass Build QC (they do not go on), with the
+ *  reasons, and their Checklist rows as a separate Excel download. */
+function FailedSamples({ rows, head, statusCol, runNumber, manual }) {
+  const [open, setOpen] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(null);
+  const col = (n) => head.indexOf(n);
+  const C = { sno: col("S.No"), id: col("Anderson_ID"), name: col("Sample_Name"), gen: col("Gen_ID"), test: col("Test") };
+  const download = async () => {
+    setBusy(true); setError(null);
+    try { await downloadChecklistSubset(runNumber, "failed"); } catch (e) { setError(e.message); } finally { setBusy(false); }
+  };
+  return (
+    <section className="rounded-xl border border-rose-200 bg-white shadow-sm overflow-hidden">
+      <header className="flex flex-wrap items-center gap-3 px-4 py-2.5 bg-gradient-to-r from-rose-50 to-white border-b border-rose-100">
+        <button type="button" onClick={() => setOpen((v) => !v)} aria-expanded={open}
+          className="inline-flex items-center gap-2 text-sm font-bold text-rose-800">
+          <Icon name="circleX" size={16} />
+          Failed samples <span className="rounded-full bg-rose-600 px-2 text-xs text-white tabular-nums">{rows.length}</span>
+          <Icon name="chevronRight" size={14} className={`transition-transform ${open ? "rotate-90" : ""}`} />
+        </button>
+        <span className="text-xs text-slate-500">Did not pass Build QC, so they don't go on to Post-processing.</span>
+        <button className="btn-ghost !py-1 !px-3 text-xs ml-auto" disabled={busy} onClick={download}
+          title="Their Checklist rows, with the failure reasons in Status, as Excel">
+          {busy ? <Spinner /> : <Icon name="download" size={14} />} Download failed samples (Excel)
+        </button>
+      </header>
+      {error && <div className="px-4 pt-3"><Alert kind="error" onDismiss={() => setError(null)}>{error}</Alert></div>}
+      {open && (
+        <div className="max-h-80 overflow-auto">
+          <table className="w-full text-xs">
+            <thead className="sticky top-0 bg-slate-50 text-slate-600">
+              <tr>{["S.No", "Anderson_ID", "Sample_Name", "Gen_ID", "Test", "Why it failed"].map((h) => (
+                <th key={h} className="px-3 py-1.5 text-left font-semibold whitespace-nowrap border-b border-slate-200">{h}</th>
+              ))}</tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {rows.map((row, i) => (
+                <tr key={i} className="hover:bg-rose-50/40 align-top">
+                  {[C.sno, C.id, C.name, C.gen, C.test].map((c, j) => (
+                    <td key={j} className={`px-3 py-1.5 whitespace-nowrap ${j === 1 ? "font-mono" : ""} text-slate-700`}>{c >= 0 ? v0(row[c]) : ""}</td>
+                  ))}
+                  <td className="px-3 py-1.5"><ChecklistStatus value={row[statusCol]} manual={manual(row)} /></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <p className="px-3 py-2 text-[0.7rem] text-slate-500 border-t border-slate-100">
+            To send a sample on anyway: click Edit (failed samples are shown in the table while editing), set its Status to PASS and add the reason in Review.
+          </p>
+        </div>
+      )}
+    </section>
   );
 }
 
@@ -3411,7 +3480,8 @@ function ChecklistSheetStage({ state, setState, runNumber, continueRef, postEdit
   const download = async (what) => {
     setDownloading(what); setError(null);
     try {
-      if (what === "sheet") await downloadStageExcel(runNumber, "checklist", false);
+      if (what === "passed" || what === "failed") await downloadChecklistSubset(runNumber, what);
+      else if (what === "sheet") await downloadStageExcel(runNumber, "checklist", false);
       else await downloadGeneratedConsolidated(runNumber);
     } catch (e) { setError(e.message); } finally { setDownloading(null); }
   };
@@ -3420,11 +3490,15 @@ function ChecklistSheetStage({ state, setState, runNumber, continueRef, postEdit
     <>
       {state.all_complete && !editing && (
         <>
-          <button className="btn-ghost !py-1 !px-3 text-xs" disabled={!!downloading} onClick={() => download("sheet")}
-            title="Download the Checklist sheet as Excel">
-            {downloading === "sheet" ? <Spinner /> : <Icon name="download" size={14} />} Download Excel
+          <button className="btn-ghost !py-1 !px-3 text-xs" disabled={!!downloading} onClick={() => download(postEdit && state.post_passed_only ? "passed" : "sheet")}
+            title={postEdit && state.post_passed_only ? "Download the samples that passed Build QC as Excel" : "Download the Checklist sheet as Excel"}>
+            {downloading === (postEdit && state.post_passed_only ? "passed" : "sheet") ? <Spinner /> : <Icon name="download" size={14} />} Download Excel
           </button>
-          <MoreMenu small items={[
+          <MoreMenu small items={postEdit ? [
+            { label: "Download passed samples", hint: "The samples that go on to Post-processing", icon: "download", onClick: () => download("passed") },
+            { label: "Download failed samples", hint: "With the failure reasons", icon: "circleX", onClick: () => download("failed") },
+            { label: "Download whole Checklist", hint: "Passed and failed samples", icon: "table", onClick: () => download("sheet") },
+          ] : [
             { label: "Download Checklist sheet", hint: "This table only, as Excel", icon: "download", onClick: () => download("sheet") },
             { label: "Download full consolidated Excel", hint: "Every sheet of the workbook, as it stands now", icon: "table", onClick: () => download("all") },
           ]} />

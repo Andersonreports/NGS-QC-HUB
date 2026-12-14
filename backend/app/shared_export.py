@@ -1,4 +1,4 @@
-"""Copies each approved document to the shared network drive, one folder per run.
+"""The shared network drive: approved documents and every exported file, one folder per run.
 
 When a head approves the consolidated Excel or the consolidated PDF, that file is copied to
     <export dir>/<run number>/<file name>
@@ -9,6 +9,9 @@ for CMC, ... Use the network path, written with forward slashes (NGS_EXPORT_DIR=
 backslashes get eaten when .env is read), not a mapped drive letter like Y: (drive letters belong
 to one Windows login, and the backend may run under another account). Unset = no copies.
 
+Every file a user downloads (stage Excel, full consolidated Excel, reports, PDFs ...) is kept too,
+see save_export: <run>/downloads/<file>, or reports/<file> for reports not about one run.
+
 The copy is a best-effort extra: the run's own stored file stays the record. A failure never
 undoes the approval; the caller tells the Primary Team so someone can copy the file by hand.
 """
@@ -16,6 +19,7 @@ import logging
 import os
 import re
 import shutil
+import threading
 from pathlib import Path
 from typing import Optional
 
@@ -72,4 +76,47 @@ def copy_approved(run, review_stage: str) -> Optional[str]:
             pass
         return f"{att.filename} could not be copied to the shared drive ({dest.parent}): {e.strerror or e}"
     log.info("Copied %s to %s", att.filename, dest)
+    return None
+
+
+# ----------------------------------------------------------------------- every exported file
+
+def export_target(filename: str, run_number: Optional[str] = None) -> Optional[Path]:
+    """Where an exported (downloaded) file is kept on the shared drive, or None when not configured:
+    <export dir>/<run>/downloads/<file> for a run's files (kept apart from the approved copies in
+    <run>/), <export dir>/reports/<file> for reports that are not about one run. Same name = replaced."""
+    root = export_dir()
+    if root is None:
+        return None
+    folder = root / _safe(run_number) / "downloads" if run_number else root / "reports"
+    return folder / _safe(Path(str(filename)).name)
+
+
+def _write(dest: Path, data: bytes) -> Optional[str]:
+    tmp = dest.with_name(dest.name + ".partial")
+    try:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        tmp.write_bytes(data)
+        os.replace(tmp, dest)
+    except OSError as e:
+        log.warning("Could not save %s to the shared drive: %s", dest, e)
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        return f"{dest.name} could not be saved to the shared drive ({dest.parent}): {e.strerror or e}"
+    log.info("Saved export %s", dest)
+    return None
+
+
+def save_export(data: bytes, filename: str, run_number: Optional[str] = None, wait: bool = False) -> Optional[str]:
+    """Keep a copy of a file the user just downloaded on the shared drive. By default it is written in
+    the background, so a slow or unreachable drive never holds up the download (failures are logged).
+    wait=True writes now and returns the error message, if any."""
+    dest = export_target(filename, run_number)  # resolved here: the org is known only inside the request
+    if dest is None or not data:
+        return None
+    if wait:
+        return _write(dest, data)
+    threading.Thread(target=_write, args=(dest, bytes(data)), daemon=True, name="shared-drive-export").start()
     return None

@@ -15,6 +15,7 @@ from ..database import get_db
 from ..deps import get_current_user
 from ..sheet_ingest import sync_run_qc, ingest_consolidated_excel, list_sheet_names, looks_like_excel, read_sample_metrics, _name_key
 from ..workflow import ROLES
+from ..shared_export import save_export  # every exported file is also kept on the shared drive
 
 router = APIRouter(prefix="/api/runs/{run_number}/sheet", tags=["sheets"])
 
@@ -414,6 +415,7 @@ def sample_report_pdf(
 
     pdf_bytes = _build_sample_pdf(run_number, info, row.qc_pass, row.resequencing, fastp, hs, hs_order)
     safe = re.sub(r"[^A-Za-z0-9._-]+", "_", sample_id or f"row{row_index}")
+    save_export(pdf_bytes, f"{run_number}_{safe}.pdf", run_number)
     return Response(
         pdf_bytes,
         media_type="application/pdf",
@@ -537,6 +539,7 @@ def export_sheet(run_number: str, db: Session = Depends(get_db), _user: models.U
     wb.save(buf)
     buf.seek(0)
     filename = f"{run_number}_Consolidated.xlsx"
+    save_export(buf.getvalue(), filename, run_number)
     return StreamingResponse(
         buf,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
