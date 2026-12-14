@@ -997,10 +997,12 @@ def build_workbook(standard_al_path: str, ordered: list[dict], info: dict, fastp
                    fastp_status: dict | None = None, fastp_reason: dict | None = None,
                    fastp_review: dict | None = None, hs_notes: dict | None = None,
                    hs_qc: dict | None = None, vcf_qc: dict | None = None, hs_rules: bool = False,
-                   vcf_rules: bool = False):
+                   vcf_rules: bool = False, status_override: dict | None = None):
     """Returns (xlsx bytes, preview dict, formula_values dict).
     `only_sheets` (a subset of SHEET_NAMES) builds a partial workbook for the per-stage downloads:
-    missing values are left blank instead of being required."""
+    missing values are left blank instead of being required.
+    `status_override` ({sample_id: "PASS" | "FAIL"}) is a Status chosen by hand in the Checklist; it
+    replaces the computed Checklist Status for that sample."""
     wb = openpyxl.load_workbook(standard_al_path)  # Standard AL stays exactly as uploaded
     al_name = next((n for n in wb.sheetnames if _name_key(n) == "standardal"), None)
     if al_name is None:  # the table lives on some other tab name
@@ -1175,6 +1177,8 @@ def build_workbook(standard_al_path: str, ordered: list[dict], info: dict, fastp
                 fastp_status.get(sid), (hs_qc or {}).get(sid), hs_rules, bool(hs.get(sid)),
                 ((hs_notes or {}).get(sid) or {}).get("status"), (vcf_qc or {}).get(sid), vcf_rules,
                 bool((vcf or {}).get(sid)), v.get("gender_trf"), v.get("gender_igv"))
+        if (status_override or {}).get(s["sample_id"]) in ("PASS", "FAIL"):  # chosen by hand in the Checklist
+            row[15] = status_override[s["sample_id"]]
         row = row[:13] + [row[15], row[13], row[14], row[16]]
         for c, val in enumerate(row, 1):
             cell = ws.cell(r_i, c, val)

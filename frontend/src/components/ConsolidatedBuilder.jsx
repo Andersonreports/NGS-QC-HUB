@@ -258,12 +258,19 @@ function stepCount(state, id) {
   return n && total ? `${n()}/${total}` : null;
 }
 
-/** "done" (green), "partial" (amber: some samples still missing) or "todo" (grey) for one step. */
-function stepStatus(state, s, preDone) {
+/** "done" (green), "partial" (amber: some samples still missing), "ready" (blue: everything it needs is
+ *  in, waiting to be checked and submitted) or "todo" (grey) for one step. */
+function stepStatus(state, s, preDone, checklistChecked = false) {
   const submitted = !state.editable; // the consolidated Excel has been submitted (or the run moved on)
   if (s.wf) return preDone[s.wf] ? "done" : "todo";
   // Checklist and Review & submit are finished only by submitting the consolidated Excel.
-  if (s.id === "checklist_sheet" || s.id === "review") return submitted ? "done" : "todo";
+  if (s.id === "checklist_sheet" || s.id === "review") {
+    if (submitted) return "done";
+    // The Checklist is done once "Save & review" was clicked on it (and nothing changed since).
+    if (s.id === "checklist_sheet" && checklistChecked && state.all_complete) return "done";
+    // Ready once the pre-processing checks and every required stage are complete (VCF QC is optional).
+    return state.all_complete && PRE_WFS.every((wf) => preDone[wf]) ? "ready" : "todo";
+  }
   if (s.id === "vcf_qc") { // optional: done only when every sample has data; some = partial, even once submitted
     const have = (state.vcf || []).filter((r) => r.present).length;
     return have && have === (state.vcf || []).length ? "done" : have ? "partial" : "todo";
@@ -273,52 +280,74 @@ function stepStatus(state, s, preDone) {
   return "todo";
 }
 
-/** Stage timeline: a numbered circle per stage (the number matches the stage title, e.g. "7. VCF QC"),
- *  its name and sample count below. Done = green with a tick, partial = amber ring filled to the share
- *  of samples that have data, not started = grey; the current stage has a blue ring. */
-function Stepper({ state, step, onStep, preDone = {} }) {
+// Stage pictures, one per step id (assets/stages/<id>.png).
+const STAGE_IMG = Object.fromEntries(
+  Object.entries(import.meta.glob("../assets/stages/*.png", { eager: true, import: "default" }))
+    .map(([path, url]) => [path.split("/").pop().replace(".png", ""), url]),
+);
+
+/** Stage timeline: a circle with the stage's picture per stage, a corner badge with its number (matching
+ *  the stage title, e.g. "7. VCF QC") or a tick once done, and its name and sample count below.
+ *  Done = green border, partial = amber ring filled to the share
+ *  of samples that have data, ready (Checklist / Review: all inputs in, not yet submitted) = dashed sky
+ *  border with a "Ready" tag, not started = grey; the open stage gets only an outer blue ring. */
+function Stepper({ state, step, onStep, preDone = {}, checklistChecked = false }) {
   return (
     // Its own full-width row under the title, so the stages never have to squeeze.
     <nav aria-label="Stages" className="basis-full order-last overflow-x-auto pt-3 border-t border-slate-200/80">
       <ol className="flex items-start min-w-[40rem] max-w-5xl mx-auto px-1 pt-1">
         {STEPS.map((s, i) => {
-          const status = stepStatus(state, s, preDone);
+          const status = stepStatus(state, s, preDone, checklistChecked);
           const done = status === "done";
           const partial = status === "partial";
+          const ready = status === "ready";
           const active = step === s.id;
           const count = stepCount(state, s.id);
           const [have, total] = (count || "").split("/").map(Number);
           const frac = partial && total ? Math.max(0.06, Math.min(1, have / total)) : 0;
-          const C = 2 * Math.PI * 14; // circumference of the r=14 progress ring
-          const state_ = done ? "done" : partial ? `partly done: ${count || "some samples still missing"}` : "not started";
+          const C = 2 * Math.PI * 18.5; // circumference of the r=18.5 progress ring
+          const state_ = done ? "done" : partial ? `partly done: ${count || "some samples still missing"}` : ready ? "ready to check and submit" : "not started";
+          const img = STAGE_IMG[s.id];
           return (
             <li key={s.id} className="relative flex-1 flex flex-col items-center">
               {/* connector to the next stage: solid green once this stage is done, dashed ahead */}
               {i < STEPS.length - 1 && (
-                <span aria-hidden="true" className={`absolute top-[16px] left-[calc(50%+20px)] right-[calc(-50%+20px)] ${done ? "h-[2px] -mt-px rounded-full bg-emerald-600" : "border-t-2 border-dashed border-slate-300"}`} />
+                <span aria-hidden="true" className={`absolute top-[20px] left-[calc(50%+26px)] right-[calc(-50%+26px)] ${done ? "h-[2px] -mt-px rounded-full bg-emerald-600" : "border-t-2 border-dashed border-slate-300"}`} />
               )}
               <button type="button" onClick={() => onStep(s.id)} aria-current={active ? "step" : undefined}
                 aria-label={`${s.n}. ${s.label}${s.optional ? " (optional)" : ""}, ${state_}`}
                 title={`${s.n}. ${s.label}${s.optional ? " (optional)" : ""} — ${state_}`}
-                className={`relative grid place-items-center w-8 h-8 rounded-full text-[0.8125rem] font-bold tabular-nums transition-all duration-200
-                  ${active ? "ring-2 ring-brand-600 ring-offset-2 ring-offset-white" : "hover:scale-105"}
-                  ${done ? "bg-emerald-600 text-white" : partial ? "bg-amber-50 text-amber-800" : active ? "bg-brand-50 text-brand-800 border-2 border-brand-600" : "bg-white text-slate-400 border-2 border-slate-300"}`}>
+                className={`group relative grid place-items-center w-10 h-10 rounded-full bg-white transition-all duration-200
+                  ${active ? "ring-2 ring-brand-600 ring-offset-2 ring-offset-white shadow" : "hover:scale-105"}
+                  ${done ? "border-2 border-emerald-600" : partial ? "" : ready ? "border-2 border-dashed border-sky-500 bg-sky-50" : active ? "border-2 border-slate-200" : "border-2 border-slate-300"}`}>
                 {partial && (
-                  <svg aria-hidden="true" viewBox="0 0 32 32" className="absolute inset-0 w-8 h-8 -rotate-90">
-                    <circle cx="16" cy="16" r="14" fill="none" stroke="#FCD9A8" strokeWidth="3" />
-                    <circle cx="16" cy="16" r="14" fill="none" stroke="#D97706" strokeWidth="3" strokeLinecap="round"
+                  <svg aria-hidden="true" viewBox="0 0 40 40" className="absolute inset-0 w-10 h-10 -rotate-90">
+                    <circle cx="20" cy="20" r="18.5" fill="none" stroke="#FCD9A8" strokeWidth="3" />
+                    <circle cx="20" cy="20" r="18.5" fill="none" stroke="#D97706" strokeWidth="3" strokeLinecap="round"
                       strokeDasharray={`${(frac * C).toFixed(1)} ${C.toFixed(1)}`} />
                   </svg>
                 )}
-                {done ? (
-                  <svg aria-hidden="true" viewBox="0 0 20 20" className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round"><path d="M4 10.5l4 4 8-9" /></svg>
-                ) : <span className="relative">{s.n}</span>}
+                {img ? (
+                  // The stage's picture; greyed out until the stage has data (or is the one open).
+                  <img src={img} alt="" draggable={false}
+                    className={`relative w-8 h-8 rounded-full object-contain select-none transition ${active || done || partial || ready ? "" : "grayscale opacity-60 group-hover:opacity-90"}`} />
+                ) : (
+                  <Icon name={s.icon} size={18} className={`relative ${active ? "text-brand-700" : done ? "text-emerald-700" : partial ? "text-amber-600" : ready ? "text-sky-600" : "text-slate-400"}`} />
+                )}
+                {/* corner badge: the stage number (matches the stage title), or a tick once done */}
+                <span aria-hidden="true" className={`absolute -top-1.5 -right-1.5 grid place-items-center min-w-[1rem] h-4 px-0.5 rounded-full text-[0.625rem] font-bold leading-none ring-2 ring-white
+                  ${done ? "bg-emerald-700 text-white" : partial ? "bg-amber-600 text-white" : ready ? "bg-sky-500 text-white" : active ? "bg-brand-600 text-white" : "bg-slate-200 text-slate-600"}`}>
+                  {done ? (
+                    <svg viewBox="0 0 20 20" className="w-2.5 h-2.5" fill="none" stroke="currentColor" strokeWidth="3.5" strokeLinecap="round" strokeLinejoin="round"><path d="M4 10.5l4 4 8-9" /></svg>
+                  ) : s.n}
+                </span>
               </button>
               <button type="button" tabIndex={-1} onClick={() => onStep(s.id)}
-                className={`mt-1.5 px-0.5 text-center text-[0.7812rem] leading-tight ${active ? "font-bold text-brand-800" : done ? "font-semibold text-emerald-800" : partial ? "font-semibold text-amber-800" : "font-medium text-slate-500"}`}>
+                className={`mt-1.5 px-0.5 text-center text-[0.7812rem] leading-tight ${active ? "font-bold text-brand-800" : done ? "font-semibold text-emerald-800" : partial ? "font-semibold text-amber-800" : ready ? "font-semibold text-sky-800" : "font-medium text-slate-500"}`}>
                 {/* short name on one line; the full name is in the tooltip */}
                 <span className="block whitespace-nowrap">{s.short || s.label}</span>
                 {count && <span className={`block mt-px text-[0.7rem] font-normal tabular-nums ${active ? "text-brand-700" : done ? "text-emerald-700" : partial ? "text-amber-700" : "text-slate-400"}`}>{count}</span>}
+                {ready && <span className="mt-0.5 inline-block rounded-full bg-sky-100 px-1.5 text-[0.65rem] font-semibold uppercase tracking-wide text-sky-700">ready</span>}
                 {s.optional && <span className="mt-0.5 inline-block rounded-full bg-slate-100 px-1.5 text-[0.65rem] font-semibold uppercase tracking-wide text-slate-500">optional</span>}
               </button>
             </li>
@@ -340,6 +369,11 @@ export function ConsolidatedBuilder({ runNumber, onClose, onSubmitted, fs = fals
   const [pre, setPre] = useState({});
   const [gateMsg, setGateMsg] = useState(null);
   const preDone = Object.fromEntries(PRE_WFS.map((wf) => [wf, (pre[wf] || []).some((f) => f.persisted)]));
+  // "Save & review" on the Checklist marks it checked (in this browser), for the data as it was then:
+  // the stored value is the run's updated_at, so any later change puts the Checklist back to Ready.
+  const checkedKey = `checklist-checked:${runNumber}`;
+  const [checkedAt, setCheckedAt] = useState(() => localStorage.getItem(checkedKey));
+  const checklistChecked = !!state && checkedAt != null && checkedAt === String(state.updated_at);
   const setPreFiles = (wf) => (updater) =>
     setPre((cur) => ({ ...cur, [wf]: typeof updater === "function" ? updater(cur[wf] || []) : updater }));
 
@@ -383,6 +417,11 @@ export function ConsolidatedBuilder({ runNumber, onClose, onSubmitted, fs = fals
     setWorking(true);
     try {
       const ok = (await continueRef.current?.()) !== false;
+      if (ok && step === "checklist_sheet" && state.all_complete) {
+        const v = String(state.updated_at);
+        localStorage.setItem(checkedKey, v);
+        setCheckedAt(v);
+      }
       if (ok) goTo(STEPS[idx + 1].id);
       else window.scrollTo({ top: 0, behavior: "smooth" });
     } finally {
@@ -401,7 +440,7 @@ export function ConsolidatedBuilder({ runNumber, onClose, onSubmitted, fs = fals
           {state && <p className={`text-xs truncate text-slate-500`}>{state.standard_al.filename} · {state.standard_al.sample_count} samples</p>}
         </div>
         {state && !state.editable && <ReopenBanner runNumber={runNumber} setState={setState} setStep={setStep} />}
-        {state && <Stepper state={state} step={step} onStep={goTo} preDone={preDone} />}
+        {state && <Stepper state={state} step={step} onStep={goTo} preDone={preDone} checklistChecked={checklistChecked} />}
         {fsToolbar && <div className="shrink-0">{fsToolbar}</div>}
       </header>
 
@@ -2888,11 +2927,47 @@ function ChecklistSheetView({ sheet, state, setState, runNumber, editing, onDone
   const aIdx = cols.indexOf("Anderson_ID");
   const bySample = Object.fromEntries(state.checklist.map((r) => [String(r.values[aIdx]), r.sample_id]));
   const head = sheet.rows.slice(0, headRows).find((r) => r.includes("Review")) || [];
-  const F = { tat: head.indexOf("TAT"), review: head.indexOf("Review") };
+  // Editable columns: TAT and Review (Checklist's own), ITDose status and Repeat Expansion (saved into Sample Info).
+  const colOf = (re) => head.findIndex((h) => re.test(String(h ?? "").trim()));
+  const F = { tat: head.indexOf("TAT"), review: head.indexOf("Review"),
+    itdose_status: colOf(/^itdose/i), repeat_results: colOf(/^repeat expansion/i) };
+  const EDIT_FIELDS = Object.keys(F).filter((k) => F[k] >= 0);
   const A = head.indexOf("Anderson_ID");
   const S = head.indexOf("Status");
-  const statusTone = (v) => (/^PASS/i.test(String(v ?? "")) ? "bg-emerald-50 text-emerald-700 font-semibold"
-    : /^FAIL/i.test(String(v ?? "")) ? "bg-rose-50 text-rose-700 font-semibold" : "");
+  // Status is pinned to the right edge (website only; the Excel is unchanged) so it never scrolls away.
+  const PIN = "sticky right-0 z-[1] shadow-[-8px_0_8px_-8px_rgba(15,23,42,0.25)] border-l border-slate-200";
+
+  // Summary bar: PASS / FAIL / gender-mismatch counts that filter the table, plus a search box.
+  const [show, setShow] = useState("all"); // all | pass | fail | mismatch
+  const [query, setQuery] = useState("");
+  const G = { trf: head.indexOf("Gender_TRF"), igv: head.indexOf("Gender_IGV") };
+  const findCols = ["Anderson_ID", "Sample_Name", "Gen_ID"].map((n) => head.indexOf(n)).filter((i) => i >= 0);
+  const body = sheet.rows.map((row, r) => ({ row, r })).slice(headRows).filter(({ row }) => A < 0 || String(row[A] ?? "").trim());
+  const statusOf = (row) => String(row[S] ?? "").trim().toUpperCase().slice(0, 4);
+  const mismatch = (row) => G.trf >= 0 && G.igv >= 0 && genderMismatch(row[G.trf], row[G.igv]);
+  const counts = {
+    all: body.length,
+    pass: body.filter(({ row }) => statusOf(row) === "PASS").length,
+    fail: body.filter(({ row }) => statusOf(row) === "FAIL").length,
+    mismatch: body.filter(({ row }) => mismatch(row)).length,
+  };
+  const q = query.trim().toLowerCase();
+  const visible = body.filter(({ row }) =>
+    (show === "all" || (show === "mismatch" ? mismatch(row) : statusOf(row) === show.toUpperCase()))
+    && (!q || findCols.some((c) => String(row[c] ?? "").toLowerCase().includes(q))));
+  const rowsToShow = [...sheet.rows.slice(0, headRows).map((row, r) => ({ row, r })), ...visible];
+
+  // Column freeze pins, as on the other stages (useFrozenColumns): S.No, Anderson_ID and Sample_Name start
+  // frozen (S.No too, so it stays first: frozen columns move to the front, in table order); any column can be pinned or unpinned. Frozen columns move to the front and stick to the left.
+  // Status is not in the list: it is always pinned to the right edge. The header row sticks to the top.
+  const nCols = Math.max(head.length, ...sheet.rows.map((x) => x.length), 0);
+  const freezable = [...Array(nCols).keys()].filter((c) => c !== S).map((c) => ({ id: c }));
+  const { shownCols, thRefs, isFrozen, toggleFreeze, frozenStyle, frozenEdge } =
+    useFrozenColumns(freezable, [head.indexOf("S.No"), A, head.indexOf("Sample_Name")].filter((i) => i >= 0));
+  const order = [...shownCols.map((c) => c.id), ...(S >= 0 ? [S] : [])];
+  // Classes for a frozen body cell; `hasBg` = the cell already has its own (opaque) background.
+  const fz = (c, hasBg) => (isFrozen(c) ? `sticky z-[1] ${hasBg ? "" : "bg-white group-hover/row:bg-slate-50"} ${frozenEdge(c)}` : "");
+  const HEAD = "sticky top-0 bg-slate-50 shadow-[inset_0_-1px_0_#cbd5e1]";
   const close = () => { setEdits({}); setError(null); onDone(); };
   async function save() {
     setBusy(true); setError(null);
@@ -2907,7 +2982,7 @@ function ChecklistSheetView({ sheet, state, setState, runNumber, editing, onDone
     <div className="space-y-2">
       {editing && (
         <div className="flex flex-wrap items-center gap-2 rounded-lg border border-brand-200 bg-brand-50/50 px-3 py-2">
-          <span className="text-xs text-slate-600"><b>Editing</b> — change the TAT and Review cells directly in the table below.</span>
+          <span className="text-xs text-slate-600"><b>Editing</b> — change the TAT, ITDose status, Repeat Expansion and Review cells in the table below (ITDose / Repeat Expansion also update Sample Info), and pick PASS / FAIL in the Status column (Automatic = worked out from the QC stages).</span>
           <div className="ml-auto flex gap-2">
             <button className="btn-ghost !py-1 !px-3 text-xs" onClick={close} disabled={busy}>Cancel</button>
             <button className="btn-primary !py-1 !px-3 text-xs" onClick={save} disabled={busy || !Object.keys(edits).length}>{busy ? <Spinner /> : null} Save changes</button>
@@ -2915,25 +2990,77 @@ function ChecklistSheetView({ sheet, state, setState, runNumber, editing, onDone
         </div>
       )}
       {error && <Alert kind="error" onDismiss={() => setError(null)}>{error}</Alert>}
+      <div className="flex flex-wrap items-center gap-2">
+        {[
+          ["all", "All", counts.all, "border-slate-300 text-slate-700", "bg-slate-700 border-slate-700 text-white", null],
+          ["pass", "PASS", counts.pass, "border-emerald-200 text-emerald-800 bg-emerald-50/60", "bg-emerald-600 border-emerald-600 text-white", "circleCheck"],
+          ["fail", "FAIL", counts.fail, "border-rose-200 text-rose-800 bg-rose-50/60", "bg-rose-600 border-rose-600 text-white", "circleX"],
+          ["mismatch", "Gender mismatch", counts.mismatch, "border-amber-200 text-amber-800 bg-amber-50/60", "bg-amber-500 border-amber-500 text-white", "users"],
+        ].filter(([k]) => k !== "mismatch" || G.trf >= 0).map(([k, label, n, idle, on, icon]) => (
+          <button key={k} type="button" aria-pressed={show === k} onClick={() => setShow(show === k && k !== "all" ? "all" : k)}
+            title={k === "all" ? "Show every sample" : `Show only ${label} samples (click again for all)`}
+            className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-semibold transition ${show === k ? on : `${idle} hover:brightness-95`}`}>
+            {icon && <Icon name={icon} size={14} />}
+            <span className="tabular-nums text-sm font-bold leading-none">{n}</span> {label}
+          </button>
+        ))}
+        <label className="ml-auto relative">
+          <span className="absolute left-2 top-1/2 -translate-y-1/2 text-slate-400"><Icon name="search" size={14} /></span>
+          <input type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search ID / name / Gen_ID"
+            className="w-60 rounded-lg border border-slate-300 bg-white pl-7 pr-2 py-1 text-xs outline-none focus:ring-2 focus:ring-brand-500" />
+        </label>
+      </div>
       <div className="border border-slate-200 rounded-lg overflow-auto" style={{ maxHeight: maxH }}>
         <table className="text-xs">
           <tbody>
-            {sheet.rows.map((row, r) => {
+            {rowsToShow.map(({ row, r }) => {
               const sid = r >= headRows && A >= 0 ? bySample[String(row[A])] : null;
               return (
-                <tr key={r} className={r < headRows ? "bg-slate-50 font-semibold" : ""}>
-                  <td className="px-2 py-1 text-slate-400 border-r sticky left-0 bg-white">{r + 1}</td>
-                  {row.map((v, c) => {
-                    const f = sid && editing ? (c === F.tat ? "tat" : c === F.review ? "review" : null) : null;
+                <tr key={r} className={r < headRows ? "bg-slate-50 font-semibold" : "group/row hover:bg-slate-50/60"}>
+                  {order.map((c) => {
+                    const v = row[c];
+                    const f = sid && editing ? (EDIT_FIELDS.find((k) => F[k] === c) || null) : null;
                     return f ? (
-                      <td key={c} className="p-0 border-b border-slate-100 bg-white">
-                        <input className={`w-full ${f === "review" ? "min-w-[16rem]" : "min-w-[5rem]"} px-2 py-1 text-xs outline-none ring-1 ring-inset ring-brand-200 focus:ring-2 focus:ring-brand-500`}
-                          maxLength={f === "review" ? 500 : 50} value={edits[sid]?.[f] ?? (v ?? "")}
+                      <td key={c} style={frozenStyle(c)} className={`p-0 border-b border-slate-100 bg-white ${fz(c, true)}`}>
+                        <input className={`w-full ${f === "review" ? "min-w-[16rem]" : f === "tat" ? "min-w-[5rem]" : "min-w-[9rem]"} px-2 py-1 text-xs outline-none ring-1 ring-inset ring-brand-200 focus:ring-2 focus:ring-brand-500`}
+                          maxLength={f === "review" ? 500 : f === "tat" ? 50 : 200} value={edits[sid]?.[f] ?? (v ?? "")}
                           onChange={(e) => setEdits((x) => ({ ...x, [sid]: { ...x[sid], [f]: e.target.value } }))} />
                       </td>
+                    ) : c === S && r >= headRows && sid && editing ? (
+                      // Editing: PASS / FAIL from a dropdown; "Automatic" goes back to the computed Status.
+                      <td key={c} className={`px-2 py-1 border-b border-slate-100 bg-white ${PIN}`}>
+                        <select value={edits[sid]?.status ?? (state.status_override?.[sid] || "")}
+                          onChange={(e) => setEdits((x) => ({ ...x, [sid]: { ...x[sid], status: e.target.value } }))}
+                          title="Choose PASS or FAIL by hand, or Automatic for the Status worked out from the QC stages. Add a Review note saying why."
+                          className={`w-[15rem] rounded-md border px-2 py-1 text-xs font-semibold outline-none focus:ring-2 focus:ring-brand-500 ${{
+                            PASS: "border-emerald-300 bg-emerald-50 text-emerald-800", FAIL: "border-rose-300 bg-rose-50 text-rose-800",
+                          }[edits[sid]?.status ?? (state.status_override?.[sid] || "")] || "border-slate-300 bg-white text-slate-700"}`}>
+                          <option value="">Automatic{state.status_override?.[sid] ? "" : ` (${String(v ?? "").slice(0, 40)})`}</option>
+                          <option value="PASS">PASS</option>
+                          <option value="FAIL">FAIL</option>
+                        </select>
+                      </td>
+                    ) : c === S && r >= headRows ? (
+                      <td key={c} title={String(v ?? "")} className={`px-2 py-1 border-b border-slate-100 bg-white group-hover/row:bg-slate-50 ${PIN}`}>
+                        <ChecklistStatus value={v} manual={!!(sid && state.status_override?.[sid])} />
+                      </td>
+                    ) : r >= headRows && (c === G.trf || c === G.igv) && mismatch(row) ? (
+                      // Gender_TRF and Gender_IGV disagree: both cells amber with a warning sign.
+                      <td key={c} title={`Gender mismatch: TRF says ${row[G.trf]}, IGV says ${row[G.igv]}`} style={frozenStyle(c)}
+                        className={`px-2 py-1 whitespace-nowrap border-b border-amber-200 bg-amber-100 text-amber-900 font-semibold ${fz(c, true)}`}>
+                        <span aria-hidden="true" className="mr-1">⚠</span>{v ?? ""}<span className="sr-only"> (gender mismatch)</span>
+                      </td>
+                    ) : r < headRows ? (
+                      // Header cell: sticks to the top; every column but Status has a freeze pin.
+                      <td key={c} ref={row === head ? (el) => { thRefs.current[c] = el; } : undefined} style={frozenStyle(c)}
+                        className={`group/th px-2 py-1 whitespace-nowrap ${HEAD} ${isFrozen(c) || c === S ? "z-[3]" : "z-[2]"} ${c === S ? PIN.replace("z-[1]", "") : frozenEdge(c)}`}>
+                        {c === S || row !== head ? (v ?? "") : (
+                          <span className="inline-flex items-center gap-1.5">{v ?? ""}<FreezePinButton on={isFrozen(c)} onClick={() => toggleFreeze(c)} /></span>
+                        )}
+                      </td>
                     ) : (
-                      <td key={c} title={c === S && r >= headRows ? String(v ?? "") : undefined}
-                        className={`px-2 py-1 whitespace-nowrap border-b border-slate-100 max-w-[18rem] overflow-hidden text-ellipsis ${c === S && r >= headRows ? statusTone(v) : ""}`}>{v ?? ""}</td>
+                      <td key={c} style={frozenStyle(c)}
+                        className={`px-2 py-1 whitespace-nowrap border-b border-slate-100 max-w-[18rem] overflow-hidden text-ellipsis ${fz(c, false)}`}>{v ?? ""}</td>
                     );
                   })}
                 </tr>
@@ -2941,7 +3068,53 @@ function ChecklistSheetView({ sheet, state, setState, runNumber, editing, onDone
             })}
           </tbody>
         </table>
+        {visible.length === 0 && (
+          <p className="px-3 py-6 text-center text-xs text-slate-500">
+            No samples match{q ? <> “{query}”</> : null}{show !== "all" ? " in this filter" : ""}. <button className="text-brand-700 font-semibold hover:underline" onClick={() => { setShow("all"); setQuery(""); }}>Show all</button>
+          </p>
+        )}
       </div>
+      {(show !== "all" || q) && visible.length > 0 && (
+        <p className="text-xs text-slate-500">Showing {visible.length} of {counts.all} samples.</p>
+      )}
+    </div>
+  );
+}
+
+/** Gender_TRF vs Gender_IGV disagree (same rule as the server: first letter M/F; "Male(Mcc)" = "Male").
+ *  Empty on either side is not a mismatch (still pending). */
+function genderMismatch(trf, igv) {
+  const key = (v) => { const t = String(v ?? "").trim().toLowerCase(); return "mf".includes(t[0]) && t ? t[0] : t; };
+  const a = key(trf), b = key(igv);
+  return !!a && !!b && a !== b;
+}
+
+/** A Checklist Status cell: a PASS / FAIL / PENDING badge and, for FAIL, one tag per failed stage
+ *  ("FAIL – Fastp, VCF QC (missing)"); missing data is a grey tag, a failed check a red one. */
+function ChecklistStatus({ value, manual = false }) {
+  const text = String(value ?? "").trim();
+  const m = text.match(/^(PASS|FAIL|PENDING)\s*[–-]?\s*(.*)$/i);
+  if (!m) return <span className="text-slate-500">{text}</span>;
+  const key = m[1].toUpperCase();
+  const reasons = m[2] ? m[2].split(/\s*,\s*/).filter(Boolean) : [];
+  const badge = { PASS: "bg-emerald-100 text-emerald-800", FAIL: "bg-rose-100 text-rose-800", PENDING: "bg-amber-100 text-amber-800" }[key];
+  return (
+    <div className="flex flex-wrap items-center gap-1 w-[15rem]">
+      <span className={`rounded px-1.5 py-px text-[0.68rem] font-bold tracking-wide ${badge}`}>{key}</span>
+      {manual && (
+        <span title="Status chosen by hand in the Checklist (not the automatic result)"
+          className="inline-flex items-center gap-0.5 rounded-full border border-slate-200 bg-slate-50 px-1.5 py-px text-[0.68rem] font-medium text-slate-600">
+          <Icon name="notepadPen" size={10} /> set by hand
+        </span>
+      )}
+      {reasons.map((r) => {
+        const missing = /\(missing\)/i.test(r);
+        return (
+          <span key={r} className={`rounded-full px-1.5 py-px text-[0.68rem] font-medium whitespace-nowrap border ${missing ? "border-slate-200 bg-slate-50 text-slate-600" : "border-rose-200 bg-rose-50 text-rose-700"}`}>
+            {missing ? <>{r.replace(/\s*\(missing\)/i, "")} <span className="opacity-70">· missing</span></> : r}
+          </span>
+        );
+      })}
     </div>
   );
 }
@@ -2961,14 +3134,37 @@ function ChecklistSheetStage({ state, setState, runNumber, continueRef }) {
     return () => { live = false; };
   }, [runNumber, state.all_complete, state.updated_at]);
   const pending = Object.values(state.stages).filter((x) => x.status !== "completed");
+  // Downloads: the Checklist sheet on its own (the "checklist" stage download builds just that sheet),
+  // or the whole consolidated workbook as it stands now.
+  const [downloading, setDownloading] = useState(null);
+  const download = async (what) => {
+    setDownloading(what); setError(null);
+    try {
+      if (what === "sheet") await downloadStageExcel(runNumber, "checklist", false);
+      else await downloadGeneratedConsolidated(runNumber);
+    } catch (e) { setError(e.message); } finally { setDownloading(null); }
+  };
   return (
     <section className="stage-shell space-y-3">
-      <div className="border-b border-slate-200 pb-2 flex flex-wrap items-center gap-3">
-        <h3 className="text-lg font-bold text-slate-900 leading-tight">8. Checklist</h3>
+      <div className="border-b border-slate-200 pb-2 flex flex-wrap items-center gap-2">
+        <h3 className="text-lg font-bold text-slate-900 leading-tight mr-auto">8. Checklist</h3>
+        {state.all_complete && !editing && (
+          <>
+            <button className="btn-ghost !py-1 !px-3 text-xs" disabled={!!downloading} onClick={() => download("sheet")}
+              title="Download the Checklist sheet as Excel">
+              {downloading === "sheet" ? <Spinner /> : <Icon name="download" size={14} />} Download Excel
+            </button>
+            <MoreMenu small items={[
+              { label: "Download Checklist sheet", hint: "This table only, as Excel", icon: "download", onClick: () => download("sheet") },
+              { label: "Download full consolidated Excel", hint: "Every sheet of the workbook, as it stands now", icon: "table", onClick: () => download("all") },
+            ]} />
+          </>
+        )}
         {state.editable && state.all_complete && !editing && (
-          <button className="btn-ghost !py-1 !px-3 text-xs ml-auto" onClick={() => setEditing(true)}><Icon name="notepadPen" size={14} /> Edit</button>
+          <button className="btn-ghost !py-1 !px-3 text-xs" onClick={() => setEditing(true)}><Icon name="notepadPen" size={14} /> Edit</button>
         )}
       </div>
+      {downloading === "all" && <p className="text-xs text-slate-500 flex items-center gap-2"><Spinner /> Building the full workbook…</p>}
       {error && <Alert kind="error" onDismiss={() => setError(null)}>{error}</Alert>}
       {!state.all_complete ? (
         <Alert kind="warn">Complete these stages first: {pending.map((x) => x.title).join(", ")}.</Alert>

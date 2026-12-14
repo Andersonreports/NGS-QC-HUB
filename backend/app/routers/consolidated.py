@@ -112,6 +112,7 @@ def _data(d: models.ConsolidatedDraft) -> dict:
     data.setdefault("hs", {})
     data.setdefault("tat", {})
     data.setdefault("review", {})
+    data.setdefault("status_override", {})  # {sample_id: "PASS" | "FAIL"} chosen by hand in the Checklist
     data.setdefault("done", {})
     data.setdefault("hs_files", [])
     data.setdefault("hs_notes", {})  # {sample_id: {status, review}} typed by hand in the HS Metrics table
@@ -263,6 +264,8 @@ def _state(run: models.Run, d: models.ConsolidatedDraft) -> dict:
         } for s in ordered],
         "checklist_columns": ["S.No", "Anderson_ID", "Sample_Name", "Test", "TAT", "Gen_ID", "Gender_TRF", "Gender_IGV",
                               "Before Data", "After Data", "Q30", "1X", "20X", "ITDose status", "Repeat Expansion", "Status", "Review"],
+        "status_override": {s["sample_id"]: data["status_override"][s["sample_id"]]
+                            for s in ordered if s["sample_id"] in data["status_override"]},
         "checklist": [{"sample_id": s["sample_id"], "values": row}
                       for s, row in zip(ordered, C.checklist_rows(ordered, data["sample_info"], data["fastp"], data["hs"], data["tat"], data["review"]))],
         "hs": [{
@@ -332,6 +335,7 @@ def _generate(run: models.Run, d: models.ConsolidatedDraft):
         review=data["review"], vcf=data["vcf"],
         fastp_status=fastp_status, fastp_reason=fastp_reason, fastp_review=data["fastp_review"],
         hs_notes=data["hs_notes"], hs_qc=hs_qc, vcf_qc=vcf_qc, hs_rules=bool(hs_cfg), vcf_rules=bool(vcf_cfg),
+        status_override=data["status_override"],
     )
     problems = C.validate_generated(xlsx, ordered, frozenset(s["sample_id"] for s in ordered if not data["fastp"].get(s["sample_id"])))
     if problems:
@@ -394,7 +398,7 @@ async def upload_standard_al(
         data = _data(existing)
         ids = {s["sample_id"] for s in al["samples"]}
         # keep whatever was entered for samples that are still in the new file
-        for key in ("sample_info", "fastp", "hs", "tat", "review"):
+        for key in ("sample_info", "fastp", "hs", "tat", "review", "status_override"):
             data[key] = {k: v for k, v in data[key].items() if k in ids}
         data["done"] = {}
         existing.data_json = json.dumps(data)
@@ -974,7 +978,8 @@ class TatRows(BaseModel):
 
 @router.put("/stages/checklist")
 def save_checklist(run_number: str, body: TatRows, db: Session = Depends(get_db), user: models.User = Depends(primary)):
-    """The checklist is derived; the only value entered here is TAT (blank in the reference).
+    """The checklist is derived; the values entered here are TAT (blank in the reference), the Review
+    note and, optionally, a hand-chosen PASS / FAIL Status that replaces the computed one.
     Gender columns are copied from Sample Info and are never changed by this stage."""
     run = _run(db, run_number)
     _editable(run)
@@ -998,6 +1003,27 @@ def save_checklist(run_number: str, body: TatRows, db: Session = Depends(get_db)
             else:
                 data[field][sid] = str(v).strip()
             tat_changed |= field == "tat" and data[field].get(sid) != before
+        # ITDose status / Repeat Expansion are Sample-Info values shown in the Checklist; edited here they are
+        # saved into Sample Info (one source, so both views agree). Optional fields: no stage is re-opened.
+        for field in ("itdose_status", "repeat_results"):
+            if field not in row:
+                continue
+            v = str(row.get(field) or "").strip()
+            if len(v) > 200:
+                raise HTTPException(status.HTTP_400_BAD_REQUEST, "ITDose status / Repeat Expansion is limited to 200 characters")
+            cur = data["sample_info"].setdefault(sid, {})
+            if v:
+                cur[field] = v
+            else:
+                cur.pop(field, None)
+        if "status" in row:  # PASS / FAIL chosen by hand; empty = back to the automatic Status
+            v = str(row.get("status") or "").strip().upper()
+            if v not in ("", "PASS", "FAIL"):
+                raise HTTPException(status.HTTP_400_BAD_REQUEST, "Status must be PASS or FAIL (or empty for automatic)")
+            if v:
+                data["status_override"][sid] = v
+            else:
+                data["status_override"].pop(sid, None)
     # A review note (e.g. how a gender mismatch was resolved) doesn't change the checklist's data,
     # so it doesn't re-open a finished stage; a TAT change still does.
     if tat_changed:
@@ -1112,6 +1138,7 @@ def clear_stage(run_number: str, stage: str, db: Session = Depends(get_db), user
             m.update(status="uploaded", sample_id=None, message=None, values=None)
     if stage == "checklist":
         data["review"] = {}
+        data["status_override"] = {}
     if stage == "hs_metrics":
         data["hs_files"] = []
     _invalidate(data, stage)
@@ -1255,6 +1282,7 @@ def download_stage(run_number: str, stage: str, with_previous: bool = False,
         only_sheets=[_STAGE_SHEETS[x] for x in stages], review=data["review"], vcf=data["vcf"],
         fastp_status=fastp_status, fastp_reason=fastp_reason, fastp_review=data["fastp_review"],
         hs_notes=data["hs_notes"], hs_qc=hs_qc, vcf_qc=vcf_qc, hs_rules=bool(hs_cfg), vcf_rules=bool(vcf_cfg),
+        status_override=data["status_override"],
     )
     suffix = f"{stage}_with_previous" if with_previous else stage
     return Response(xlsx, media_type=XLSX_TYPE,
