@@ -2918,11 +2918,49 @@ function VcfQcStage({ state, setState, runNumber, continueRef }) {
   );
 }
 
-/** The Checklist sheet itself; while `editing`, its TAT and Review cells become inputs (Save / Cancel bar on top). */
-function ChecklistSheetView({ sheet, state, setState, runNumber, editing, onDone, headRows = 1, maxH = "52vh" }) {
-  const [edits, setEdits] = useState({}); // { sample_id: { tat?, review? } }
+/** Splits a Checklist Status text ("FAIL – Fastp, VCF QC (missing)") into its key and one reason per stage. */
+function parseChecklistStatus(value) {
+  const text = String(value ?? "").trim();
+  const m = text.match(/^(PASS|FAIL|PENDING)\s*[–-]?\s*(.*)$/i);
+  if (!m) return { key: null, text, reasons: [] };
+  const reasons = (m[2] ? m[2].split(/\s*,\s*/).filter(Boolean) : [])
+    .map((r) => ({ raw: r, name: r.replace(/\s*\(missing\)/i, "").trim(), missing: /\(missing\)/i.test(r) }));
+  return { key: m[1].toUpperCase(), text, reasons };
+}
+
+/** Auto / PASS / FAIL segmented switch for a Checklist Status ("" = Automatic; null = mixed, nothing lit). */
+function StatusToggle({ value, onChange, label }) {
+  const opts = [
+    ["", "Auto", "bg-white text-slate-800 shadow-sm ring-1 ring-slate-200"],
+    ["PASS", "PASS", "bg-emerald-600 text-white shadow-sm"],
+    ["FAIL", "FAIL", "bg-rose-600 text-white shadow-sm"],
+  ];
+  return (
+    <div role="radiogroup" aria-label={label} className="inline-flex rounded-lg bg-slate-100 p-0.5 ring-1 ring-inset ring-slate-200">
+      {opts.map(([v, text, on]) => (
+        <button key={v || "auto"} type="button" role="radio" aria-checked={value === v} onClick={() => onChange(v)}
+          title={v ? `Mark ${v} by hand (add a Review note saying why)` : "Automatic: the Status worked out from the QC stages"}
+          className={`px-2.5 py-0.5 rounded-md text-[0.7rem] font-bold tracking-wide transition ${value === v ? on : "text-slate-500 hover:text-slate-800 hover:bg-white/60"}`}>
+          {text}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+const ROW_TONE = { PASS: "#10b981", FAIL: "#f43f5e", PENDING: "#f59e0b" };
+const FIELD_LABEL = { tat: "TAT", itdose_status: "ITDose", repeat_results: "Repeat Expansion", review: "Review" };
+const FIELD_HINT = { tat: "Enter TAT", itdose_status: "ITDose status", repeat_results: "Result", review: "Add a note…" };
+
+/** The Checklist sheet itself; while `editing`, its TAT, ITDose, Repeat Expansion and Review cells become inputs
+ *  and Status an Auto / PASS / FAIL switch, with a Save bar that follows you down the page.
+ *  `onDirty(bool)` reports unsaved changes so a parent can warn before leaving. */
+function ChecklistSheetView({ sheet, state, setState, runNumber, editing, onDone, onDirty, headRows = 1, maxH = "52vh", postEdit = false, canEdit = false }) {
+  const [edits, setEdits] = useState({}); // { sample_id: { tat?, review?, itdose_status?, repeat_results?, status? } }
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
+  const tableRef = useRef(null);
+  const searchRef = useRef(null);
   const cols = state.checklist_columns || [];
   const aIdx = cols.indexOf("Anderson_ID");
   const bySample = Object.fromEntries(state.checklist.map((r) => [String(r.values[aIdx]), r.sample_id]));
@@ -2937,149 +2975,378 @@ function ChecklistSheetView({ sheet, state, setState, runNumber, editing, onDone
   // Status is pinned to the right edge (website only; the Excel is unchanged) so it never scrolls away.
   const PIN = "sticky right-0 z-[1] shadow-[-8px_0_8px_-8px_rgba(15,23,42,0.25)] border-l border-slate-200";
 
-  // Summary bar: PASS / FAIL / gender-mismatch counts that filter the table, plus a search box.
-  const [show, setShow] = useState("all"); // all | pass | fail | mismatch
+  // Summary bar: count chips that filter the table, a "failing at" stage breakdown, and a search box.
+  const [show, setShow] = useState("all"); // all | pass | fail | missing | manual | mismatch
+  const [stage, setStage] = useState(null);
   const [query, setQuery] = useState("");
   const G = { trf: head.indexOf("Gender_TRF"), igv: head.indexOf("Gender_IGV") };
+  const mergeGender = G.trf >= 0 && G.igv >= 0; // website only: one "Gender TRF / IGV" column
   const findCols = ["Anderson_ID", "Sample_Name", "Gen_ID"].map((n) => head.indexOf(n)).filter((i) => i >= 0);
   const body = sheet.rows.map((row, r) => ({ row, r })).slice(headRows).filter(({ row }) => A < 0 || String(row[A] ?? "").trim());
-  const statusOf = (row) => String(row[S] ?? "").trim().toUpperCase().slice(0, 4);
-  const mismatch = (row) => G.trf >= 0 && G.igv >= 0 && genderMismatch(row[G.trf], row[G.igv]);
-  const counts = {
-    all: body.length,
-    pass: body.filter(({ row }) => statusOf(row) === "PASS").length,
-    fail: body.filter(({ row }) => statusOf(row) === "FAIL").length,
-    mismatch: body.filter(({ row }) => mismatch(row)).length,
+  const sidOf = (row) => (A >= 0 ? bySample[String(row[A])] ?? null : null);
+  const parsed = (row) => parseChecklistStatus(row[S]);
+  const statusOf = (row) => parsed(row).key || "";
+  const mismatch = (row) => mergeGender && genderMismatch(row[G.trf], row[G.igv]);
+  const TESTS = {
+    all: () => true,
+    pass: (row) => statusOf(row) === "PASS",
+    fail: (row) => statusOf(row) === "FAIL",
+    missing: (row) => parsed(row).reasons.some((x) => x.missing),
+    manual: (row) => { const sid = sidOf(row); return !!(sid && state.status_override?.[sid]); },
+    mismatch,
   };
+  const counts = Object.fromEntries(Object.entries(TESTS).map(([k, t]) => [k, body.filter(({ row }) => t(row)).length]));
+  // How many FAIL samples each stage holds up (missing data and failed checks alike).
+  const stageCounts = {};
+  body.forEach(({ row }) => {
+    if (statusOf(row) === "FAIL") parsed(row).reasons.forEach((x) => { stageCounts[x.name] = (stageCounts[x.name] || 0) + 1; });
+  });
   const q = query.trim().toLowerCase();
-  const visible = body.filter(({ row }) =>
-    (show === "all" || (show === "mismatch" ? mismatch(row) : statusOf(row) === show.toUpperCase()))
+  const visible = body.filter(({ row }) => TESTS[show](row)
+    && (!stage || (statusOf(row) === "FAIL" && parsed(row).reasons.some((x) => x.name === stage)))
     && (!q || findCols.some((c) => String(row[c] ?? "").toLowerCase().includes(q))));
-  const rowsToShow = [...sheet.rows.slice(0, headRows).map((row, r) => ({ row, r })), ...visible];
+  const filtered = show !== "all" || !!stage || !!q;
+  const clearFilters = () => { setShow("all"); setStage(null); setQuery(""); };
 
-  // Column freeze pins, as on the other stages (useFrozenColumns): S.No, Anderson_ID and Sample_Name start
-  // frozen (S.No too, so it stays first: frozen columns move to the front, in table order); any column can be pinned or unpinned. Frozen columns move to the front and stick to the left.
-  // Status is not in the list: it is always pinned to the right edge. The header row sticks to the top.
-  const nCols = Math.max(head.length, ...sheet.rows.map((x) => x.length), 0);
-  const freezable = [...Array(nCols).keys()].filter((c) => c !== S).map((c) => ({ id: c }));
-  const { shownCols, thRefs, isFrozen, toggleFreeze, frozenStyle, frozenEdge } =
-    useFrozenColumns(freezable, [head.indexOf("S.No"), A, head.indexOf("Sample_Name")].filter((i) => i >= 0));
-  const order = [...shownCols.map((c) => c.id), ...(S >= 0 ? [S] : [])];
-  // Classes for a frozen body cell; `hasBg` = the cell already has its own (opaque) background.
-  const fz = (c, hasBg) => (isFrozen(c) ? `sticky z-[1] ${hasBg ? "" : "bg-white group-hover/row:bg-slate-50"} ${frozenEdge(c)}` : "");
-  const HEAD = "sticky top-0 bg-slate-50 shadow-[inset_0_-1px_0_#cbd5e1]";
-  const close = () => { setEdits({}); setError(null); onDone(); };
+  // Edits: only cells whose value really differs from the saved one count as changes (and are saved).
+  const rowBySid = Object.fromEntries(body.map(({ row }) => [sidOf(row), row]).filter(([s]) => s));
+  const original = (sid, f) => (f === "status" ? state.status_override?.[sid] || "" : F[f] >= 0 ? String(rowBySid[sid]?.[F[f]] ?? "") : "");
+  const valueOf = (sid, f) => edits[sid]?.[f] ?? original(sid, f);
+  const changed = (sid, f) => edits[sid]?.[f] !== undefined && String(edits[sid][f]) !== original(sid, f);
+  const changedRows = Object.keys(edits)
+    .map((sid) => [sid, Object.fromEntries(Object.entries(edits[sid]).filter(([f]) => changed(sid, f)))])
+    .filter(([, v]) => Object.keys(v).length);
+  const nChanged = changedRows.length;
+  const setField = (sid, f, v) => setEdits((x) => ({ ...x, [sid]: { ...x[sid], [f]: v } }));
+  // Bulk: apply one value to every sample the filters currently show.
+  const visSids = visible.map(({ row }) => sidOf(row)).filter(Boolean);
+  const applyToShown = (f, v) => setEdits((x) => {
+    const n = { ...x };
+    visSids.forEach((sid) => { n[sid] = { ...n[sid], [f]: v }; });
+    return n;
+  });
+  const [bulkTat, setBulkTat] = useState("");
+  const shownStatuses = [...new Set(visSids.map((sid) => valueOf(sid, "status")))];
+  const bulkStatus = shownStatuses.length === 1 ? shownStatuses[0] : null;
+
+  useEffect(() => { onDirty?.(nChanged > 0); }, [nChanged, onDirty]);
+  useEffect(() => () => onDirty?.(false), [onDirty]);
+  useEffect(() => {
+    if (!nChanged) return;
+    const warn = (e) => { e.preventDefault(); e.returnValue = ""; };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [nChanged]);
+
+  const close = () => {
+    if (nChanged && !window.confirm(`Discard ${nChanged} unsaved change${nChanged > 1 ? "s" : ""}?`)) return;
+    setEdits({}); setError(null); onDone();
+  };
   async function save() {
+    if (!nChanged || busy) return;
     setBusy(true); setError(null);
     try {
-      const rows = Object.entries(edits).map(([sample_id, v]) => ({ sample_id, ...v }));
-      if (rows.length) setState(await api.consolidated.save(runNumber, "checklist", rows));
-      setEdits({}); onDone();
+      const rows = changedRows.map(([sample_id, v]) => ({ sample_id, ...v }));
+      // Post-processing saves through its own route (heads too, and after submission).
+      setState(await api.consolidated.save(runNumber, postEdit ? "checklist/post" : "checklist", rows));
+      setEdits({}); setBulkTat(""); onDone();
     } catch (e) { setError(e.message); }
     finally { setBusy(false); }
   }
+  // Keyboard: Ctrl/Cmd+S saves while editing; "/" jumps to the search box.
+  const saveRef = useRef(save);
+  saveRef.current = save;
+  useEffect(() => {
+    const onKey = (e) => {
+      if (editing && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") { e.preventDefault(); saveRef.current(); return; }
+      const tag = e.target?.tagName;
+      if (e.key === "/" && !e.ctrlKey && !e.metaKey && !/^(INPUT|TEXTAREA|SELECT)$/.test(tag) && !e.target?.isContentEditable) {
+        e.preventDefault(); searchRef.current?.focus();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [editing]);
+  // Enter / Shift+Enter move to the same field in the next / previous row, like a spreadsheet.
+  // Quick TAT: outside Edit mode (when the user may edit) TAT cells take typing directly and save on their own
+  // when you leave the cell (or press Enter); Esc puts the saved value back. `tatSaved` bridges the gap until
+  // the refreshed sheet arrives with the new value.
+  const quickTat = canEdit && !editing && F.tat >= 0;
+  const [tatDraft, setTatDraft] = useState({});
+  const [tatSaved, setTatSaved] = useState({});
+  const [tatStatus, setTatStatus] = useState({}); // sid: saving | saved | error message
+  useEffect(() => { setTatSaved({}); }, [sheet]);
+  const tatShown = (sid) => tatDraft[sid] ?? tatSaved[sid] ?? original(sid, "tat");
+  async function saveTat(sid) {
+    const v = tatDraft[sid];
+    if (v === undefined) return;
+    const cur = tatSaved[sid] ?? original(sid, "tat");
+    if (v.trim() === String(cur).trim()) { setTatDraft((x) => omit(x, sid)); return; }
+    setTatStatus((x) => ({ ...x, [sid]: "saving" }));
+    try {
+      const next = await api.consolidated.save(runNumber, postEdit ? "checklist/post" : "checklist", [{ sample_id: sid, tat: v.trim() }]);
+      setTatSaved((x) => ({ ...x, [sid]: v.trim() }));
+      setTatDraft((x) => omit(x, sid));
+      setTatStatus((x) => ({ ...x, [sid]: "saved" }));
+      setTimeout(() => setTatStatus((x) => (x[sid] === "saved" ? omit(x, sid) : x)), 1600);
+      setState(next);
+    } catch (e) { setTatStatus((x) => ({ ...x, [sid]: e.message || "Could not save" })); }
+  }
+
+  const onCellKey = (e, f, i) => {
+    if (e.key !== "Enter") return;
+    e.preventDefault();
+    const next = tableRef.current?.querySelector(`[data-nav="${f}"][data-i="${i + (e.shiftKey ? -1 : 1)}"]`);
+    if (next) { next.focus(); next.select?.(); } else e.currentTarget.blur(); // last row: Enter just finishes (and saves)
+  };
+
+  // Column freeze pins, as on the other stages (useFrozenColumns): S.No, Anderson_ID and Sample_Name start
+  // frozen (S.No too, so it stays first: frozen columns move to the front, in table order); any column can be pinned or unpinned.
+  // Status is not in the list: it is always pinned to the right edge. The header row sticks to the top.
+  const nCols = Math.max(head.length, ...sheet.rows.map((x) => x.length), 0);
+  const freezable = [...Array(nCols).keys()].filter((c) => c !== S && !(mergeGender && c === G.igv)).map((c) => ({ id: c }));
+  const { shownCols, thRefs, isFrozen, toggleFreeze, frozenStyle, frozenEdge } =
+    useFrozenColumns(freezable, [head.indexOf("S.No"), A, head.indexOf("Sample_Name")].filter((i) => i >= 0));
+  const order = [...shownCols.map((c) => c.id), ...(S >= 0 ? [S] : [])];
+  const HEAD = "sticky top-0 bg-slate-100/95 backdrop-blur text-left text-[0.7rem] font-bold uppercase tracking-wide text-slate-600 shadow-[inset_0_-1px_0_#cbd5e1]";
+
+  const headerCell = (row, c) => {
+    const v = c === G.trf && mergeGender && row === head ? <>Gender <span className="font-medium normal-case text-slate-400">TRF / IGV</span></>
+      : c === F.tat && quickTat && row === head ? (
+        <span title="Type a TAT straight into the cell; it saves when you leave the cell or press Enter" className="inline-flex items-center gap-1">
+          {v0(row[c])} <Icon name="notepadPen" size={11} className="text-brand-600" />
+        </span>
+      ) : v0(row[c]);
+    return (
+      <th key={c} ref={row === head ? (el) => { thRefs.current[c] = el; } : undefined} style={frozenStyle(c)} scope="col"
+        className={`group/th px-2.5 py-2 whitespace-nowrap ${HEAD} ${isFrozen(c) || c === S ? "z-[3]" : "z-[2]"} ${c === S ? PIN.replace("z-[1]", "") : frozenEdge(c)}`}>
+        {c === S || row !== head ? v : (
+          <span className="inline-flex items-center gap-1.5">{v}<FreezePinButton on={isFrozen(c)} onClick={() => toggleFreeze(c)} /></span>
+        )}
+      </th>
+    );
+  };
+
+  const bodyRow = ({ row, r }, i) => {
+    const sid = sidOf(row);
+    const st = parsed(row);
+    const zebra = i % 2 ? "bg-slate-50" : "bg-white";
+    const bg = `${zebra} group-hover/row:bg-sky-50`;
+    // A thin status-coloured bar on the row's first cell, so PASS / FAIL can be scanned down the left edge.
+    const lead = (c) => {
+      const style = frozenStyle(c);
+      if (c !== order[0] || !ROW_TONE[st.key]) return style;
+      return { ...style, boxShadow: `inset 3px 0 0 ${ROW_TONE[st.key]}${isFrozen(c) ? ", inset -2px 0 0 #94a3b8" : ""}` };
+    };
+    const fz = (c) => (isFrozen(c) ? `sticky z-[1] ${frozenEdge(c)}` : "");
+    return (
+      <tr key={r} className="group/row">
+        {order.map((c) => {
+          const v = row[c];
+          const f = sid && editing ? (EDIT_FIELDS.find((k) => F[k] === c) || null) : null;
+          if (sid && quickTat && c === F.tat) {
+            const st = tatStatus[sid];
+            const err = st && st !== "saving" && st !== "saved" ? st : null;
+            const pending = tatDraft[sid] !== undefined;
+            return (
+              <td key={c} style={lead(c)} title={err ? `Not saved: ${err}` : undefined}
+                className={`p-0 border-b border-slate-100 ${err ? "bg-rose-50" : pending ? "bg-amber-50" : bg} ${fz(c)}`}>
+                <div className="relative">
+                  <input data-nav="tat" data-i={i} placeholder="Enter TAT" maxLength={50} aria-label={`TAT of ${row[A] ?? sid}`}
+                    className={`w-full min-w-[6rem] bg-transparent px-2.5 py-1.5 pr-6 text-xs outline-none placeholder:text-slate-300 hover:ring-1 hover:ring-inset hover:ring-slate-300 focus:bg-white focus:ring-2 focus:ring-inset focus:ring-brand-500 ${err ? "ring-1 ring-inset ring-rose-300" : ""}`}
+                    value={tatShown(sid)}
+                    onChange={(e) => setTatDraft((x) => ({ ...x, [sid]: e.target.value }))}
+                    onBlur={() => saveTat(sid)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Escape") { setTatDraft((x) => omit(x, sid)); setTatStatus((x) => omit(x, sid)); e.currentTarget.blur(); return; }
+                      onCellKey(e, "tat", i);
+                    }} />
+                  <span className="pointer-events-none absolute right-1.5 top-1/2 -translate-y-1/2">
+                    {st === "saving" ? <Spinner className="w-3 h-3 text-brand-600" /> : st === "saved" ? <Icon name="check" size={12} className="text-emerald-600" />
+                      : err ? <Icon name="alertTriangle" size={12} className="text-rose-600" /> : null}
+                  </span>
+                </div>
+              </td>
+            );
+          }
+          if (f) {
+            const dirty = changed(sid, f);
+            return (
+              <td key={c} style={lead(c)} className={`p-0 border-b border-slate-100 ${dirty ? "bg-amber-50" : bg} ${fz(c)}`}>
+                <div className="relative">
+                  <input data-nav={f} data-i={i} placeholder={FIELD_HINT[f]} aria-label={`${FIELD_LABEL[f]} of ${row[A] ?? sid}`}
+                    className={`w-full bg-transparent ${f === "review" ? "min-w-[16rem]" : f === "tat" ? "min-w-[6rem]" : "min-w-[9rem]"} px-2.5 py-1.5 text-xs outline-none ring-1 ring-inset placeholder:text-slate-300 focus:bg-white focus:ring-2 focus:ring-brand-500 ${dirty ? "ring-amber-300" : "ring-slate-200"}`}
+                    maxLength={f === "review" ? 500 : f === "tat" ? 50 : 200} value={valueOf(sid, f)}
+                    onKeyDown={(e) => onCellKey(e, f, i)}
+                    onChange={(e) => setField(sid, f, e.target.value)} />
+                  {dirty && <span title="Changed, not saved yet" className="pointer-events-none absolute right-1 top-1 w-1.5 h-1.5 rounded-full bg-amber-500" />}
+                </div>
+              </td>
+            );
+          }
+          if (c === S && sid && editing) {
+            // Editing: the computed result stays visible; Auto / PASS / FAIL sets it by hand.
+            const cur = valueOf(sid, "status");
+            const needsReason = cur && F.review >= 0 && !String(valueOf(sid, "review")).trim();
+            return (
+              <td key={c} className={`px-2.5 py-1.5 border-b border-slate-100 ${changed(sid, "status") ? "bg-amber-50" : bg} ${PIN}`}>
+                <div className="w-[16rem] space-y-1">
+                  <ChecklistStatus value={v} manual={!!state.status_override?.[sid]} className="w-full" />
+                  <StatusToggle value={cur} onChange={(x) => setField(sid, "status", x)} label={`Status of ${row[A] ?? sid}`} />
+                  {needsReason && (
+                    <p className="flex items-center gap-1 text-[0.68rem] font-medium text-amber-700">
+                      <Icon name="alertTriangle" size={11} /> Add a reason in Review
+                    </p>
+                  )}
+                </div>
+              </td>
+            );
+          }
+          if (c === S) {
+            return (
+              <td key={c} title={String(v ?? "")} className={`px-2.5 py-1.5 border-b border-slate-100 ${bg} ${PIN}`}>
+                <ChecklistStatus value={v} manual={!!(sid && state.status_override?.[sid])} />
+              </td>
+            );
+          }
+          if (c === G.trf && mergeGender) {
+            const a = String(row[G.trf] ?? "").trim(), b = String(row[G.igv] ?? "").trim();
+            const mm = mismatch(row);
+            return (
+              <td key={c} style={lead(c)} title={mm ? `Gender mismatch: TRF says ${a}, IGV says ${b}` : `TRF: ${a || "—"} · IGV: ${b || "—"}`}
+                className={`px-2.5 py-1.5 whitespace-nowrap border-b ${mm ? "border-amber-200 bg-amber-100 text-amber-900 font-semibold" : `border-slate-100 ${bg}`} ${fz(c)}`}>
+                <span className="inline-flex items-center gap-1">
+                  {mm ? <Icon name="alertTriangle" size={12} /> : a && b ? <Icon name="check" size={12} className="text-emerald-600" /> : null}
+                  {a || "—"} <span className="text-slate-400">/</span> {b || "—"}
+                  {mm && <span className="sr-only"> (gender mismatch)</span>}
+                </span>
+              </td>
+            );
+          }
+          return (
+            <td key={c} style={lead(c)} title={v == null || v === "" ? undefined : String(v)}
+              className={`px-2.5 py-1.5 whitespace-nowrap border-b border-slate-100 max-w-[18rem] overflow-hidden text-ellipsis text-slate-700 ${bg} ${fz(c)}`}>{v0(v)}</td>
+          );
+        })}
+      </tr>
+    );
+  };
+
+  const chips = [
+    ["all", "All", "border-slate-300 text-slate-700 bg-white", "bg-slate-800 border-slate-800 text-white", null, "Show every sample"],
+    ["pass", "PASS", "border-emerald-200 text-emerald-800 bg-emerald-50/60", "bg-emerald-600 border-emerald-600 text-white", "circleCheck", "Samples that passed"],
+    ["fail", "FAIL", "border-rose-200 text-rose-800 bg-rose-50/60", "bg-rose-600 border-rose-600 text-white", "circleX", "Samples that failed (any reason)"],
+    ["missing", "Data missing", "border-slate-300 text-slate-700 bg-slate-50", "bg-slate-600 border-slate-600 text-white", "hourglass", "Samples with a QC stage still missing its data"],
+    ["manual", "Set by hand", "border-violet-200 text-violet-800 bg-violet-50/60", "bg-violet-600 border-violet-600 text-white", "notepadPen", "Samples whose Status was chosen by hand"],
+    ["mismatch", "Gender mismatch", "border-amber-200 text-amber-800 bg-amber-50/60", "bg-amber-500 border-amber-500 text-white", "users", "Gender_TRF and Gender_IGV disagree"],
+  ].filter(([k]) => (k === "mismatch" ? mergeGender : ["all", "pass", "fail"].includes(k) || counts[k] > 0 || show === k));
+  const stages = Object.entries(stageCounts).sort((a, b) => b[1] - a[1]);
+
   return (
-    <div className="space-y-2">
+    <div className="space-y-3">
       {editing && (
-        <div className="flex flex-wrap items-center gap-2 rounded-lg border border-brand-200 bg-brand-50/50 px-3 py-2">
-          <span className="text-xs text-slate-600"><b>Editing</b> — change the TAT, ITDose status, Repeat Expansion and Review cells in the table below (ITDose / Repeat Expansion also update Sample Info), and pick PASS / FAIL in the Status column (Automatic = worked out from the QC stages).</span>
-          <div className="ml-auto flex gap-2">
-            <button className="btn-ghost !py-1 !px-3 text-xs" onClick={close} disabled={busy}>Cancel</button>
-            <button className="btn-primary !py-1 !px-3 text-xs" onClick={save} disabled={busy || !Object.keys(edits).length}>{busy ? <Spinner /> : null} Save changes</button>
-          </div>
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2 rounded-xl border border-brand-200 bg-gradient-to-r from-brand-50 via-white to-white px-3 py-2 text-xs">
+          <span className="inline-flex items-center gap-1.5 font-bold text-brand-800">
+            <Icon name="notepadPen" size={14} /> Editing
+          </span>
+          <span className="text-slate-600" title="ITDose / Repeat Expansion also update Sample Info. Status: Auto = worked out from the QC stages; PASS / FAIL = set by hand.">
+            {[...EDIT_FIELDS.map((k) => FIELD_LABEL[k]), "Status"].join(" · ")}
+            <Icon name="info" size={12} className="inline ml-1 -mt-0.5 text-slate-400" />
+          </span>
+          <span className="hidden lg:inline text-slate-400">
+            <kbd className="kbd">Enter</kbd> next row · <kbd className="kbd">Ctrl S</kbd> save
+          </span>
+          {visSids.length > 0 && (
+            <div className="ml-auto flex flex-wrap items-center gap-2">
+              <span className="text-slate-500">For the <b className="text-slate-700">{visSids.length}</b> shown:</span>
+              {F.tat >= 0 && (
+                <form className="inline-flex" onSubmit={(e) => { e.preventDefault(); if (bulkTat.trim()) applyToShown("tat", bulkTat.trim()); }}>
+                  <input value={bulkTat} onChange={(e) => setBulkTat(e.target.value)} placeholder="TAT" maxLength={50} aria-label="TAT for every shown sample"
+                    className="w-20 rounded-l-md border border-slate-300 bg-white px-2 py-1 text-xs outline-none focus:ring-2 focus:ring-brand-500" />
+                  <button type="submit" disabled={!bulkTat.trim()}
+                    className="rounded-r-md border border-l-0 border-slate-300 bg-white px-2 py-1 text-xs font-semibold text-brand-700 hover:bg-brand-50 disabled:text-slate-400">Fill</button>
+                </form>
+              )}
+              <StatusToggle value={bulkStatus} onChange={(x) => applyToShown("status", x)} label="Status for every shown sample" />
+            </div>
+          )}
         </div>
       )}
       {error && <Alert kind="error" onDismiss={() => setError(null)}>{error}</Alert>}
+
       <div className="flex flex-wrap items-center gap-2">
-        {[
-          ["all", "All", counts.all, "border-slate-300 text-slate-700", "bg-slate-700 border-slate-700 text-white", null],
-          ["pass", "PASS", counts.pass, "border-emerald-200 text-emerald-800 bg-emerald-50/60", "bg-emerald-600 border-emerald-600 text-white", "circleCheck"],
-          ["fail", "FAIL", counts.fail, "border-rose-200 text-rose-800 bg-rose-50/60", "bg-rose-600 border-rose-600 text-white", "circleX"],
-          ["mismatch", "Gender mismatch", counts.mismatch, "border-amber-200 text-amber-800 bg-amber-50/60", "bg-amber-500 border-amber-500 text-white", "users"],
-        ].filter(([k]) => k !== "mismatch" || G.trf >= 0).map(([k, label, n, idle, on, icon]) => (
+        {chips.map(([k, label, idle, on, icon, hint]) => (
           <button key={k} type="button" aria-pressed={show === k} onClick={() => setShow(show === k && k !== "all" ? "all" : k)}
-            title={k === "all" ? "Show every sample" : `Show only ${label} samples (click again for all)`}
-            className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-semibold transition ${show === k ? on : `${idle} hover:brightness-95`}`}>
+            title={k === "all" ? hint : `${hint} (click again for all)`}
+            className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold transition ${show === k ? `${on} shadow-sm` : `${idle} hover:brightness-95`}`}>
             {icon && <Icon name={icon} size={14} />}
-            <span className="tabular-nums text-sm font-bold leading-none">{n}</span> {label}
+            <span className="tabular-nums text-sm font-bold leading-none">{counts[k]}</span> {label}
           </button>
         ))}
-        <label className="ml-auto relative">
-          <span className="absolute left-2 top-1/2 -translate-y-1/2 text-slate-400"><Icon name="search" size={14} /></span>
-          <input type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search ID / name / Gen_ID"
-            className="w-60 rounded-lg border border-slate-300 bg-white pl-7 pr-2 py-1 text-xs outline-none focus:ring-2 focus:ring-brand-500" />
+        <label className="ml-auto relative w-full sm:w-72">
+          <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400"><Icon name="search" size={14} /></span>
+          <input ref={searchRef} type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search ID / name / Gen_ID"
+            className="w-full rounded-lg border border-slate-300 bg-white pl-8 pr-8 py-1.5 text-xs outline-none focus:ring-2 focus:ring-brand-500" />
+          {!query && <kbd className="kbd absolute right-2 top-1/2 -translate-y-1/2" title="Press / to search">/</kbd>}
         </label>
       </div>
-      <div className="border border-slate-200 rounded-lg overflow-auto" style={{ maxHeight: maxH }}>
-        <table className="text-xs">
-          <tbody>
-            {rowsToShow.map(({ row, r }) => {
-              const sid = r >= headRows && A >= 0 ? bySample[String(row[A])] : null;
-              return (
-                <tr key={r} className={r < headRows ? "bg-slate-50 font-semibold" : "group/row hover:bg-slate-50/60"}>
-                  {order.map((c) => {
-                    const v = row[c];
-                    const f = sid && editing ? (EDIT_FIELDS.find((k) => F[k] === c) || null) : null;
-                    return f ? (
-                      <td key={c} style={frozenStyle(c)} className={`p-0 border-b border-slate-100 bg-white ${fz(c, true)}`}>
-                        <input className={`w-full ${f === "review" ? "min-w-[16rem]" : f === "tat" ? "min-w-[5rem]" : "min-w-[9rem]"} px-2 py-1 text-xs outline-none ring-1 ring-inset ring-brand-200 focus:ring-2 focus:ring-brand-500`}
-                          maxLength={f === "review" ? 500 : f === "tat" ? 50 : 200} value={edits[sid]?.[f] ?? (v ?? "")}
-                          onChange={(e) => setEdits((x) => ({ ...x, [sid]: { ...x[sid], [f]: e.target.value } }))} />
-                      </td>
-                    ) : c === S && r >= headRows && sid && editing ? (
-                      // Editing: PASS / FAIL from a dropdown; "Automatic" goes back to the computed Status.
-                      <td key={c} className={`px-2 py-1 border-b border-slate-100 bg-white ${PIN}`}>
-                        <select value={edits[sid]?.status ?? (state.status_override?.[sid] || "")}
-                          onChange={(e) => setEdits((x) => ({ ...x, [sid]: { ...x[sid], status: e.target.value } }))}
-                          title="Choose PASS or FAIL by hand, or Automatic for the Status worked out from the QC stages. Add a Review note saying why."
-                          className={`w-[15rem] rounded-md border px-2 py-1 text-xs font-semibold outline-none focus:ring-2 focus:ring-brand-500 ${{
-                            PASS: "border-emerald-300 bg-emerald-50 text-emerald-800", FAIL: "border-rose-300 bg-rose-50 text-rose-800",
-                          }[edits[sid]?.status ?? (state.status_override?.[sid] || "")] || "border-slate-300 bg-white text-slate-700"}`}>
-                          <option value="">Automatic{state.status_override?.[sid] ? "" : ` (${String(v ?? "").slice(0, 40)})`}</option>
-                          <option value="PASS">PASS</option>
-                          <option value="FAIL">FAIL</option>
-                        </select>
-                      </td>
-                    ) : c === S && r >= headRows ? (
-                      <td key={c} title={String(v ?? "")} className={`px-2 py-1 border-b border-slate-100 bg-white group-hover/row:bg-slate-50 ${PIN}`}>
-                        <ChecklistStatus value={v} manual={!!(sid && state.status_override?.[sid])} />
-                      </td>
-                    ) : r >= headRows && (c === G.trf || c === G.igv) && mismatch(row) ? (
-                      // Gender_TRF and Gender_IGV disagree: both cells amber with a warning sign.
-                      <td key={c} title={`Gender mismatch: TRF says ${row[G.trf]}, IGV says ${row[G.igv]}`} style={frozenStyle(c)}
-                        className={`px-2 py-1 whitespace-nowrap border-b border-amber-200 bg-amber-100 text-amber-900 font-semibold ${fz(c, true)}`}>
-                        <span aria-hidden="true" className="mr-1">⚠</span>{v ?? ""}<span className="sr-only"> (gender mismatch)</span>
-                      </td>
-                    ) : r < headRows ? (
-                      // Header cell: sticks to the top; every column but Status has a freeze pin.
-                      <td key={c} ref={row === head ? (el) => { thRefs.current[c] = el; } : undefined} style={frozenStyle(c)}
-                        className={`group/th px-2 py-1 whitespace-nowrap ${HEAD} ${isFrozen(c) || c === S ? "z-[3]" : "z-[2]"} ${c === S ? PIN.replace("z-[1]", "") : frozenEdge(c)}`}>
-                        {c === S || row !== head ? (v ?? "") : (
-                          <span className="inline-flex items-center gap-1.5">{v ?? ""}<FreezePinButton on={isFrozen(c)} onClick={() => toggleFreeze(c)} /></span>
-                        )}
-                      </td>
-                    ) : (
-                      <td key={c} style={frozenStyle(c)}
-                        className={`px-2 py-1 whitespace-nowrap border-b border-slate-100 max-w-[18rem] overflow-hidden text-ellipsis ${fz(c, false)}`}>{v ?? ""}</td>
-                    );
-                  })}
-                </tr>
-              );
-            })}
-          </tbody>
+
+      {stages.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5 text-xs">
+          <span className="font-semibold text-slate-500 mr-0.5">Failing at</span>
+          {stages.map(([name, n]) => (
+            <button key={name} type="button" aria-pressed={stage === name} onClick={() => setStage(stage === name ? null : name)}
+              title={stage === name ? "Show every stage again" : `Show only samples failing at ${name}`}
+              className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-medium transition ${stage === name ? "bg-rose-600 border-rose-600 text-white" : "border-rose-200 bg-white text-rose-700 hover:bg-rose-50"}`}>
+              {name} <b className="tabular-nums">{n}</b>
+            </button>
+          ))}
+        </div>
+      )}
+
+      <div ref={tableRef} className="border border-slate-200 rounded-xl overflow-auto bg-white shadow-sm" style={{ maxHeight: maxH }}>
+        <table className="text-xs w-full">
+          <thead>
+            {sheet.rows.slice(0, headRows).map((row, r) => <tr key={r}>{order.map((c) => headerCell(row, c))}</tr>)}
+          </thead>
+          <tbody>{visible.map(bodyRow)}</tbody>
         </table>
         {visible.length === 0 && (
-          <p className="px-3 py-6 text-center text-xs text-slate-500">
-            No samples match{q ? <> “{query}”</> : null}{show !== "all" ? " in this filter" : ""}. <button className="text-brand-700 font-semibold hover:underline" onClick={() => { setShow("all"); setQuery(""); }}>Show all</button>
+          <p className="px-3 py-8 text-center text-xs text-slate-500">
+            No samples match{q ? <> “{query}”</> : null}{show !== "all" || stage ? " in this filter" : ""}. <button className="text-brand-700 font-semibold hover:underline" onClick={clearFilters}>Show all</button>
           </p>
         )}
       </div>
-      {(show !== "all" || q) && visible.length > 0 && (
-        <p className="text-xs text-slate-500">Showing {visible.length} of {counts.all} samples.</p>
+      {filtered && visible.length > 0 && (
+        <p className="text-xs text-slate-500">
+          Showing {visible.length} of {counts.all} samples. <button className="text-brand-700 font-semibold hover:underline" onClick={clearFilters}>Clear filters</button>
+        </p>
+      )}
+
+      {editing && (
+        <div className="sticky bottom-3 z-20 flex flex-wrap items-center gap-3 rounded-xl border border-slate-200 bg-white/95 backdrop-blur px-4 py-2.5 shadow-lg shadow-slate-900/10">
+          <span className={`inline-flex items-center gap-2 text-sm ${nChanged ? "font-semibold text-amber-700" : "text-slate-500"}`}>
+            <span className={`w-2 h-2 rounded-full ${nChanged ? "bg-amber-500 animate-pulse" : "bg-slate-300"}`} />
+            {nChanged ? `${nChanged} sample${nChanged > 1 ? "s" : ""} changed, not saved yet` : "No changes yet"}
+          </span>
+          <div className="ml-auto flex gap-2">
+            <button className="btn-ghost !py-1.5 !px-3 text-xs" onClick={close} disabled={busy}>{nChanged ? "Discard" : "Done"}</button>
+            <button className="btn-primary !py-1.5 !px-4 text-xs disabled:!opacity-100 disabled:!bg-slate-200 disabled:!text-slate-500 disabled:!shadow-none"
+              onClick={save} disabled={busy || !nChanged}>
+              {busy ? <Spinner /> : <Icon name="check" size={14} />} Save changes
+            </button>
+          </div>
+        </div>
       )}
     </div>
   );
 }
+
+/** A copy of `obj` without `key`. */
+function omit(obj, key) { const n = { ...obj }; delete n[key]; return n; }
+
+/** A cell value as text ("" for empty). */
+function v0(v) { return v ?? ""; }
 
 /** Gender_TRF vs Gender_IGV disagree (same rule as the server: first letter M/F; "Male(Mcc)" = "Male").
  *  Empty on either side is not a mismatch (still pending). */
@@ -3091,36 +3358,30 @@ function genderMismatch(trf, igv) {
 
 /** A Checklist Status cell: a PASS / FAIL / PENDING badge and, for FAIL, one tag per failed stage
  *  ("FAIL – Fastp, VCF QC (missing)"); missing data is a grey tag, a failed check a red one. */
-function ChecklistStatus({ value, manual = false }) {
-  const text = String(value ?? "").trim();
-  const m = text.match(/^(PASS|FAIL|PENDING)\s*[–-]?\s*(.*)$/i);
-  if (!m) return <span className="text-slate-500">{text}</span>;
-  const key = m[1].toUpperCase();
-  const reasons = m[2] ? m[2].split(/\s*,\s*/).filter(Boolean) : [];
+function ChecklistStatus({ value, manual = false, className = "w-[15rem]" }) {
+  const { key, text, reasons } = parseChecklistStatus(value);
+  if (!key) return <span className="text-slate-500">{text}</span>;
   const badge = { PASS: "bg-emerald-100 text-emerald-800", FAIL: "bg-rose-100 text-rose-800", PENDING: "bg-amber-100 text-amber-800" }[key];
   return (
-    <div className="flex flex-wrap items-center gap-1 w-[15rem]">
+    <div className={`flex flex-wrap items-center gap-1 ${className}`}>
       <span className={`rounded px-1.5 py-px text-[0.68rem] font-bold tracking-wide ${badge}`}>{key}</span>
       {manual && (
         <span title="Status chosen by hand in the Checklist (not the automatic result)"
-          className="inline-flex items-center gap-0.5 rounded-full border border-slate-200 bg-slate-50 px-1.5 py-px text-[0.68rem] font-medium text-slate-600">
+          className="inline-flex items-center gap-0.5 rounded-full border border-violet-200 bg-violet-50 px-1.5 py-px text-[0.68rem] font-medium text-violet-700">
           <Icon name="notepadPen" size={10} /> set by hand
         </span>
       )}
-      {reasons.map((r) => {
-        const missing = /\(missing\)/i.test(r);
-        return (
-          <span key={r} className={`rounded-full px-1.5 py-px text-[0.68rem] font-medium whitespace-nowrap border ${missing ? "border-slate-200 bg-slate-50 text-slate-600" : "border-rose-200 bg-rose-50 text-rose-700"}`}>
-            {missing ? <>{r.replace(/\s*\(missing\)/i, "")} <span className="opacity-70">· missing</span></> : r}
-          </span>
-        );
-      })}
+      {reasons.map((r) => (
+        <span key={r.raw} className={`rounded-full px-1.5 py-px text-[0.68rem] font-medium whitespace-nowrap border ${r.missing ? "border-slate-200 bg-slate-50 text-slate-600" : "border-rose-200 bg-rose-50 text-rose-700"}`}>
+          {r.missing ? <>{r.name} <span className="opacity-70">· missing</span></> : r.raw}
+        </span>
+      ))}
     </div>
   );
 }
 
 /** Checklist stage: the workbook's Checklist sheet, as it was previously only visible in Review & submit. */
-function ChecklistSheetStage({ state, setState, runNumber, continueRef }) {
+function ChecklistSheetStage({ state, setState, runNumber, continueRef, postEdit = false, onDirty, actionsSlot = null }) {
   continueRef.current = async () => true;
   const [editing, setEditing] = useState(false);
   const [sheet, setSheet] = useState(null);
@@ -3144,38 +3405,68 @@ function ChecklistSheetStage({ state, setState, runNumber, continueRef }) {
       else await downloadGeneratedConsolidated(runNumber);
     } catch (e) { setError(e.message); } finally { setDownloading(null); }
   };
+  // Edit and download buttons: in the stage's title row, or (Post-processing) in the run header via `actionsSlot`.
+  const actions = (
+    <>
+      {state.all_complete && !editing && (
+        <>
+          <button className="btn-ghost !py-1 !px-3 text-xs" disabled={!!downloading} onClick={() => download("sheet")}
+            title="Download the Checklist sheet as Excel">
+            {downloading === "sheet" ? <Spinner /> : <Icon name="download" size={14} />} Download Excel
+          </button>
+          <MoreMenu small items={[
+            { label: "Download Checklist sheet", hint: "This table only, as Excel", icon: "download", onClick: () => download("sheet") },
+            { label: "Download full consolidated Excel", hint: "Every sheet of the workbook, as it stands now", icon: "table", onClick: () => download("all") },
+          ]} />
+        </>
+      )}
+      {(postEdit || state.editable) && state.all_complete && !editing && (
+        <button className={`${postEdit ? "btn-primary" : "btn-ghost"} !py-1 !px-3 text-xs`} onClick={() => setEditing(true)}><Icon name="notepadPen" size={14} /> Edit</button>
+      )}
+      {editing && actionsSlot && (
+        <span className="inline-flex items-center gap-1.5 rounded-full bg-brand-100 px-2.5 py-1 text-xs font-bold text-brand-800">
+          <Icon name="notepadPen" size={13} /> Editing
+        </span>
+      )}
+    </>
+  );
   return (
     <section className="stage-shell space-y-3">
-      <div className="border-b border-slate-200 pb-2 flex flex-wrap items-center gap-2">
-        <h3 className="text-lg font-bold text-slate-900 leading-tight mr-auto">8. Checklist</h3>
-        {state.all_complete && !editing && (
-          <>
-            <button className="btn-ghost !py-1 !px-3 text-xs" disabled={!!downloading} onClick={() => download("sheet")}
-              title="Download the Checklist sheet as Excel">
-              {downloading === "sheet" ? <Spinner /> : <Icon name="download" size={14} />} Download Excel
-            </button>
-            <MoreMenu small items={[
-              { label: "Download Checklist sheet", hint: "This table only, as Excel", icon: "download", onClick: () => download("sheet") },
-              { label: "Download full consolidated Excel", hint: "Every sheet of the workbook, as it stands now", icon: "table", onClick: () => download("all") },
-            ]} />
-          </>
-        )}
-        {state.editable && state.all_complete && !editing && (
-          <button className="btn-ghost !py-1 !px-3 text-xs" onClick={() => setEditing(true)}><Icon name="notepadPen" size={14} /> Edit</button>
-        )}
-      </div>
+      {actionsSlot ? createPortal(actions, actionsSlot) : (
+        <div className="border-b border-slate-200 pb-2 flex flex-wrap items-center gap-2">
+          <h3 className="text-lg font-bold text-slate-900 leading-tight mr-auto">{postEdit ? "Checklist" : "8. Checklist"}</h3>
+          {actions}
+        </div>
+      )}
       {downloading === "all" && <p className="text-xs text-slate-500 flex items-center gap-2"><Spinner /> Building the full workbook…</p>}
       {error && <Alert kind="error" onDismiss={() => setError(null)}>{error}</Alert>}
       {!state.all_complete ? (
         <Alert kind="warn">Complete these stages first: {pending.map((x) => x.title).join(", ")}.</Alert>
       ) : !sheet && !error ? <Spinner /> : sheet && (
         <>
-          <ChecklistSheetView sheet={sheet} state={state} setState={setState} runNumber={runNumber} editing={editing} onDone={() => setEditing(false)} />
-          <p className="text-xs text-slate-500">Checklist sheet of the generated workbook, built from the previous stages.</p>
+          <ChecklistSheetView sheet={sheet} state={state} setState={setState} runNumber={runNumber} editing={editing} onDone={() => setEditing(false)}
+            onDirty={onDirty} postEdit={postEdit} canEdit={(postEdit || !!state.editable) && !!state.all_complete} maxH={postEdit ? "max(22rem, calc(100vh - 15rem))" : undefined} />
+          {!postEdit && <p className="text-xs text-slate-500">Checklist sheet of the generated workbook, built from the previous stages.</p>}
         </>
       )}
     </section>
   );
+}
+
+/** Just the builder's Checklist stage for one run, on its own (Post-processing → Checklist).
+ *  Same data, view, edit and downloads as step 8 of Build QC info. */
+export function ChecklistOnly({ runNumber, onDirty, actionsSlot }) {
+  const [state, setState] = useState(null);
+  const [error, setError] = useState(null);
+  const continueRef = useRef(null);
+  useEffect(() => {
+    let live = true;
+    api.consolidated.get(runNumber).then((st) => live && setState(st)).catch((e) => live && setError(e.message));
+    return () => { live = false; };
+  }, [runNumber]);
+  if (error) return <Alert kind="error">{error}</Alert>;
+  if (!state) return <div className="py-10 flex justify-center"><Spinner /></div>;
+  return <ChecklistSheetStage state={state} setState={setState} runNumber={runNumber} continueRef={continueRef} postEdit onDirty={onDirty} actionsSlot={actionsSlot} />;
 }
 
 /* ------------------------------------------------------------- Review / submit */

@@ -433,6 +433,8 @@ def download_standard_al(run_number: str, db: Session = Depends(get_db),
 # --------------------------------------------------------------------------- builder (Primary Team)
 
 primary = require_role("primary_team")
+# May read a run's consolidated data (Post-processing → Checklist); only Primary Team may change it.
+readers = require_role("primary_team", "primary_head", "bioinfo_head")
 FT_ROLES = require_role("primary_team", "primary_head", "bioinfo_head")  # may view / change Fastp thresholds
 
 
@@ -483,9 +485,12 @@ def save_qc_rules(stage: str, body: QcRulesBody, user: models.User = Depends(FT_
 
 
 @router.get("")
-def get_state(run_number: str, db: Session = Depends(get_db), user: models.User = Depends(primary)):
+def get_state(run_number: str, db: Session = Depends(get_db), user: models.User = Depends(readers)):
     run = _run(db, run_number)
-    return _state(run, _draft(db, run))
+    out = _state(run, _draft(db, run))
+    if user.role != "primary_team":
+        out["editable"] = False  # heads view the checklist read-only
+    return out
 
 
 class SampleInfoRows(BaseModel):
@@ -983,6 +988,20 @@ def save_checklist(run_number: str, body: TatRows, db: Session = Depends(get_db)
     Gender columns are copied from Sample Info and are never changed by this stage."""
     run = _run(db, run_number)
     _editable(run)
+    return _apply_checklist(db, run, body, user, reopen=True)
+
+
+@router.put("/stages/checklist/post")
+def save_checklist_post(run_number: str, body: TatRows, db: Session = Depends(get_db), user: models.User = Depends(readers)):
+    """Post-processing → Checklist edit: the same fields as the builder's Checklist, by Primary Team or
+    either head, at any stage of the run (also after the consolidated Excel was submitted). On a run
+    that is no longer editable a TAT change does not re-open the Checklist stage."""
+    run = _run(db, run_number)
+    locked = run.status == "completed" or STAGE_INDEX[run.current_stage] > STAGE_INDEX["excel_uploaded"]
+    return _apply_checklist(db, run, body, user, reopen=not locked)
+
+
+def _apply_checklist(db: Session, run: models.Run, body: "TatRows", user: models.User, reopen: bool):
     d = _draft(db, run)
     data = _data(d)
     ids = {s["sample_id"] for s in _samples(d)["samples"]}
@@ -1026,7 +1045,7 @@ def save_checklist(run_number: str, body: TatRows, db: Session = Depends(get_db)
                 data["status_override"].pop(sid, None)
     # A review note (e.g. how a gender mismatch was resolved) doesn't change the checklist's data,
     # so it doesn't re-open a finished stage; a TAT change still does.
-    if tat_changed:
+    if tat_changed and reopen:
         data["done"]["checklist"] = False
     _save(db, d, data, user)
     return _state(run, d)
@@ -1234,14 +1253,14 @@ def restore_samples(run_number: str, body: RemoveSamplesBody, db: Session = Depe
 # --------------------------------------------------------------------------- generate / submit
 
 @router.get("/preview")
-def preview(run_number: str, db: Session = Depends(get_db), user: models.User = Depends(primary)):
+def preview(run_number: str, db: Session = Depends(get_db), user: models.User = Depends(readers)):
     run = _run(db, run_number)
     _, pv = _generate(run, _draft(db, run))
     return pv
 
 
 @router.get("/download")
-def download(run_number: str, db: Session = Depends(get_db), user: models.User = Depends(primary)):
+def download(run_number: str, db: Session = Depends(get_db), user: models.User = Depends(readers)):
     run = _run(db, run_number)
     xlsx, _ = _generate(run, _draft(db, run))
     return Response(xlsx, media_type=XLSX_TYPE,
@@ -1254,7 +1273,7 @@ _STAGE_SHEETS = {"sample_info": "Sample-Info", "fastp": "Fastp", "checklist": "C
 
 @router.get("/stages/{stage}/download")
 def download_stage(run_number: str, stage: str, with_previous: bool = False,
-                   db: Session = Depends(get_db), user: models.User = Depends(primary)):
+                   db: Session = Depends(get_db), user: models.User = Depends(readers)):
     """Excel of one stage's data as it stands now (no completion required), either just that
     stage's sheet or that stage plus every stage before it."""
     if stage not in _STAGE_SHEETS:
@@ -1461,7 +1480,7 @@ async def import_workbook(run_number: str, file: UploadFile = File(...), db: Ses
 
 
 @overview_router.get("/runs")
-def list_buildable_runs(db: Session = Depends(get_db), user: models.User = Depends(require_role("primary_team"))):
+def list_buildable_runs(db: Session = Depends(get_db), user: models.User = Depends(readers)):
     """Runs whose consolidated Excel has not been submitted yet — the Primary Team's
     "Build Excel" worklist — with whether the Standard AL arrived and how far each stage is."""
     out = []

@@ -49,6 +49,7 @@ const ICON_PATHS = {
   filter: "M3 5h18l-7 8.5V20l-4-2v-4.5z",
   chevronDown: "M6 9l6 6 6-6",
   notepadPen: "M6 2.5h9l4 4v15h-13z M15 2.5v4h4 M8.5 12h5.5 M14 17.2l4.3-4.3 1.6 1.6-4.3 4.3-2.1.5z",
+  listChecks: "M3 6l1.5 1.5L7 5 M3 12l1.5 1.5L7 11 M3 18l1.5 1.5L7 17 M10.5 6H21 M10.5 12H21 M10.5 18H21",
 };
 
 export function Icon({ name, size = 18, className = "", strokeWidth = 1.8 }) {

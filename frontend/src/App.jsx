@@ -11,6 +11,8 @@ import BuildExcel from "./components/BuildExcel";
 import Preprocessing from "./components/preprocessing/Preprocessing";
 import { BuildNavContext } from "./buildNav";
 import QCReport from "./components/QCReport";
+import PostProcessing, { EmptySection } from "./components/PostProcessing";
+import PostChecklist from "./components/PostChecklist";
 import PendingRuns from "./components/PendingRuns";
 import RunHistory from "./components/RunHistory";
 import ReportMailHost from "./components/ReportMail";
@@ -113,6 +115,8 @@ export default function App() {
   }, [viewingRun]);
   // Run whose consolidated-Excel builder should open as soon as the Build Excel tab shows.
   const [buildRun, setBuildRun] = useState(null);
+  // Which Post-processing section is open (Checklist / QC Report / Monthly Report).
+  const [postSection, setPostSection] = useState(null);
   const goBuild = useCallback((runNumber) => {
     setBuildRun(runNumber);
     setViewingRun(null);
@@ -294,14 +298,24 @@ export default function App() {
     { id: "work", label: "My work", badge: pendingCount, icon: "clock" },
     ...(effUser.role !== "wetlab" ? [{ id: "preprocessing", label: "Pre-processing", icon: "filter" }] : []),
     ...(effUser.role === "primary_team" ? [{ id: "build", label: "Build QC info", icon: "layers" }] : []),
-    ...(effUser.role !== "wetlab"
-      ? [
-          { id: "analysis", label: "Histogram", icon: "activity" },
-          { id: "monthly", label: "Monthly Report", icon: "file" },
-        ]
-      : []),
-    ...(QC_REPORT_ROLES.includes(effUser.role) ? [{ id: "qcreport", label: "QC Report", icon: "file" }] : []),
+    ...(effUser.role !== "wetlab" ? [{ id: "postprocessing", label: "Post-processing", icon: "listChecks" }] : []),
+    ...(effUser.role !== "wetlab" ? [{ id: "analysis", label: "Histogram", icon: "activity" }] : []),
     ...(canManageUsers(user) ? [{ id: "admin", label: "User Management", icon: "users" }] : []),
+  ];
+  // Post-processing sections, gated by role (heads see the Checklist read-only).
+  const postSections = [
+    ...(effUser.role === "primary_team" || QC_REPORT_ROLES.includes(effUser.role)
+      ? [{ id: "checklist", label: "Checklist", icon: "table", desc: "Build QC info's Checklist stage", render: () => <PostChecklist refreshKey={refreshKey} /> }]
+      : []),
+    // Placeholders for now: no content yet.
+    { id: "tat", label: "TAT sheet", icon: "clock", desc: "Turnaround time per sample", render: () => <EmptySection icon="clock" title="TAT sheet" /> },
+    { id: "sampleinfo", label: "Sample info", icon: "clipboard", desc: "Sample details per run", render: () => <EmptySection icon="clipboard" title="Sample info" /> },
+    ...(QC_REPORT_ROLES.includes(effUser.role)
+      ? [{ id: "qcreport", label: "QC Report", icon: "file", desc: "Per-run QC PDFs", render: () => <QCReport onViewRun={setViewingRun} /> }]
+      : []),
+    ...(effUser.role !== "wetlab"
+      ? [{ id: "monthly", label: "Monthly Report", icon: "calendar", desc: "Runs and samples by month", render: () => <MonthlyReport user={effUser} onViewRun={setViewingRun} /> }]
+      : []),
   ];
   return (
     <BuildNavContext.Provider value={goBuild}>
@@ -361,12 +375,10 @@ export default function App() {
           <Preprocessing runs={runs} role={effUser.role} />
         ) : tab === "build" && effUser.role === "primary_team" ? (
           <BuildExcel refreshKey={refreshKey} autoOpenRun={buildRun} onAutoOpened={() => setBuildRun(null)} onSubmitted={() => afterChange("Consolidated Excel submitted for review.")} />
+        ) : tab === "postprocessing" && effUser.role !== "wetlab" ? (
+          <PostProcessing sections={postSections} active={postSection} onChange={setPostSection} />
         ) : tab === "analysis" && effUser.role !== "wetlab" ? (
           <Analysis />
-        ) : tab === "monthly" && effUser.role !== "wetlab" ? (
-          <MonthlyReport user={effUser} onViewRun={setViewingRun} />
-        ) : tab === "qcreport" && QC_REPORT_ROLES.includes(effUser.role) ? (
-          <QCReport onViewRun={setViewingRun} />
         ) : tab === "admin" && canManageUsers(user) ? (
           <AdminUsers actorRole={user.real_role || user.role} />
         ) : (
