@@ -753,8 +753,9 @@ _STATUS_STYLE = {  # Excel's standard Good / Bad cell colours
 def checklist_status(fastp_res, hs_res, hs_rules: bool, has_hs: bool, hs_manual, vcf_res, vcf_rules: bool,
                      has_vcf: bool, trf, igv) -> str:
     """Checklist sheet Status: PASS only when Fastp, Gender, HS metrics and VCF QC all passed, else
-    "FAIL – <stages>". Missing data counts as a failure. A Pass/Fail typed by hand in the HS metrics
-    table wins over its rule; HS / VCF are judged only when they have rules (or a hand-typed status)."""
+    "FAIL – <stages>". Missing data counts as a failure; missing VCF data always does (with or without
+    VCF rules). A Pass/Fail typed by hand in the HS metrics table wins over its rule; HS values and VCF
+    values are judged only when they have rules (or a hand-typed status)."""
     failed = []
     if fastp_res is None:
         failed.append("Fastp (missing)")
@@ -777,11 +778,12 @@ def checklist_status(fastp_res, hs_res, hs_rules: bool, has_hs: bool, hs_manual,
             failed.append("HS metrics (missing)")
         elif hs_res and hs_res["key"] == "fail":
             failed.append("HS metrics")
-    if vcf_rules:
-        if not has_vcf or (vcf_res and vcf_res["key"] == "incomplete"):
-            failed.append("VCF QC (missing)")
-        elif vcf_res and vcf_res["key"] == "fail":
-            failed.append("VCF QC")
+    # VCF QC: no VCF data is always a failure, on every server, whether or not VCF rules are set up
+    # (rules are stored per server). The values themselves are judged only when rules exist.
+    if not has_vcf or (vcf_res and vcf_res["key"] == "incomplete"):
+        failed.append("VCF QC (missing)")
+    elif vcf_rules and vcf_res and vcf_res["key"] == "fail":
+        failed.append("VCF QC")
     return "FAIL – " + ", ".join(failed) if failed else "PASS"
 
 

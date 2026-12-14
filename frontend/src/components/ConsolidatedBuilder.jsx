@@ -3223,6 +3223,16 @@ function ChecklistSheetView({ sheet, state, setState, runNumber, editing, onDone
               </td>
             );
           }
+          const failedWhy = sid && state.checklist_failed?.[sid]?.[head[c]];
+          if (failedWhy) {
+            // This metric failed its QC rule (Q30 / After Data from Fastp, 1X / 20X from HS metrics).
+            return (
+              <td key={c} style={lead(c)} title={failedWhy}
+                className={`px-2.5 py-1.5 whitespace-nowrap border-b border-rose-200 bg-rose-100 text-rose-800 font-semibold ${fz(c)}`}>
+                {v0(v)}<span className="sr-only"> (failed: {failedWhy})</span>
+              </td>
+            );
+          }
           return (
             <td key={c} style={lead(c)} title={v == null || v === "" ? undefined : String(v)}
               className={`px-2.5 py-1.5 whitespace-nowrap border-b border-slate-100 max-w-[18rem] overflow-hidden text-ellipsis text-slate-700 ${bg} ${fz(c)}`}>{v0(v)}</td>

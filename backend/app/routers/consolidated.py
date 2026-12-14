@@ -212,6 +212,46 @@ def _review_text(v) -> str:
     return "" if not v or v == "pending" else str(v)
 
 
+# Checklist columns a failed QC metric belongs to, for pointing at the cell that failed.
+_FASTP_COL = {"q30": "Q30", "pp_q30": "Q30", "total_gb": "After Data"}
+_HS_COL = {"PCT_TARGET_BASES_1X": "1X", "PCT_TARGET_BASES_20X": "20X"}
+_OP_SIGN = {"gt": ">", "gte": "≥", "lt": "<", "lte": "≤", "eq": "=", "neq": "≠"}
+
+
+def _checklist_failed_cells(ordered: list[dict], data: dict, fp_cfg, hs_cfg) -> dict:
+    """{sample_id: {Checklist column: why}} for metrics that failed their QC rule and have a Checklist
+    column (Fastp: Q30, total data; HS metrics: 1X, 20X). A Status typed by hand in the HS table wins
+    over its rules, so those samples get no HS cell marks."""
+    out = {}
+    tiers = {t["key"]: t for t in (fp_cfg or {}).get("tiers", [])}
+    for s in ordered:
+        sid, cells = s["sample_id"], {}
+        after = (data["fastp"].get(sid) or {}).get("after") or {}
+        res = FT.evaluate(fp_cfg, after) if fp_cfg else None
+        for p in (fp_cfg or {}).get("parameters", []) if res else []:
+            t = tiers.get(res["details"].get(p["key"]))
+            col = _FASTP_COL.get(p["key"])
+            if col and p.get("enabled", True) and t and t["pass"] is False:
+                try:
+                    v = FT.METRICS[p["key"]](after)
+                    shown = f"{v:g}" if isinstance(v, (int, float)) else str(v)
+                except (KeyError, ValueError, TypeError):
+                    shown = "?"
+                cells[col] = f"Fastp: {p['label']} {shown} {p.get('unit') or ''}".rstrip() + f" — {t['label']}"
+        values = data["hs"].get(sid)
+        manual = ((data["hs_notes"].get(sid) or {}).get("status"))
+        qc = QR.evaluate(hs_cfg, values) if hs_cfg and values and not manual else None
+        for r in (hs_cfg or {}).get("rules", []) if qc else []:
+            col = _HS_COL.get(r["metric"])
+            if col and qc["details"].get(r["id"]) == "fail":
+                rule = (f"{_OP_SIGN[r['op']]} {r['value']:g}" if r["op"] in _OP_SIGN
+                        else f"{r['op']} {r['value']:g}–{r['value2']:g}")
+                cells[col] = f"HS metrics: {col} {values.get(r['metric'])} fails the rule {rule}"
+        if cells:
+            out[sid] = cells
+    return out
+
+
 def _state(run: models.Run, d: models.ConsolidatedDraft) -> dict:
     al = _samples(d)
     data = _data(d)
@@ -264,6 +304,7 @@ def _state(run: models.Run, d: models.ConsolidatedDraft) -> dict:
         } for s in ordered],
         "checklist_columns": ["S.No", "Anderson_ID", "Sample_Name", "Test", "TAT", "Gen_ID", "Gender_TRF", "Gender_IGV",
                               "Before Data", "After Data", "Q30", "1X", "20X", "ITDose status", "Repeat Expansion", "Status", "Review"],
+        "checklist_failed": _checklist_failed_cells(ordered, data, fp_cfg, hs_cfg),
         "status_override": {s["sample_id"]: data["status_override"][s["sample_id"]]
                             for s in ordered if s["sample_id"] in data["status_override"]},
         "checklist": [{"sample_id": s["sample_id"], "values": row}

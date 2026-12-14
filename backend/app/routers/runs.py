@@ -24,6 +24,7 @@ from ..workflow import (
 from ..sheet_ingest import ingest_consolidated_excel, looks_like_excel
 from ..email_notify import send_new_transfer_email
 from ..file_naming import with_consolidated_suffix
+from ..shared_export import copy_approved
 
 router = APIRouter(prefix="/api/runs", tags=["runs"])
 
@@ -594,6 +595,13 @@ async def complete_current_stage(db: Session, run: models.Run, user: models.User
             # The new attachment and complete audit trail are already committed. A
             # leftover orphan on disk is harmless and should not fail the re-upload.
             pass
+    # An approved consolidated Excel / PDF is also copied to the shared drive (one folder per run).
+    # Done after the commit: a failed copy never undoes the approval, the Primary Team is told instead.
+    if is_review and action == "approved":
+        problem = copy_approved(_run_or_404(db, run.run_number), stage["id"])
+        if problem:
+            _push_notification(db, run, "primary_team", f"Run {run.run_number}: {problem}. Please copy it by hand.")
+            db.commit()
     return _detail_out(_run_or_404(db, run.run_number), user.role)
 
 
