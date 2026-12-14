@@ -253,7 +253,7 @@ export default function RunHistory({ runNumber, user, onBack, onChanged, onSilen
   );
 
   return (
-    <div ref={rootRef} className="flex flex-col gap-3 sm:gap-4 w-full max-w-[100rem] mx-auto">
+    <div ref={rootRef} className="flex flex-col gap-3 sm:gap-4 w-full">
       {/* Run header + section nav: sticks under the app header while the page scrolls. */}
       {/* Sits flush under the app header; a frosted strip fills the space above the card so
           content scrolling underneath never peeks through the gap. */}

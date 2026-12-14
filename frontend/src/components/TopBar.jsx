@@ -1,12 +1,15 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { ROLES } from "../workflow";
 import { Icon, timeAgo } from "./ui";
 import { ORGS, currentOrgId } from "../orgs";
 import { tidyRun } from "../text";
 
 const SIDEBAR_W = "19.375rem"; // 248px on a laptop; grows with the screen like the rest of the UI
-// Light side panel: white fading into a soft blue, a thin border on the right.
-const PANEL_BG = "bg-gradient-to-b from-white via-brand-50/70 to-brand-100/70 border-r border-slate-200";
+const RAIL_W = "4.5rem"; // the collapsed panel: icons only
+// Light side panel: white fading into a soft blue, a thin border on the right. The stops are
+// solid on purpose: when the hidden panel slides in over the page, a see-through gradient let
+// the page's text and buttons show behind the menu.
+const PANEL_BG = "bg-gradient-to-b from-white via-brand-50 to-brand-100 border-r border-slate-200";
 
 /** Faint DNA helix drawn at the bottom of the side panel (decoration only). */
 function PanelHelix() {
@@ -14,8 +17,11 @@ function PanelHelix() {
     const y = i * 12;
     return `${i ? "L" : "M"}${(60 + 42 * Math.sin(i / 3 + phase)).toFixed(1)} ${y}`;
   }).join(" ");
+  // The helix hangs past the panel's corner on purpose; this clipping layer keeps that overhang
+  // from counting as panel content, which used to give the panel a pointless scrollbar.
   return (
-    <svg aria-hidden="true" viewBox="0 0 120 480" className="pointer-events-none absolute -bottom-6 -right-6 h-[26rem] w-auto rotate-[24deg] text-brand-400 opacity-[0.22]">
+    <div aria-hidden="true" className="pointer-events-none absolute inset-0 overflow-hidden">
+    <svg viewBox="0 0 120 480" className="absolute -bottom-6 -right-6 h-[26rem] w-auto rotate-[24deg] text-brand-400 opacity-[0.22]">
       <path d={pts(0)} fill="none" stroke="currentColor" strokeWidth="5" strokeLinecap="round" />
       <path d={pts(Math.PI)} fill="none" stroke="currentColor" strokeWidth="5" strokeLinecap="round" />
       {Array.from({ length: 20 }, (_, i) => {
@@ -24,37 +30,63 @@ function PanelHelix() {
         return <line key={i} x1={a} y1={y} x2={b} y2={y} stroke="currentColor" strokeWidth="3" strokeLinecap="round" opacity="0.7" />;
       })}
     </svg>
+    </div>
   );
+}
+
+/** The app's mark: a deep-blue gradient tile with a bold "QC" monogram and an orange status dot
+ *  (the app's accent colour). Drawn as SVG so it stays crisp at any size. */
+function BrandMark({ size = 40 }) {
+  const id = useId();
+  return (
+    <svg width={size} height={size} viewBox="0 0 40 40" aria-hidden="true" className="shrink-0 drop-shadow-sm">
+      <defs>
+        <linearGradient id={`${id}g`} x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0" stopColor="rgb(var(--brand-500))" />
+          <stop offset="1" stopColor="rgb(var(--brand-900))" />
+        </linearGradient>
+      </defs>
+      <rect x="1" y="1" width="38" height="38" rx="11" fill={`url(#${id}g)`} />
+      <rect x="1.5" y="1.5" width="37" height="37" rx="10.5" fill="none" stroke="white" strokeOpacity="0.18" />
+      <text x="19" y="26.5" textAnchor="middle" fontFamily="inherit" fontSize="15" fontWeight="900" letterSpacing="-0.5" fill="white">QC</text>
+      <circle cx="31" cy="9" r="4" fill="rgb(var(--accent-500))" stroke="white" strokeWidth="1.5" />
+    </svg>
+  );
+}
+
+/** Org name for the panel header: just the place ("Chennai"), the full name on hover. */
+function orgShort() {
+  const name = ORGS[currentOrgId()]?.name || "";
+  return { name, short: name.split(" - ").pop() };
 }
 
 /** Light side panel: app name, the admin's "Viewing as" role picker and the tabs. Fixed on the left
  *  on laptops and up (App leaves --sidebar-w of room for it); a slide-in drawer on smaller screens. */
-function SidePanel({ isAdmin, roles, actingRole, onActingRole, tabs, activeTab, onTab, onClose, onHide, onPin }) {
+function SidePanel({ isAdmin, roles, actingRole, onActingRole, tabs, activeTab, onTab, onClose, onHide }) {
   return (
     <>
       <PanelHelix />
       <div className="relative flex items-center gap-2.5 px-1">
-        <span className="w-10 h-10 shrink-0 rounded-xl bg-brand-600 grid place-items-center text-white shadow-inner">
-          <Icon name="dna" size={20} />
-        </span>
-        <span className="min-w-0 flex-1 leading-tight">
+        {/* The mark doubles as the open / close toggle: it collapses the panel here and expands the rail. */}
+        <button type="button" onClick={onHide || onClose} aria-label={onHide ? "Collapse side panel" : "Close menu"}
+          title={onHide ? "Collapse menu" : "Close menu"} className="rounded-xl transition-transform hover:scale-105 active:scale-95 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-300">
+          <BrandMark />
+        </button>
+        <span className="min-w-0 flex-1 leading-tight" title={orgShort().name}>
           <span className="block text-[1.1719rem] font-black tracking-tight text-brand-950 truncate">Germline QC Hub</span>
-          <span className="block mt-0.5 text-[0.7031rem] leading-snug font-bold uppercase tracking-[0.06em] text-slate-600 break-words">{ORGS[currentOrgId()]?.name}</span>
+          <span className="mt-0.5 flex items-center gap-1.5 text-xs font-bold text-slate-500 truncate">
+            <span className="w-1.5 h-1.5 rounded-full bg-accent-500 shrink-0" />
+            {orgShort().short}
+          </span>
         </span>
         {onClose && (
           <button type="button" onClick={onClose} aria-label="Close menu" className="w-10 h-10 grid place-items-center rounded-lg text-slate-500 hover:bg-brand-100/70 hover:text-brand-800">
             <Icon name="x" size={20} />
           </button>
         )}
-        {onPin && (
-          <button type="button" onClick={onPin} aria-label="Keep side panel open" title="Keep side panel open"
-            className="w-8 h-8 shrink-0 grid place-items-center rounded-lg text-slate-500 hover:bg-brand-100/70 hover:text-brand-800">
-            <Icon name="chevronsRight" size={18} />
-          </button>
-        )}
         {onHide && (
-          <button type="button" onClick={onHide} aria-label="Hide side panel" title="Hide side panel"
-            className="w-8 h-8 shrink-0 grid place-items-center rounded-lg text-slate-500 hover:bg-brand-100/70 hover:text-brand-800">
+          <button type="button" onClick={onHide} aria-label="Collapse side panel" title="Collapse menu"
+            className="w-8 h-8 shrink-0 grid place-items-center rounded-lg text-slate-400 hover:bg-brand-100/70 hover:text-brand-800">
             <Icon name="chevronsLeft" size={18} />
           </button>
         )}
@@ -86,6 +118,55 @@ function SidePanel({ isAdmin, roles, actingRole, onActingRole, tabs, activeTab, 
           );
         })}
       </nav>
+    </>
+  );
+}
+
+/** Collapsed side panel (laptop and up): a slim strip of the same tabs as icons, with their
+ *  badges, so "My work" counts stay in view while the page gets almost the whole width.
+ *  Labels appear as tooltips on hover; the top button expands the full panel again. */
+function SideRail({ tabs, activeTab, onTab, onExpand, isAdmin, actingRole }) {
+  const tip = "pointer-events-none absolute left-full top-1/2 -translate-y-1/2 ml-3 z-50 whitespace-nowrap rounded-lg bg-brand-950 px-2.5 py-1.5 text-xs font-semibold text-white shadow-lg opacity-0 -translate-x-1 transition group-hover:opacity-100 group-hover:translate-x-0 group-focus-visible:opacity-100";
+  return (
+    <>
+      <button type="button" onClick={onExpand} aria-label="Expand side panel"
+        className="group relative rounded-xl transition-transform hover:scale-105 active:scale-95 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-300">
+        <BrandMark size={44} />
+        <span className={tip}>Expand menu</span>
+      </button>
+
+      {isAdmin && (
+        <button type="button" onClick={onExpand} aria-label={`Viewing as ${ROLES[actingRole]?.label}. Expand to switch role`}
+          className="group relative w-11 h-8 rounded-lg border border-slate-300 bg-white text-[0.7rem] font-extrabold text-brand-800 shadow-sm hover:border-brand-300">
+          {(ROLES[actingRole]?.label || "?").split(" ").map((w) => w[0]).join("").slice(0, 2).toUpperCase()}
+          <span className={tip}>Viewing as {ROLES[actingRole]?.label} · click to switch</span>
+        </button>
+      )}
+
+      <nav aria-label="Main" className="flex flex-col items-center gap-1.5">
+        {tabs.map((t) => {
+          const active = activeTab === t.id;
+          return (
+            <button key={t.id} type="button" onClick={() => onTab(t.id)} aria-label={t.label} aria-current={active ? "page" : undefined}
+              className={`group relative w-11 h-11 grid place-items-center rounded-xl transition-colors ${
+                active ? "bg-brand-600 text-white shadow-md shadow-brand-600/25" : "text-slate-600 hover:bg-brand-100 hover:text-brand-800"}`}>
+              {t.icon ? <Icon name={t.icon} size={20} /> : <span className="text-xs font-bold">{t.label.slice(0, 2)}</span>}
+              {t.badge > 0 && (
+                <span className="absolute -top-1 -right-1 min-w-[1.1rem] h-[1.1rem] px-1 rounded-full bg-accent-600 text-white text-[0.65rem] font-extrabold grid place-items-center ring-2 ring-white">
+                  {t.badge}
+                </span>
+              )}
+              <span className={tip}>{t.label}{t.badge > 0 ? ` · ${t.badge}` : ""}</span>
+            </button>
+          );
+        })}
+      </nav>
+
+      <button type="button" onClick={onExpand} aria-label="Expand side panel"
+        className="group relative mt-auto w-11 h-9 grid place-items-center rounded-lg text-slate-500 hover:bg-brand-100 hover:text-brand-800">
+        <Icon name="chevronsRight" size={18} />
+        <span className={tip}>Expand menu</span>
+      </button>
     </>
   );
 }
@@ -129,7 +210,7 @@ export default function TopBar({
 
   // Side panel: shown when there is something to pick (several tabs, or the admin role picker).
   const [drawer, setDrawer] = useState(false);
-  // Hidden on purpose (laptop and up): the page takes the full width; ☰ in the top bar brings it back.
+  // Collapsed on purpose (laptop and up): the panel shrinks to an icon rail (SideRail).
   const [hidden, setHidden] = useState(() => localStorage.getItem("qchub.sidePanelHidden") === "1");
   const hasPanel = tabs.length > 1 || isAdmin;
 
@@ -150,23 +231,9 @@ export default function TopBar({
   const roles = Object.keys(ROLES).filter((rid) => !switchRoles || switchRoles.includes(rid));
   useEffect(() => {
     localStorage.setItem("qchub.sidePanelHidden", hidden ? "1" : "0");
-    document.documentElement.style.setProperty("--sidebar-w", hasPanel && !hidden ? SIDEBAR_W : "0px");
+    document.documentElement.style.setProperty("--sidebar-w", !hasPanel ? "0px" : hidden ? RAIL_W : SIDEBAR_W);
   }, [hasPanel, hidden]);
   const openMenu = () => (window.matchMedia("(min-width: 1024px)").matches ? setHidden(false) : setDrawer(true));
-  // While hidden, pointing at the left edge of the screen slides the panel in over the page;
-  // it slides away again when the mouse leaves it.
-  const [peek, setPeek] = useState(false);
-  const peekTimer = useRef(null);
-  const peekRef = useRef(null);
-  const peekLater = (on, ms) => { clearTimeout(peekTimer.current); peekTimer.current = setTimeout(() => setPeek(on), ms); };
-  const leavePeek = () => {
-    // the role picker's native list sits outside the panel, so moving into it must not close the panel
-    const a = document.activeElement;
-    if (a?.tagName === "SELECT" && peekRef.current?.contains(a)) return;
-    peekLater(false, 250);
-  };
-  useEffect(() => () => clearTimeout(peekTimer.current), []);
-  useEffect(() => { if (!hidden) setPeek(false); }, [hidden]);
   useEffect(() => {
     if (!drawer) return;
     const esc = (e) => e.key === "Escape" && setDrawer(false);
@@ -183,17 +250,9 @@ export default function TopBar({
       </aside>
     )}
     {hasPanel && hidden && (
-      <>
-        {/* thin hover strip on the left edge */}
-        <div aria-hidden="true" className="hidden lg:block fixed inset-y-0 left-0 z-40 w-2"
-          onMouseEnter={() => peekLater(true, 120)} onMouseLeave={() => !peek && clearTimeout(peekTimer.current)} />
-        <aside ref={peekRef} aria-hidden={!peek}
-          onMouseEnter={() => clearTimeout(peekTimer.current)} onMouseLeave={leavePeek}
-          className={`hidden lg:flex fixed inset-y-0 left-0 z-50 flex-col gap-6 ${PANEL_BG} px-3 py-4 overflow-y-auto overflow-x-hidden scroll-quiet shadow-2xl shadow-brand-950/25 transition-transform duration-200 ease-out ${peek ? "translate-x-0" : "-translate-x-full pointer-events-none"}`}
-          style={{ width: SIDEBAR_W }}>
-          <SidePanel {...panel} onTab={(id) => { onTab(id); setPeek(false); }} onPin={() => setHidden(false)} />
-        </aside>
-      </>
+      <aside className={`hidden lg:flex fixed inset-y-0 left-0 z-40 flex-col items-center gap-4 ${PANEL_BG} py-4`} style={{ width: RAIL_W }}>
+        <SideRail tabs={tabs} activeTab={activeTab} onTab={onTab} onExpand={() => setHidden(false)} isAdmin={isAdmin} actingRole={actingRole} />
+      </aside>
     )}
     {hasPanel && drawer && (
       <div className="lg:hidden fixed inset-0 z-50">
@@ -219,8 +278,8 @@ export default function TopBar({
             {/* balances the controls on the right so the title sits dead centre */}
             <div className="md:flex-1 shrink-0 flex items-center">
               {hasPanel && (
-                <button type="button" onClick={openMenu} aria-label={hidden ? "Show side panel" : "Open menu"} title={hidden ? "Show side panel" : undefined}
-                  className={`${hidden ? "" : "lg:hidden"} w-9 h-9 sm:w-10 sm:h-10 grid place-items-center rounded-lg text-brand-100 hover:bg-white/15 hover:text-white`}>
+                <button type="button" onClick={openMenu} aria-label="Open menu"
+                  className={`lg:hidden w-9 h-9 sm:w-10 sm:h-10 grid place-items-center rounded-lg text-brand-100 hover:bg-white/15 hover:text-white`}>
                   <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16" /></svg>
                 </button>
               )}
