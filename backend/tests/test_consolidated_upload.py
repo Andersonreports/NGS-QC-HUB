@@ -178,6 +178,40 @@ class ConsolidatedImportTest(unittest.TestCase):
             self.do_import(_raw_bytes(), "raw.xlsx")
         self.assertEqual(e.exception.status_code, 422)
 
+    def test_hand_set_statuses_survive_import(self):
+        """A PASS / FAIL chosen by hand in the Checklist, and a Status typed in the HS table, must not be
+        replaced by the recalculated status (that would silently flip a FAIL to PASS on re-submit)."""
+        self.add_raw_draft()
+        info, fastp, hs, vcf = _stage_data()
+        al = C.parse_standard_al(str(self.raw))
+        ordered = C.ordered_samples(al["samples"], info)
+        lib1, lib2 = SAMPLES[0][0], SAMPLES[1][0]
+        xlsx, _, _ = C.build_workbook(str(self.raw), ordered, info, fastp, hs, {}, al["run_label"], al["platform"],
+                                      "R1", vcf=vcf, fastp_status={}, status_override={lib1: "FAIL"},
+                                      hs_notes={lib2: {"status": "Fail - low coverage", "review": "checked"}})
+        st = self.do_import(xlsx)["state"]
+        self.assertEqual(st["status_override"], {lib1: "FAIL"})
+        self.assertEqual(st["hs_notes"][lib2], {"status": "Fail - low coverage", "review": "checked"})
+
+    def test_refused_import_leaves_nothing_behind(self):
+        wb = openpyxl.Workbook()
+        wb.active.title = "Standard AL"
+        wb.active.append(["Sample ID", "Sample ID-GS", "Anderson ID"])
+        wb.active.append(["Other", "ZZZ-9", "AND9"])
+        wb.create_sheet("Sample-Info").append(["Sample_ID", "Gen_ID", "Test"])
+        buf = io.BytesIO()
+        wb.save(buf)
+        with self.assertRaises(HTTPException):
+            self.do_import(buf.getvalue(), "other.xlsx")
+        self.assertEqual(self.db.query(models.ConsolidatedDraft).count(), 0)
+        self.assertEqual(list((self.tmp / "R1" / "standard_al").glob("*")), [])
+
+    def test_reimport_replaces_vcf_values(self):
+        self.add_raw_draft()
+        self.do_import()
+        files = self.do_import(name="R1_consolidated_v2.xlsx")["state"]["vcf_files"]
+        self.assertEqual([(f["name"], f["status"]) for f in files], [(f"{SAMPLES[0][0]} (R1_consolidated_v2.xlsx)", "processed")])
+
 
 if __name__ == "__main__":
     unittest.main()

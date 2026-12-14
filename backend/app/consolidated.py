@@ -844,13 +844,16 @@ def _sheet_rows(wb, *keys, match=None) -> list | None:
 def parse_consolidated_workbook(path: str, samples: list[dict]) -> tuple[dict, list[str]]:
     """Reads a finished consolidated Excel (the layout this website builds: Sample-Info, Fastp,
     BAM QC - HS metrics, VCF QC, Checklist) back into the builder's stage data, matched to the
-    run's samples by Sample_ID (Anderson ID on the Checklist). Calculated columns (Status, Reason,
-    Overall QC) are not imported: the builder works them out again. Returns (stages, notes) where
-    stages = {sample_info, fastp, fastp_review, hs, hs_review, vcf, tat, review} — each {sample_id: ...}."""
+    run's samples by Sample_ID (Anderson ID on the Checklist). Calculated columns (Reason, Overall QC)
+    are not imported: the builder works them out again. The Checklist and HS Status are returned as read
+    (`status`, `hs_status`) so the caller can keep a hand-set value that differs from the recalculated one.
+    Returns (stages, notes) where stages = {sample_info, fastp, fastp_review, hs, hs_review, hs_status, vcf,
+    tat, review, status} — each {sample_id: ...}."""
     sids = [s["sample_id"] for s in samples]
     by_sid = {s.lower(): s for s in sids}
     by_and = {(s["anderson_id"] or "").lower(): s["sample_id"] for s in samples if s["anderson_id"]}
-    out = {k: {} for k in ("sample_info", "fastp", "fastp_review", "hs", "hs_review", "vcf", "tat", "review")}
+    out = {k: {} for k in ("sample_info", "fastp", "fastp_review", "hs", "hs_review", "hs_status", "vcf", "tat",
+                           "review", "status")}
     notes: list[str] = []
     text = lambda v: _clean(v)
 
@@ -912,32 +915,37 @@ def parse_consolidated_workbook(path: str, samples: list[dict]) -> tuple[dict, l
                     if vals:
                         out["vcf"][sid] = vals
 
-        # ---- Checklist: TAT and Review are the only values typed there (matched by Anderson ID)
+        # ---- Checklist: TAT, Review and Status (matched by Anderson ID)
         rows = _sheet_rows(wb, "checklist")
         if rows:
             h = next((i for i, r in enumerate(rows) if any(_name_key(c) == "andersonid" for c in r if c is not None)), None)
             if h is not None:
                 keys = [_name_key(c) if c is not None else "" for c in rows[h]]
                 and_c = keys.index("andersonid")
-                for field in ("tat", "review"):
+                for field in ("tat", "review", "status"):
                     c = keys.index(field) if field in keys else None
                     if c is None:
                         continue
                     for r in rows[h + 1:]:
                         sid = by_and.get((text(r[and_c]) or "").lower()) if and_c < len(r) else None
-                        if sid and c < len(r) and text(r[c]):
-                            out[field][sid] = text(r[c])
+                        v = text(r[c]) if sid and c < len(r) else None
+                        # Status: only PASS / FAIL… (older sheets had Match / Mismatch there, which is not a status).
+                        if v and (field != "status" or v[:4].upper() in ("PASS", "FAIL")):
+                            out[field][sid] = v
 
-        # ---- BAM QC - HS metrics: the Review row (Status is recalculated)
+        # ---- BAM QC - HS metrics: the Review and Status rows
         rows = _sheet_rows(wb, match=is_hs_sheet)
         if rows:
             start = next((i for i, r in enumerate(rows) if any(_name_key(c) == "genomesize" for c in r[:3] if c is not None)), None)
             rev = next((r for r in rows if r and _name_key(r[0]) == "review"), None) if start else None
-            if rev:
+            stat = next((r for r in rows if r and _name_key(r[0]) == "status"), None) if start else None
+            if rev or stat:
                 for j, sid in enumerate(hs_id_row(rows, start, 0)):
                     sid = by_sid.get((text(sid) or "").lower())
-                    if sid and j < len(rev) and text(rev[j]):
+                    if sid and rev and j < len(rev) and text(rev[j]):
                         out["hs_review"][sid] = text(rev[j])
+                    if sid and stat and j < len(stat) and text(stat[j]):
+                        out["hs_status"][sid] = text(stat[j])
     finally:
         wb.close()
 

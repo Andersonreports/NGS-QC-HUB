@@ -173,7 +173,11 @@ function ImportConsolidatedForm({ run, initialFile }) {
     setBusy(true);
     setError(null);
     try {
-      await api.consolidated.importWorkbook(run.run_number, file);
+      const res = await api.consolidated.importWorkbook(run.run_number, file);
+      // The builder shows what was read into each stage and what still needs fixing.
+      sessionStorage.setItem(`import-result:${run.run_number}`, JSON.stringify({
+        filename: file.name, matched: res.matched, stages: res.stages, notes: res.notes,
+      }));
       goBuild(run.run_number);
     } catch (err) {
       setError({ message: err.message, details: err.details || [] });

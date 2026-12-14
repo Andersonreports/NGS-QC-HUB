@@ -1637,6 +1637,41 @@ async def submit(run_number: str, db: Session = Depends(get_db), user: models.Us
 IMPORT_STAGES = ("sample_info", "fastp", "hs_metrics", "checklist")  # completion order (checklist needs the first two)
 
 
+def _keep_imported_statuses(data: dict, samples: list[dict], got: dict) -> list[str]:
+    """A Status set by hand in the imported workbook (HS metrics Status row, or a plain PASS / FAIL in the
+    Checklist) is kept as the builder's hand-set status; otherwise the recalculated status would silently
+    replace it when the workbook is generated again. Returns notes for statuses that recalculate differently."""
+    notes = []
+    hs_cfg, vcf_cfg = QR.load("hs_metrics"), QR.load("vcf_qc")
+    for sid, v in got["hs_status"].items():
+        qc = QR.evaluate(hs_cfg, data["hs"].get(sid)) if hs_cfg else None
+        cur = data["hs_notes"].setdefault(sid, {})
+        if qc and str(qc.get("label") or "").strip().lower() == v.strip().lower():
+            cur.pop("status", None)  # the file shows the calculated status: nothing set by hand
+        else:
+            cur["status"] = v[:200]
+    fp_cfg = FT.load(data.get("fastp_analysis") or "exome")
+    for s in samples:
+        sid = s["sample_id"]
+        v = got["status"].get(sid)
+        if not v:
+            continue
+        info = data["sample_info"].get(sid) or {}
+        computed = C.checklist_status(
+            FT.evaluate(fp_cfg, (data["fastp"].get(sid) or {}).get("after") or {}),
+            QR.evaluate(hs_cfg, data["hs"].get(sid)), bool(hs_cfg), bool(data["hs"].get(sid)),
+            (data["hs_notes"].get(sid) or {}).get("status"), QR.evaluate(vcf_cfg, data["vcf"].get(sid)),
+            bool(vcf_cfg), bool(data["vcf"].get(sid)), info.get("gender_trf"), info.get("gender_igv"))
+        manual = v.strip().upper()
+        if manual in ("PASS", "FAIL") and manual != computed[:4]:
+            data["status_override"][sid] = manual  # plain PASS / FAIL = chosen by hand in the Checklist
+        else:
+            data["status_override"].pop(sid, None)
+            if v.strip()[:4].upper() != computed[:4]:
+                notes.append(f"Checklist: {sid} Status was '{v}' in the file, recalculated as '{computed}'.")
+    return notes
+
+
 @router.post("/import")
 async def import_workbook(run_number: str, file: UploadFile = File(...), db: Session = Depends(get_db),
                           user: models.User = Depends(primary)):
@@ -1660,18 +1695,19 @@ async def import_workbook(run_number: str, file: UploadFile = File(...), db: Ses
                 "message": "This is not a consolidated Excel.",
                 "details": ["It needs a Sample-Info and a Fastp sheet. To start from the RAW Excel, use Build consolidated.xlsx."]})
         d = _draft(db, run, required=False)
+        new_al = None  # Standard AL extracted from this workbook; removed again if the import is refused
         if d is None:
             # No RAW Excel yet: the workbook's own Standard AL sheet becomes the run's RAW Excel.
             run_dir = uploads_dir() / run.run_number / "standard_al"
             run_dir.mkdir(parents=True, exist_ok=True)
-            dest = run_dir / f"{Path(file.filename).stem}_Standard_AL.xlsx"
+            new_al = run_dir / f"{Path(file.filename).stem}_Standard_AL.xlsx"
             try:
-                al = C.extract_standard_al(str(src), str(dest))
+                al = C.extract_standard_al(str(src), str(new_al))
             except C.StageError as e:
-                dest.unlink(missing_ok=True)
+                new_al.unlink(missing_ok=True)
                 raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, {"message": e.message, "details": e.details})
             d = models.ConsolidatedDraft(
-                run_id=run.id, standard_al_path=str(dest), standard_al_filename=dest.name,
+                run_id=run.id, standard_al_path=str(new_al), standard_al_filename=new_al.name,
                 standard_al_source=user.role, standard_al_by=user.full_name, samples_json=json.dumps(al),
                 data_json=json.dumps({}),
             )
@@ -1680,15 +1716,18 @@ async def import_workbook(run_number: str, file: UploadFile = File(...), db: Ses
         samples = _samples(d)["samples"]
         try:
             got, notes = C.parse_consolidated_workbook(str(src), samples)
-        except C.StageError as e:
-            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, {"message": e.message, "details": e.details})
-        except Exception:
+            if not got["sample_info"] and not got["fastp"]:
+                raise C.StageError("No sample in this workbook matches this run's RAW Excel.",
+                                   notes or ["Check that the workbook is for this run (Sample_ID column)."])
+        except Exception as e:
+            # Refused: nothing of this import is kept (the draft made from it is rolled back, its file removed).
+            db.rollback()
+            if new_al is not None:
+                new_al.unlink(missing_ok=True)
+            if isinstance(e, C.StageError):
+                raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, {"message": e.message, "details": e.details})
             raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
                                 {"message": "This workbook could not be read.", "details": []})
-    if not got["sample_info"] and not got["fastp"]:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, {
-            "message": "No sample in this workbook matches this run's RAW Excel.",
-            "details": notes or ["Check that the workbook is for this run (Sample_ID column)."]})
 
     # Merge into the stages: per sample, the workbook's values replace the stage's.
     data = _data(d)
@@ -1703,6 +1742,10 @@ async def import_workbook(run_number: str, file: UploadFile = File(...), db: Ses
     data["review"].update(got["review"])
     if got["vcf"]:
         now = datetime.utcnow().isoformat()
+        # A sample's VCF values from an earlier imported workbook are replaced, not kept as "superseded" rows.
+        for key in [k for k, m in data["vcf_files"].items()
+                    if m.get("source") and any(k.startswith(f"{sid} (") for sid in got["vcf"])]:
+            del data["vcf_files"][key]
         for sid, vals in got["vcf"].items():
             entry = f"{sid} ({file.filename})"
             data["vcf_files"][entry] = {
@@ -1714,6 +1757,7 @@ async def import_workbook(run_number: str, file: UploadFile = File(...), db: Ses
     if data["hs"]:
         data["hs_files"] = sorted(set(data["hs_files"]) | {file.filename})[:200]
     data["only_processed"] = False
+    notes += _keep_imported_statuses(data, samples, got)
 
     # Analyse every stage the same way the builder does; complete the ones that pass.
     al = _samples(d)

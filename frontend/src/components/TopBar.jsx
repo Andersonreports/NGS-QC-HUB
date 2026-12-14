@@ -217,18 +217,16 @@ function RolePicker({ roles, value, onChange }) {
   );
 }
 
-/** Light side panel: app name, the admin's "Viewing as" role picker and the tabs. Fixed on the left
- *  on laptops and up (App leaves --sidebar-w of room for it); a slide-in drawer on smaller screens. */
-function SidePanel({ isAdmin, roles, actingRole, onActingRole, tabs, activeTab, onTab, onClose, onHide }) {
+/** Side panel for smaller screens: a slide-in drawer with the app name, the admin's
+ *  "Viewing as" role picker and the tabs. Laptops and up use the Dock instead. */
+function SidePanel({ isAdmin, roles, actingRole, onActingRole, tabs, activeTab, onTab, onClose }) {
   const navRef = useRef(null);
   return (
     <>
       <PanelGlow />
       <PanelHelix />
       <div className="relative flex items-center gap-2.5 px-1">
-        {/* The mark doubles as the open / close toggle: it collapses the panel here and expands the rail. */}
-        <button type="button" onClick={onHide || onClose} aria-label={onHide ? "Collapse side panel" : "Close menu"}
-          title={onHide ? "Collapse menu" : "Close menu"} className="rounded-xl transition-transform hover:scale-105 active:scale-95 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-300">
+        <button type="button" onClick={onClose} aria-label="Close menu" title="Close menu" className="rounded-xl transition-transform hover:scale-105 active:scale-95 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-300">
           <GlowMark />
         </button>
         <span className="min-w-0 flex-1 leading-tight" title={orgShort().name}>
@@ -241,12 +239,6 @@ function SidePanel({ isAdmin, roles, actingRole, onActingRole, tabs, activeTab, 
         {onClose && (
           <button type="button" onClick={onClose} aria-label="Close menu" className="w-10 h-10 grid place-items-center rounded-lg text-slate-300 hover:bg-white/10 hover:text-white">
             <Icon name="x" size={20} />
-          </button>
-        )}
-        {onHide && (
-          <button type="button" onClick={onHide} aria-label="Collapse side panel" title="Collapse menu"
-            className="w-8 h-8 shrink-0 grid place-items-center rounded-lg text-slate-400 hover:bg-white/10 hover:text-white">
-            <Icon name="chevronsLeft" size={18} />
           </button>
         )}
       </div>
@@ -283,57 +275,121 @@ function SidePanel({ isAdmin, roles, actingRole, onActingRole, tabs, activeTab, 
   );
 }
 
-/** Collapsed side panel (laptop and up): a slim strip of the same tabs as icons, with their
- *  badges, so "My work" counts stay in view while the page gets almost the whole width.
- *  Labels appear as tooltips on hover; the top button expands the full panel again. */
-function SideRail({ tabs, activeTab, onTab, onExpand, isAdmin, actingRole }) {
-  const tip = "pointer-events-none absolute left-full top-1/2 -translate-y-1/2 ml-4 z-50 whitespace-nowrap rounded-lg bg-[#0A1229] ring-1 ring-[#2DD4BF]/30 px-2.5 py-1.5 text-xs font-semibold text-white shadow-xl opacity-0 -translate-x-2 transition duration-200 ease-out group-hover:opacity-100 group-hover:translate-x-0 group-focus-visible:opacity-100 group-focus-visible:translate-x-0";
-  const role = ROLES[actingRole];
+/** Desktop dock (laptop and up): ONE panel that is either a slim icon rail or the full menu.
+ *  Every row keeps the same height and its icon the same spot in both states, so widening it
+ *  (pinned, or peeking on hover) only slides the labels in: nothing moves under the pointer.
+ *  `open` = labels shown; `pinned` = the page makes room for it (else it floats over the page). */
+function Dock({ isAdmin, roles, actingRole, onActingRole, tabs, activeTab, onTab, open, pinned, onTogglePin, onRequestOpen }) {
   const navRef = useRef(null);
+  const role = ROLES[actingRole];
+  // Labels fade in a beat after the width starts growing, and out at once when it shrinks.
+  const label = `whitespace-nowrap transition-opacity ${open ? "opacity-100 duration-200 delay-100" : "opacity-0 duration-100"}`;
+  const [roleOpen, setRoleOpen] = useState(false);
+  // Close the role list whenever the dock shrinks (adjusting state during render, not in an effect).
+  const [wasOpen, setWasOpen] = useState(open);
+  if (wasOpen !== open) { setWasOpen(open); if (!open) setRoleOpen(false); }
   return (
     <>
       <PanelGlow />
-      <button type="button" onClick={onExpand} aria-label="Expand side panel"
-        className="group relative rounded-xl transition-transform hover:scale-105 active:scale-95 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent-400">
-        <GlowMark size={42} />
-        <span className={tip}>Expand menu</span>
-      </button>
+      <PanelHelix />
 
-      {isAdmin && (
-        <button type="button" onClick={onExpand} aria-label={`Viewing as ${role?.label}. Expand to switch role`}
-          className="group relative w-11 h-7 rounded-full border border-white/20 bg-white/10 backdrop-blur text-[0.68rem] font-extrabold tracking-wider text-white shadow-inner hover:bg-white/20 transition-colors">
-          <span className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full ring-2 ring-[#070D1F]" style={{ background: role?.onDark || "white" }} />
-          {(role?.label || "?").split(" ").map((w) => w[0]).join("").slice(0, 2).toUpperCase()}
-          <span className={tip}>Viewing as {role?.label} · click to switch</span>
+      {/* Logo + name. The logo toggles "keep open", like the button at the bottom. */}
+      <div className="relative flex items-center h-12">
+        <button type="button" onClick={onTogglePin} aria-label={pinned ? "Collapse side panel" : "Keep side panel open"}
+          title={pinned ? "Collapse menu" : "Keep menu open"}
+          className="w-12 shrink-0 grid place-items-center rounded-xl transition-transform hover:scale-105 active:scale-95 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#2DD4BF]/60">
+          <GlowMark size={38} />
         </button>
+        <span className={`shrink-0 w-[12.5rem] pl-2.5 leading-tight ${label}`} title={orgShort().name}>
+          <span className="block text-[1.1719rem] font-black tracking-tight truncate bg-gradient-to-r from-white via-[#CCFBF1] to-[#C4B5FD] bg-clip-text text-transparent">Germline QC Hub</span>
+          <span className="mt-0.5 flex items-center gap-1.5 text-xs font-bold uppercase tracking-[0.14em] text-slate-300/70 truncate">
+            <span className="w-1.5 h-1.5 rounded-full bg-[#2DD4BF] shrink-0 shadow-[0_0_8px_rgb(45_212_191)]" />
+            {orgShort().short}
+          </span>
+        </span>
+      </div>
+
+      {/* Role picker: the badge sits where the rail shows it; name + list need the wide state. */}
+      {isAdmin && (
+        <div className="relative z-30">
+          <span className={`block h-5 px-1 text-[0.65rem] font-bold tracking-[0.2em] text-white/35 ${label}`}>VIEWING AS</span>
+          <button type="button" aria-haspopup="listbox" aria-expanded={roleOpen}
+            aria-label={`Viewing as ${role?.label}. Switch role`}
+            onClick={() => { if (!open) onRequestOpen(); setRoleOpen((v) => !v); }}
+            className={`w-full flex items-center h-12 rounded-2xl border text-left transition-colors duration-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#2DD4BF]/60 ${roleOpen
+              ? "border-[#2DD4BF]/50 bg-white/10" : "border-white/10 bg-white/[0.05] hover:bg-white/[0.09] hover:border-white/20"}`}>
+            <span className="w-[calc(3rem-2px)] shrink-0 grid place-items-center">{role && <RoleBadge rid={actingRole} size="w-8 h-8 text-[0.65rem]" />}</span>
+            <span className={`min-w-0 flex-1 leading-tight ${label}`}>
+              <span className="block truncate text-[0.95rem] font-bold text-white">{role?.label || "Choose role"}</span>
+              <span className="block text-[0.65rem] font-semibold uppercase tracking-wider text-white/40">Switch role</span>
+            </span>
+            <span className={`mr-3 grid place-items-center w-6 h-6 shrink-0 rounded-lg bg-white/10 text-slate-300 transition-transform duration-200 ${roleOpen ? "rotate-180" : ""} ${label}`}>
+              <Icon name="chevronDown" size={14} />
+            </span>
+          </button>
+          {roleOpen && open && (
+            <ul role="listbox" aria-label="Viewing as"
+              className="absolute left-0 right-0 top-full mt-2 p-1.5 rounded-2xl border border-white/10 bg-[#0A1229]/95 backdrop-blur-xl shadow-[0_20px_40px_-12px_rgb(0_0_0/0.6)] animate-[rolepop_140ms_ease-out]">
+              {roles.map((rid) => {
+                const sel = rid === actingRole;
+                return (
+                  <li key={rid} role="option" aria-selected={sel} onClick={() => { onActingRole(rid); setRoleOpen(false); }}
+                    className={`flex items-center gap-2.5 px-2 py-2 rounded-xl cursor-pointer text-sm font-semibold transition-colors ${sel ? `${PILL} text-white` : "text-slate-300/80 hover:bg-white/10 hover:text-white"}`}>
+                    <RoleBadge rid={rid} size="w-7 h-7 text-[0.62rem]" />
+                    <span className="flex-1 truncate">{ROLES[rid].label}</span>
+                    {sel && <Icon name="check" size={15} className="text-[#2DD4BF]" strokeWidth={3} />}
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+          <style>{`@keyframes rolepop{from{opacity:0;transform:translateY(-4px) scale(.97)}to{opacity:1;transform:none}}`}</style>
+        </div>
       )}
 
-      <span aria-hidden="true" className="relative w-8 h-px bg-gradient-to-r from-transparent via-white/25 to-transparent" />
-
-      <nav ref={navRef} aria-label="Main" className="relative flex flex-col items-center gap-2">
+      <nav ref={navRef} aria-label="Main" className="relative flex flex-col gap-1">
+        {/* Same height in both states: a hairline in the rail, the caption when open. */}
+        <span className="relative h-5 flex items-center">
+          <span aria-hidden="true" className={`absolute left-2 w-8 h-px bg-gradient-to-r from-transparent via-white/25 to-transparent transition-opacity ${open ? "opacity-0" : "opacity-100"}`} />
+          <span className={`px-3 text-[0.65rem] font-bold uppercase tracking-[0.2em] text-white/35 ${label}`}>Menu</span>
+        </span>
         <SlidingPill navRef={navRef} activeKey={activeTab} />
         {tabs.map((t) => {
           const active = activeTab === t.id;
           return (
-            <button key={t.id} type="button" onClick={() => onTab(t.id)} aria-label={t.label} aria-current={active ? "page" : undefined}
-              className={`group relative w-11 h-11 grid place-items-center rounded-xl transition-all duration-200 ${
-                active ? NAV_ACTIVE : `${NAV_IDLE} hover:scale-105`}`}>
-              {t.icon ? <Icon name={t.icon} size={20} /> : <span className="text-xs font-bold">{t.label.slice(0, 2)}</span>}
-              {t.badge > 0 && (
-                <span className={`absolute -top-1.5 -right-1.5 min-w-[1.15rem] h-[1.15rem] px-1 rounded-full text-[0.65rem] font-extrabold grid place-items-center ring-2 ring-[#070D1F] ${BADGE}`}>
-                  {t.badge}
+            <button key={t.id} type="button" onClick={() => onTab(t.id)} aria-current={active ? "page" : undefined}
+              aria-label={open ? undefined : `${t.label}${t.badge > 0 ? `, ${t.badge}` : ""}`}
+              className={`group relative flex items-center h-11 rounded-xl text-sm font-semibold transition-colors duration-200 ${active ? NAV_ACTIVE : NAV_IDLE}`}>
+              <span className="relative w-12 shrink-0 grid place-items-center">
+                <span className={`w-8 h-8 grid place-items-center rounded-[10px] transition-all duration-200 ${active
+                  ? `${AURORA_FILL} text-white shadow-[0_4px_14px_-2px_rgb(45_212_191/0.6)]`
+                  : "bg-white/[0.06] ring-1 ring-white/[0.08] text-slate-400 group-hover:text-white group-hover:bg-white/10"}`}>
+                  {t.icon ? <Icon name={t.icon} size={17} /> : <span className="text-xs font-bold">{t.label.slice(0, 2)}</span>}
                 </span>
+                {t.badge > 0 && (
+                  <span className={`absolute -top-1 right-0 min-w-[1.1rem] h-[1.1rem] px-1 rounded-full text-[0.62rem] font-extrabold grid place-items-center ring-2 ring-[#070D1F] transition-opacity duration-150 ${BADGE} ${open ? "opacity-0" : "opacity-100"}`}>
+                    {t.badge}
+                  </span>
+                )}
+              </span>
+              <span className={`flex-1 pl-1 text-left truncate ${label}`}>{t.label}</span>
+              {t.badge > 0 && (
+                <span className={`mr-3 min-w-[1.25rem] h-5 px-1.5 rounded-full text-[0.75rem] font-extrabold grid place-items-center ${BADGE} ${label}`}>{t.badge}</span>
               )}
-              <span className={tip}>{t.label}{t.badge > 0 ? ` · ${t.badge}` : ""}</span>
             </button>
           );
         })}
       </nav>
 
-      <button type="button" onClick={onExpand} aria-label="Expand side panel"
-        className="group relative mt-auto w-10 h-10 grid place-items-center rounded-full border border-white/15 bg-white/5 text-slate-300 hover:bg-white/15 hover:text-white hover:border-white/30 transition-colors">
-        <Icon name="chevronsRight" size={17} className="transition-transform group-hover:translate-x-0.5" />
-        <span className={tip}>Expand menu</span>
+      {/* Keep open / collapse: always here, in both states. */}
+      <button type="button" onClick={onTogglePin} aria-label={pinned ? "Collapse side panel" : "Keep side panel open"}
+        className="group relative mt-auto flex items-center h-11 rounded-xl text-sm font-semibold text-slate-300 hover:bg-white/[0.06] hover:text-white transition-colors">
+        <span className="w-12 shrink-0 grid place-items-center">
+          <span className="w-9 h-9 grid place-items-center rounded-full border border-white/15 bg-white/5 group-hover:border-white/30">
+            <Icon name={pinned ? "chevronsLeft" : open ? "pushpin" : "chevronsRight"} size={16} />
+          </span>
+        </span>
+        <span className={`pl-1 ${label}`}>{pinned ? "Collapse menu" : "Keep menu open"}</span>
       </button>
     </>
   );
@@ -378,9 +434,38 @@ export default function TopBar({
 
   // Side panel: shown when there is something to pick (several tabs, or the admin role picker).
   const [drawer, setDrawer] = useState(false);
-  // Collapsed on purpose (laptop and up): the panel shrinks to an icon rail (SideRail).
+  // Collapsed on purpose (laptop and up): the Dock shrinks to an icon rail.
   const [hidden, setHidden] = useState(() => localStorage.getItem("qchub.sidePanelHidden") === "1");
   const hasPanel = tabs.length > 1 || isAdmin;
+  // Hover peek (collapsed only): resting the mouse on the rail widens it over the page.
+  // - Opens only after the pointer rests (hover intent), so just passing the edge does nothing.
+  // - Closes a moment after the pointer leaves, so a small overshoot doesn't snap it shut.
+  // - After a click on a tab it stays shut until the pointer leaves and comes back.
+  // - Mouse only: on touch a tap just works as a click. Keyboard focus opens it too.
+  const [peek, setPeek] = useState(false);
+  const peekTimer = useRef(null);
+  const quiet = useRef(false);
+  const dockRef = useRef(null);
+  const later = (fn, ms) => { clearTimeout(peekTimer.current); peekTimer.current = setTimeout(fn, ms); };
+  const closePeek = () => { clearTimeout(peekTimer.current); setPeek(false); };
+  const onDockEnter = (e) => {
+    if (e.pointerType !== "mouse" || quiet.current) { clearTimeout(peekTimer.current); return; }
+    later(() => setPeek(true), peek ? 0 : 280);
+  };
+  const onDockLeave = (e) => {
+    if (e.pointerType !== "mouse") return;
+    quiet.current = false;
+    later(() => setPeek(false), 300);
+  };
+  const onDockTab = (id) => { onTab(id); quiet.current = true; closePeek(); };
+  const togglePin = () => { quiet.current = true; closePeek(); setHidden((h) => !h); };
+  useEffect(() => () => clearTimeout(peekTimer.current), []);
+  useEffect(() => {
+    if (!peek) return undefined;
+    const esc = (e) => { if (e.key === "Escape") { quiet.current = true; closePeek(); } };
+    document.addEventListener("keydown", esc);
+    return () => document.removeEventListener("keydown", esc);
+  }, [peek]);
 
   // Publish this header's real height as --header-h for everything that sticks below it
   // (the run page header, preview panes). Measured from the header itself, on mount and on
@@ -413,16 +498,18 @@ export default function TopBar({
 
   return (
     <>
-    {hasPanel && !hidden && (
-      <aside className={`hidden lg:flex fixed z-40 flex-col gap-6 ${PANEL_BG} px-3 py-4 overflow-y-auto overflow-x-hidden scroll-quiet`}
-        style={{ width: SIDEBAR_W, top: DOCK_GAP, bottom: DOCK_GAP, left: DOCK_GAP }}>
-        <SidePanel {...panel} onTab={onTab} onHide={() => setHidden(true)} />
-      </aside>
-    )}
-    {hasPanel && hidden && (
-      <aside className={`hidden lg:flex fixed z-40 flex-col items-center gap-4 ${PANEL_BG} py-4`}
-        style={{ width: RAIL_W, top: DOCK_GAP, bottom: DOCK_GAP, left: DOCK_GAP }}>
-        <SideRail tabs={tabs} activeTab={activeTab} onTab={onTab} onExpand={() => setHidden(false)} isAdmin={isAdmin} actingRole={actingRole} />
+    {hasPanel && (
+      // One dock for both states. Its width animates; rows never move, labels fade in.
+      <aside ref={dockRef}
+        onPointerEnter={hidden ? onDockEnter : undefined} onPointerLeave={hidden ? onDockLeave : undefined}
+        onFocus={(e) => { if (hidden && e.target.matches(":focus-visible")) setPeek(true); }}
+        onBlur={(e) => { if (hidden && !dockRef.current?.contains(e.relatedTarget)) setPeek(false); }}
+        className={`hidden lg:flex fixed z-40 flex-col gap-5 ${PANEL_BG} px-3 py-4 overflow-y-auto overflow-x-hidden scroll-quiet
+          transition-[width,box-shadow] duration-300 ease-[cubic-bezier(.22,1,.36,1)] motion-reduce:transition-none
+          ${hidden && peek ? "shadow-[12px_0_48px_-8px_rgb(2_8_23/0.65)]" : ""}`}
+        style={{ width: !hidden || peek ? SIDEBAR_W : RAIL_W, top: DOCK_GAP, bottom: DOCK_GAP, left: DOCK_GAP }}>
+        <Dock {...panel} onTab={hidden ? onDockTab : onTab} open={!hidden || peek} pinned={!hidden}
+          onTogglePin={togglePin} onRequestOpen={() => { clearTimeout(peekTimer.current); setPeek(true); }} />
       </aside>
     )}
     {hasPanel && drawer && (

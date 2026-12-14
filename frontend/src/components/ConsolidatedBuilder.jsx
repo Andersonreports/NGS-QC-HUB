@@ -8,6 +8,7 @@ import { useFileDrop } from "../dropFiles";
 import Md5Verification, { countFailures } from "./preprocessing/Md5Verification";
 import { MoreMenu } from "./preprocessing/SheetViewer";
 import { loadSaved } from "./preprocessing/persist";
+import { STAGE_BY_ID } from "../workflow";
 
 /* ---------------------------------------------------------------------------------
  * Workflow 2 — create the consolidated Excel inside the website, stage by stage.
@@ -374,6 +375,12 @@ export function ConsolidatedBuilder({ runNumber, onClose, onSubmitted, fs = fals
   const checkedKey = `checklist-checked:${runNumber}`;
   const [checkedAt, setCheckedAt] = useState(() => localStorage.getItem(checkedKey));
   const checklistChecked = !!state && checkedAt != null && checkedAt === String(state.updated_at);
+  // What "Upload consolidated xlsx" just read into the stages (left by ImportConsolidatedForm), shown once.
+  const importKey = `import-result:${runNumber}`;
+  const [imported, setImported] = useState(() => {
+    try { return JSON.parse(sessionStorage.getItem(importKey) || "null"); } catch { return null; }
+  });
+  useEffect(() => { sessionStorage.removeItem(importKey); }, [importKey]);
   const setPreFiles = (wf) => (updater) =>
     setPre((cur) => ({ ...cur, [wf]: typeof updater === "function" ? updater(cur[wf] || []) : updater }));
 
@@ -387,13 +394,15 @@ export function ConsolidatedBuilder({ runNumber, onClose, onSubmitted, fs = fals
       const saved = PRE_STEPS.map((s) => savedByWf[PRE_WFS.indexOf(s.wf)]);
       // Resume at the first stage that still needs work. The Pre-processing steps come first while
       // the build itself has not started; once Sample Info is done they never pull the user back.
-      const preNext = st.stages.sample_info.status !== "completed" && PRE_STEPS.find((s, i) => !saved[i].some((f) => f.persisted));
+      // Right after a workbook import, open on the first imported stage that still has errors instead.
+      const preNext = !imported && st.stages.sample_info.status !== "completed" && PRE_STEPS.find((s, i) => !saved[i].some((f) => f.persisted));
       const next = ["sample_info", "fastp", "checklist", "hs_metrics"].find((id) => st.stages[id].status !== "completed");
       const want = preNext ? preNext.id : next || "review";
       const preMap = Object.fromEntries(PRE_WFS.map((wf, i) => [wf, savedByWf[i]]));
       const gate = st.editable && blockingGate(want, preMap); // failed verification: open on that step
       setStep(gate ? gate.id : want);
     }).catch((e) => setLoadError(e.message));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [runNumber]);
 
   const idx = STEPS.findIndex((s) => s.id === step);
@@ -439,7 +448,7 @@ export function ConsolidatedBuilder({ runNumber, onClose, onSubmitted, fs = fals
           <h2 className={`text-lg font-bold text-slate-900`}>Build consolidated Excel <span className={`font-mono text-brand-700`}>· {runNumber}</span></h2>
           {state && <p className={`text-xs truncate text-slate-500`}>{state.standard_al.filename} · {state.standard_al.sample_count} samples</p>}
         </div>
-        {state && !state.editable && <ReopenBanner runNumber={runNumber} setState={setState} setStep={setStep} />}
+        {state && !state.editable && <LockedChip />}
         {state && <Stepper state={state} step={step} onStep={goTo} preDone={preDone} checklistChecked={checklistChecked} />}
         {fsToolbar && <div className="shrink-0">{fsToolbar}</div>}
       </header>
@@ -453,6 +462,8 @@ export function ConsolidatedBuilder({ runNumber, onClose, onSubmitted, fs = fals
           <div className={fs ? "flex-1 min-h-0 flex flex-col" : "lg:flex lg:items-stretch lg:min-h-[calc(100vh-15rem)]"}>
             <div className="flex-1 min-w-0 min-h-0 flex flex-col">
               <div className={`flex-1 ${fs ? "min-h-0 overflow-auto" : "p-4 sm:p-6 xl:p-8 bg-white"}`}>
+                {!state.editable && <ReopenBanner runNumber={runNumber} runStage={state.run_stage} setState={setState} />}
+                {imported && <ImportSummary result={imported} onStep={goTo} onDismiss={() => setImported(null)} />}
                 {gateOpen && (
                   <div className="mb-4"><Alert kind="error" onDismiss={() => setGateMsg(null)}>{gateMsg}</Alert></div>
                 )}
@@ -488,9 +499,67 @@ export function ConsolidatedBuilder({ runNumber, onClose, onSubmitted, fs = fals
   );
 }
 
-/** In the builder header when the consolidated Excel was already submitted: a "Submitted · locked"
- *  chip and the button to edit it again and re-submit. */
-function ReopenBanner({ runNumber, setState, setStep }) {
+/** Result of importing a finished consolidated Excel: what each stage got from the file, which stages
+ *  still need fixing (with their first errors) and anything the import noticed (unmatched samples…). */
+function ImportSummary({ result, onStep, onDismiss }) {
+  const stages = Object.entries(result.stages || {});
+  const open = stages.filter(([, s]) => !s.completed);
+  const m = result.matched || {};
+  return (
+    <section className={`mb-4 rounded-2xl border p-4 fade-up ${open.length ? "border-amber-200 bg-amber-50/60" : "border-emerald-200 bg-emerald-50/60"}`}>
+      <div className="flex items-start gap-3">
+        <span className={`w-9 h-9 rounded-xl grid place-items-center shrink-0 ${open.length ? "bg-amber-500 text-white" : "bg-emerald-600 text-white"}`}>
+          <Icon name={open.length ? "alertTriangle" : "circleCheck"} size={17} />
+        </span>
+        <div className="flex-1 min-w-0">
+          <p className="text-sm font-bold text-slate-900">
+            Imported <span className="font-mono">{result.filename}</span>
+            {open.length ? ` · ${open.length} stage${open.length > 1 ? "s" : ""} need fixing before submit` : " · every stage passed its checks"}
+          </p>
+          <p className="text-xs text-slate-600 mt-0.5">
+            Matched {m.sample_info ?? 0} Sample-Info, {m.fastp ?? 0} Fastp, {m.hs ?? 0} HS metrics and {m.vcf ?? 0} VCF QC rows.
+          </p>
+          <div className="mt-2.5 flex flex-wrap gap-1.5">
+            {stages.map(([id, s]) => (
+              <button key={id} type="button" onClick={() => onStep(id)}
+                className={`chip font-semibold ${s.completed ? "bg-emerald-100 text-emerald-800" : "bg-amber-100 text-amber-900 hover:bg-amber-200"}`}>
+                {s.completed ? "✓" : "!"} {s.title}{!s.completed && s.errors?.length ? ` · ${s.errors.length} error${s.errors.length > 1 ? "s" : ""}` : ""}
+              </button>
+            ))}
+          </div>
+          {open.some(([, s]) => s.errors?.length) && (
+            <ul className="mt-2.5 space-y-0.5 text-xs text-amber-900 list-disc pl-5 max-h-32 overflow-auto">
+              {open.flatMap(([id, s]) => (s.errors || []).slice(0, 5).map((e, i) => <li key={id + i}><b>{s.title}:</b> {e}</li>))}
+            </ul>
+          )}
+          {result.notes?.length > 0 && (
+            <ul className="mt-2 space-y-0.5 text-xs text-slate-600 list-disc pl-5 max-h-28 overflow-auto">
+              {result.notes.slice(0, 20).map((n, i) => <li key={i}>{n}</li>)}
+            </ul>
+          )}
+        </div>
+        <button type="button" aria-label="Dismiss" className="text-slate-400 hover:text-slate-700 shrink-0" onClick={onDismiss}>
+          <Icon name="x" size={15} />
+        </button>
+      </div>
+    </section>
+  );
+}
+
+/** In the builder header when the consolidated Excel was already submitted. */
+function LockedChip() {
+  return (
+    <span title="This consolidated Excel has been submitted, so it is locked. You can still edit it and submit it again."
+      className="inline-flex items-center gap-1.5 rounded-full border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 whitespace-nowrap">
+      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2" /><path d="M8 11V7a4 4 0 0 1 8 0v4" /></svg>
+      Submitted · locked
+    </span>
+  );
+}
+
+/** Above every stage while the consolidated Excel is submitted: why nothing can be added or edited
+ *  (no upload boxes, no Edit), and the button to open it again. Reopening keeps the current stage open. */
+function ReopenBanner({ runNumber, runStage, setState }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
   async function reopen() {
@@ -500,25 +569,30 @@ function ReopenBanner({ runNumber, setState, setStep }) {
     setBusy(true); setError(null);
     try {
       setState(await api.consolidated.reopenRun(runNumber));
-      setStep("sample_info");
     } catch (e) {
       setError(e.message);
     } finally {
       setBusy(false);
     }
   }
+  const where = runStage === "completed" ? "completed" : STAGE_BY_ID[runStage]?.title;
   return (
-    <div className="flex flex-wrap items-center gap-2">
-      <span title="This consolidated Excel has been submitted, so it is locked. You can still edit it and submit it again."
-        className="inline-flex items-center gap-1.5 rounded-full border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 whitespace-nowrap">
-        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2" /><path d="M8 11V7a4 4 0 0 1 8 0v4" /></svg>
-        Submitted · locked
+    <section className="mb-4 rounded-2xl border border-slate-300 bg-gradient-to-r from-slate-50 to-white p-4 flex flex-wrap items-center gap-3 fade-up">
+      <span className="w-9 h-9 rounded-xl bg-slate-800 text-white grid place-items-center shrink-0">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2" /><path d="M8 11V7a4 4 0 0 1 8 0v4" /></svg>
       </span>
-      <button className="btn-primary !py-1.5 !px-3 !text-xs" onClick={reopen} disabled={busy}>
-        {busy ? <Spinner /> : <Icon name="notepadPen" size={14} />} Edit &amp; re-submit
+      <div className="flex-1 min-w-[16rem]">
+        <p className="text-sm font-bold text-slate-900">Read-only: this consolidated Excel was already submitted</p>
+        <p className="text-xs text-slate-600 mt-0.5">
+          The run is at <b>{where || "a later step"}</b>, so the stages can't take new data (VCF QC included).
+          To add or change anything, edit &amp; re-submit: the run goes back to the Consolidated Excel step and the earlier approval (and any PDF) must be redone.
+        </p>
+        {error && <p role="alert" className="mt-1 text-xs font-semibold text-red-700">{error}</p>}
+      </div>
+      <button className="btn-primary !py-2 !px-4 !text-sm shrink-0" onClick={reopen} disabled={busy}>
+        {busy ? <Spinner /> : <Icon name="notepadPen" size={15} />} Edit &amp; re-submit
       </button>
-      {error && <span role="alert" className="basis-full text-xs font-semibold text-red-700">{error}</span>}
-    </div>
+    </section>
   );
 }
 
@@ -2401,6 +2475,7 @@ function HsManual({ state, qcr, busy, onSave, onClose, embedded, readOnly, filte
   // Status (the rule chip once criteria are configured, else typed by hand) and Review cells.
   // Review notes: shown as text with a ✎, typed any time (no Edit mode), saved on their own when you leave the box.
   const [noteFor, setNoteFor] = useState(null);
+  const [detailFor, setDetailFor] = useState(null); // sample whose all-50-metrics box is open
   const [noteDraft, setNoteDraft] = useState("");
   const noteCancelled = useRef(false);
   const savedReview = (sid) => state.hs_notes?.[sid]?.review ?? "";
@@ -2467,7 +2542,13 @@ function HsManual({ state, qcr, busy, onSave, onClose, embedded, readOnly, filte
     };
   };
   const columns = [
-    { id: "sample", head: "Sample ID", sort: true, cell: (h) => ({ cls: "px-2 py-1 font-mono whitespace-nowrap", body: h.sample_id }) },
+    { id: "sample", head: "Sample ID", sort: true, cell: (h) => ({ cls: "px-1 py-0.5 font-mono whitespace-nowrap", body: (
+      <button type="button" onClick={() => setDetailFor(h.sample_id)} title="Show all 50 HS metrics for this sample"
+        className="group/sid inline-flex items-center gap-1 rounded-md px-1 py-0.5 font-mono text-brand-700 underline decoration-brand-300 decoration-dotted underline-offset-2 hover:bg-brand-100 hover:decoration-solid focus:outline-none focus:ring-2 focus:ring-brand-400">
+        {h.sample_id}
+        <Icon name="grid" size={11} className="opacity-40 group-hover/sid:opacity-100" />
+      </button>
+    ) }) },
     { id: "gen", head: "Gen ID", sort: true, cell: (h) => ({ cls: "px-2 py-1 font-mono text-slate-500 whitespace-nowrap", body: genIds[h.sample_id] || "—" }) },
     { id: "status", head: "Status", sort: !!qcr?.configured, cell: (h) => noteCell(h, "status") },
     ...cols.map((l) => ({ id: l, head: l, sort: true, rules: rulesOf(l), cell: (h) => metricCell(h, l) })),
@@ -2574,7 +2655,161 @@ function HsManual({ state, qcr, busy, onSave, onClose, embedded, readOnly, filte
         </table>
       </div>
       </FullTable>
+      {detailFor && (
+        <HsSampleDetail sid={detailFor} genId={genIds[detailFor]} state={state} qcr={qcr}
+          order={rows.map((r) => r.sample_id)} onNavigate={setDetailFor} onClose={() => setDetailFor(null)} />
+      )}
     </div>
+  );
+}
+
+// The 50 template metrics in groups, for the per-sample box. Anything not listed falls into "Other".
+const HS_GROUPS = [
+  ["Territory & reads", ["GENOME_SIZE", "BAIT_TERRITORY", "TARGET_TERRITORY", "BAIT_DESIGN_EFFICIENCY", "TOTAL_READS", "PF_READS",
+    "PF_UNIQUE_READS", "PCT_PF_READS", "PCT_PF_UQ_READS", "PF_UQ_READS_ALIGNED", "PCT_PF_UQ_READS_ALIGNED", "HS_LIBRARY_SIZE"]],
+  ["Bases & enrichment", ["PF_BASES_ALIGNED", "PF_UQ_BASES_ALIGNED", "ON_BAIT_BASES", "NEAR_BAIT_BASES", "OFF_BAIT_BASES", "ON_TARGET_BASES",
+    "PCT_SELECTED_BASES", "PCT_OFF_BAIT", "ON_BAIT_VS_SELECTED", "MEAN_BAIT_COVERAGE", "MEAN_TARGET_COVERAGE",
+    "PCT_USABLE_BASES_ON_BAIT", "PCT_USABLE_BASES_ON_TARGET", "FOLD_ENRICHMENT", "ZERO_CVG_TARGETS_PCT", "FOLD_80_BASE_PENALTY"]],
+  ["Coverage depth", ["PCT_TARGET_BASES_0X", "PCT_TARGET_BASES_1X", "PCT_TARGET_BASES_2X", "PCT_TARGET_BASES_10X", "PCT_TARGET_BASES_20X",
+    "PCT_TARGET_BASES_30X", "PCT_TARGET_BASES_40X", "PCT_TARGET_BASES_50X", "PCT_TARGET_BASES_100X"]],
+  ["Exclusions", ["PCT_EXC_DUPE", "PCT_EXC_MAPQ", "PCT_EXC_BASEQ", "PCT_EXC_OVERLAP", "PCT_EXC_OFF_TARGET"]],
+  ["Penalties & dropout", ["HS_PENALTY_10X", "HS_PENALTY_20X", "HS_PENALTY_30X", "HS_PENALTY_40X", "HS_PENALTY_50X", "HS_PENALTY_100X",
+    "AT_DROPOUT", "GC_DROPOUT"]],
+];
+const hsFmt = (v) => {
+  if (v === null || v === undefined || v === "") return null;
+  const n = Number(v);
+  if (!Number.isFinite(n)) return String(v);
+  return Math.abs(n) >= 1000 ? n.toLocaleString("en-US", { maximumFractionDigits: 6 }) : String(+n.toFixed(6));
+};
+
+/** A box with every HS metric (all 50) of one sample: grouped cards, rule results, search, ← / → between samples. */
+function HsSampleDetail({ sid, genId, state, qcr, order, onNavigate, onClose }) {
+  const [q, setQ] = useState("");
+  const vals = state.hs_values?.[sid] || {};
+  const row = state.hs.find((h) => h.sample_id === sid);
+  // Template order with the calculated 0X put back in front of 1X (50 metrics).
+  const labels = useMemo(() => {
+    const l = [...(state.hs_metric_labels || [])];
+    if (!l.includes(HS_CALC)) l.splice(Math.max(0, l.indexOf("PCT_TARGET_BASES_1X")), 0, HS_CALC);
+    return l;
+  }, [state.hs_metric_labels]);
+  const value = (l) => {
+    if (l !== HS_CALC) return vals[l];
+    const n = parseFloat(vals.PCT_TARGET_BASES_1X);
+    return Number.isFinite(n) ? +(100 - n * 100).toFixed(6) : null;
+  };
+  const rules = qcr?.configured ? (qcr.rules?.config?.rules || []).filter((r) => r.enabled) : [];
+  const manual = state.hs_notes?.[sid]?.status;
+  const verdict = (l) => {
+    const rs = rules.filter((r) => r.metric === l);
+    if (!rs.length) return null;
+    const d = rs.map((r) => row?.qc?.details?.[r.id]);
+    return { state: d.includes("fail") ? "fail" : d.includes("missing") ? "missing" : "pass", cut: rs.map(ruleCutoff).join(" · ") };
+  };
+  const groups = useMemo(() => {
+    const known = new Set(HS_GROUPS.flatMap(([, ls]) => ls));
+    const g = HS_GROUPS.map(([name, ls]) => [name, ls.filter((l) => labels.includes(l))]);
+    const other = labels.filter((l) => !known.has(l));
+    return other.length ? [...g, ["Other", other]] : g;
+  }, [labels]);
+  const filled = labels.filter((l) => hsFmt(value(l)) !== null).length;
+  const fails = labels.filter((l) => verdict(l)?.state === "fail").length;
+  const ql = q.trim().toLowerCase();
+  const idx = order.indexOf(sid);
+  const go = (d) => { const n = order[idx + d]; if (n) onNavigate(n); };
+
+  useEffect(() => {
+    const onKey = (e) => {
+      if (e.key === "Escape") onClose();
+      else if (e.target.tagName !== "INPUT" && e.key === "ArrowRight") go(1);
+      else if (e.target.tagName !== "INPUT" && e.key === "ArrowLeft") go(-1);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  });
+
+  const tone = row?.qc?.key === "pass" ? "bg-emerald-50 text-emerald-700 ring-emerald-200"
+    : row?.qc?.key === "fail" ? "bg-rose-50 text-rose-700 ring-rose-200" : "bg-slate-100 text-slate-600 ring-slate-200";
+
+  return createPortal(
+    <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-slate-950/50 backdrop-blur-sm" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+      <div role="dialog" aria-modal="true" aria-label={`All HS metrics for ${sid}`}
+        className="flex max-h-[90vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl ring-1 ring-black/5">
+        {/* Header */}
+        <div className="relative border-b border-slate-200 bg-gradient-to-br from-brand-50 via-white to-sky-50 px-6 py-5 text-slate-900">
+          <div className="flex items-start gap-4">
+            <div className="grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-gradient-to-br from-brand-500 to-brand-700 text-white shadow-md shadow-brand-500/20"><Icon name="layers" size={20} /></div>
+            <div className="min-w-0 flex-1">
+              <div className="text-[0.7rem] font-semibold uppercase tracking-[0.18em] text-brand-600">BAM QC · HS metrics</div>
+              <div className="mt-0.5 flex flex-wrap items-baseline gap-x-3 gap-y-1">
+                <h3 className="font-mono text-xl font-semibold">{sid}</h3>
+                {genId && <span className="font-mono text-sm text-slate-500">{genId}</span>}
+              </div>
+              <div className="mt-3 flex flex-wrap items-center gap-2 text-xs">
+                <span className="rounded-full bg-white px-2.5 py-1 font-semibold tabular-nums text-slate-700 ring-1 ring-slate-200 shadow-sm">{filled} / {labels.length} filled</span>
+                {manual ? <span className="rounded-full bg-amber-50 px-2.5 py-1 font-semibold text-amber-700 ring-1 ring-amber-200">Status: {manual}</span>
+                  : row?.qc && <span className={`rounded-full px-2.5 py-1 font-semibold ring-1 ${tone}`}>{row.qc.label}</span>}
+                {fails > 0 && <span className="rounded-full bg-rose-50 px-2.5 py-1 font-semibold text-rose-700 ring-1 ring-rose-200">{fails} rule{fails === 1 ? "" : "s"} failed</span>}
+              </div>
+            </div>
+            <div className="flex items-center gap-1">
+              <button type="button" onClick={() => go(-1)} disabled={idx <= 0} title="Previous sample (←)"
+                className="grid h-8 w-8 place-items-center rounded-lg text-slate-500 hover:bg-slate-900/5 hover:text-slate-900 disabled:opacity-30"><Icon name="chevronLeft" size={16} /></button>
+              <span className="px-1 text-xs tabular-nums text-slate-500">{idx + 1}/{order.length}</span>
+              <button type="button" onClick={() => go(1)} disabled={idx < 0 || idx >= order.length - 1} title="Next sample (→)"
+                className="grid h-8 w-8 place-items-center rounded-lg text-slate-500 hover:bg-slate-900/5 hover:text-slate-900 disabled:opacity-30"><Icon name="chevronRight" size={16} /></button>
+              <button type="button" onClick={onClose} title="Close (Esc)" aria-label="Close"
+                className="ml-1 grid h-8 w-8 place-items-center rounded-lg text-slate-500 hover:bg-slate-900/5 hover:text-slate-900"><Icon name="x" size={16} /></button>
+            </div>
+          </div>
+          <label className="relative mt-4 block">
+            <span className="pointer-events-none absolute inset-y-0 left-3 grid place-items-center text-slate-400"><Icon name="search" size={14} /></span>
+            <input type="search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Filter metrics, e.g. 20X, PENALTY, DUPE"
+              className="h-9 w-full rounded-xl border-0 bg-white pl-9 pr-3 text-sm text-slate-800 placeholder:text-slate-400 shadow-sm ring-1 ring-slate-200 focus:outline-none focus:ring-2 focus:ring-brand-400" />
+          </label>
+        </div>
+
+        {/* Body */}
+        <div className="flex-1 overflow-y-auto bg-slate-50/70 px-6 py-5">
+          {!row?.present && <div className="mb-4 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">No HS metrics have been uploaded for this sample yet.</div>}
+          {groups.map(([name, ls]) => {
+            const shown = ls.filter((l) => !ql || l.toLowerCase().includes(ql));
+            if (!shown.length) return null;
+            return (
+              <section key={name} className="mb-5 last:mb-0">
+                <div className="mb-2 flex items-center gap-2">
+                  <h4 className="text-[0.72rem] font-bold uppercase tracking-[0.14em] text-slate-500">{name}</h4>
+                  <span className="text-[0.7rem] tabular-nums text-slate-400">{shown.length}</span>
+                  <span className="h-px flex-1 bg-slate-200" />
+                </div>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                  {shown.map((l) => {
+                    const v = hsFmt(value(l));
+                    const vd = verdict(l);
+                    const ring = vd?.state === "fail" ? "border-rose-300 bg-rose-50/80" : vd?.state === "pass" ? "border-emerald-200 bg-emerald-50/50"
+                      : v === null ? "border-dashed border-slate-300 bg-white/60" : "border-slate-200 bg-white";
+                    return (
+                      <div key={l} className={`group/m rounded-xl border px-3 py-2 shadow-[0_1px_0_rgba(15,23,42,0.03)] transition hover:-translate-y-px hover:shadow-md ${ring}`}>
+                        <div className="flex items-start justify-between gap-2">
+                          <span className="break-all font-mono text-[0.68rem] font-semibold uppercase leading-tight tracking-wide text-slate-500">{l}</span>
+                          {l === HS_CALC && <span className="shrink-0 rounded bg-slate-200/70 px-1 text-[0.6rem] font-bold uppercase text-slate-500" title="= 100 − 1X × 100">calc</span>}
+                          {vd && <span className={`shrink-0 rounded-full px-1.5 text-[0.62rem] font-bold uppercase ${vd.state === "fail" ? "bg-rose-600 text-white" : vd.state === "pass" ? "bg-emerald-600 text-white" : "bg-slate-300 text-slate-700"}`}>{vd.state}</span>}
+                        </div>
+                        <div className={`mt-1 font-mono text-[0.95rem] font-semibold tabular-nums ${v === null ? "text-slate-300" : vd?.state === "fail" ? "text-rose-700" : "text-slate-900"}`}>{v ?? "—"}</div>
+                        {vd && <div className="mt-0.5 font-mono text-[0.65rem] text-slate-500">Pass {vd.cut}</div>}
+                      </div>
+                    );
+                  })}
+                </div>
+              </section>
+            );
+          })}
+          {ql && !labels.some((l) => l.toLowerCase().includes(ql)) && <div className="py-10 text-center text-sm text-slate-500">No metric matches “{q}”.</div>}
+        </div>
+      </div>
+    </div>,
+    document.body,
   );
 }
 
