@@ -3,6 +3,7 @@ import { STAGE_BY_ID } from "../../workflow";
 import { Icon, timeAgo } from "../ui";
 import { api } from "../../api";
 import RunSummary from "./RunSummary";
+import { currentOrgId } from "../../orgs";
 
 /** Pre-processing is its own stage: the sequencer's run summary for each run. (Index verification and
  * MD5sum are separate steps; they stay in Build QC info.) */
@@ -72,7 +73,7 @@ function RunList({ runs, status, onOpen, onCreated }) {
       <header className="p-4 sm:p-5 flex flex-wrap items-center gap-3 border-b border-slate-200">
         <div className="flex-1 min-w-[10rem]">
           <h2 className="text-base font-bold">Select a run</h2>
-          <p className="text-xs text-slate-500">Upload each run's sequencer run summary to check its AND-TP libraries.</p>
+          <p className="text-xs text-slate-500">Upload each run's sequencer run summary to check its {currentOrgId() === "cmc" ? "CAG-TP" : "AND-TP"} libraries.</p>
         </div>
         <div className="relative w-full sm:w-60">
           <Icon name="search" size={15} className="absolute left-3 top-3 text-slate-400" />

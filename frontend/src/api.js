@@ -202,7 +202,7 @@ export const api = {
     if (!res.ok) throw new Error("Could not create the Excel file.");
     return res.blob();
   },
-  // The Pre-processing stage: the saved sequencer run summary, read into totals + AND-TP samples.
+  // The Pre-processing stage: the saved sequencer run summary, read into totals + the org's AND-TP / CAG-TP samples.
   ppRunSummary: (run) => request(`/api/preprocessing/${encodeURIComponent(run)}/run-summary/report`),
   ppFileUrl: (run, wf, name) => `${BASE}/api/preprocessing/${encodeURIComponent(run)}/${wf}/files/${encodeURIComponent(name)}`,
 

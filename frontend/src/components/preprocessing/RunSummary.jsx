@@ -7,7 +7,7 @@ import { MoreMenu } from "./SheetViewer";
 import { CHIP, ThresholdDialog } from "../ConsolidatedBuilder";
 
 /** Pre-processing stage: the sequencer's run summary (demultiplex report) for one run. Upload it as
- * .csv, .txt or Excel; the server reads it and returns the run totals and the AND-TP libraries, each
+ * .csv, .txt or Excel; the server reads it and returns the run totals and the organization's libraries (AND-TP / CAG-TP), each
  * with a status from the Pre-processing thresholds (configured like the Fastp ones). Laid out like the
  * Primary QC (Fastp) table: grouped columns, search, filter, sort, full screen and download. */
 
@@ -414,7 +414,7 @@ export default function RunSummary({ runNumber, role, onChanged }) {
             })}
             <span className="text-slate-400">(Laboratory)</span>
             {canConfigure && <button type="button" className="font-semibold text-brand-700 hover:underline" onClick={() => setCfgOpen(true)}>Configure</button>}
-            <span className="ml-auto text-slate-400">AND-TP libraries only · {counts.skipped} other rows in the file not shown</span>
+            <span className="ml-auto text-slate-400">{(report.sample_prefix || "AND-TP-").replace(/-$/, "")} libraries only · {counts.skipped} other rows in the file not shown</span>
           </div>
           {cfgOpen && (
             <ThresholdDialog analysis={THRESHOLDS} title="Configure thresholds — Pre-processing"
