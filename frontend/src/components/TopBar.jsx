@@ -9,7 +9,23 @@ const RAIL_W = "4.5rem"; // the collapsed panel: icons only
 // Light side panel: white fading into a soft blue, a thin border on the right. The stops are
 // solid on purpose: when the hidden panel slides in over the page, a see-through gradient let
 // the page's text and buttons show behind the menu.
-const PANEL_BG = "bg-gradient-to-b from-white via-brand-50 to-brand-100 border-r border-slate-200";
+const PANEL_BG = "bg-gradient-to-b from-brand-950 via-brand-900 to-brand-800 border-r border-white/10 shadow-[4px_0_24px_-8px_rgb(var(--brand-950)/0.45)] text-white";
+
+/** Shared nav-item looks for the dark panel: a glowing gradient pill when active. */
+const NAV_ACTIVE = "bg-gradient-to-br from-brand-400 to-brand-600 text-white shadow-lg shadow-brand-400/40 ring-1 ring-white/25";
+const NAV_IDLE = "text-brand-100/75 hover:bg-white/10 hover:text-white";
+
+/** Soft glows + dot texture behind the dark panel (decoration only). */
+function PanelGlow() {
+  return (
+    <div aria-hidden="true" className="pointer-events-none absolute inset-0 overflow-hidden">
+      <div className="absolute -top-16 -left-16 w-48 h-48 rounded-full bg-brand-400/25 blur-3xl" />
+      <div className="absolute -bottom-20 -left-10 w-56 h-56 rounded-full bg-accent-500/20 blur-3xl" />
+      <div className="absolute inset-0 opacity-[0.07] [background-image:radial-gradient(white_1px,transparent_1px)] [background-size:14px_14px]" />
+      <div className="absolute inset-y-0 right-0 w-px bg-gradient-to-b from-transparent via-accent-400/50 to-transparent" />
+    </div>
+  );
+}
 
 /** Faint DNA helix drawn at the bottom of the side panel (decoration only). */
 function PanelHelix() {
@@ -21,7 +37,7 @@ function PanelHelix() {
   // from counting as panel content, which used to give the panel a pointless scrollbar.
   return (
     <div aria-hidden="true" className="pointer-events-none absolute inset-0 overflow-hidden">
-    <svg viewBox="0 0 120 480" className="absolute -bottom-6 -right-6 h-[26rem] w-auto rotate-[24deg] text-brand-400 opacity-[0.22]">
+    <svg viewBox="0 0 120 480" className="absolute -bottom-6 -right-6 h-[26rem] w-auto rotate-[24deg] text-brand-300 opacity-[0.12]">
       <path d={pts(0)} fill="none" stroke="currentColor" strokeWidth="5" strokeLinecap="round" />
       <path d={pts(Math.PI)} fill="none" stroke="currentColor" strokeWidth="5" strokeLinecap="round" />
       {Array.from({ length: 20 }, (_, i) => {
@@ -65,6 +81,7 @@ function orgShort() {
 function SidePanel({ isAdmin, roles, actingRole, onActingRole, tabs, activeTab, onTab, onClose, onHide }) {
   return (
     <>
+      <PanelGlow />
       <PanelHelix />
       <div className="relative flex items-center gap-2.5 px-1">
         {/* The mark doubles as the open / close toggle: it collapses the panel here and expands the rail. */}
@@ -73,20 +90,20 @@ function SidePanel({ isAdmin, roles, actingRole, onActingRole, tabs, activeTab, 
           <BrandMark />
         </button>
         <span className="min-w-0 flex-1 leading-tight" title={orgShort().name}>
-          <span className="block text-[1.1719rem] font-black tracking-tight text-brand-950 truncate">Germline QC Hub</span>
-          <span className="mt-0.5 flex items-center gap-1.5 text-xs font-bold text-slate-500 truncate">
-            <span className="w-1.5 h-1.5 rounded-full bg-accent-500 shrink-0" />
+          <span className="block text-[1.1719rem] font-black tracking-tight truncate bg-gradient-to-r from-white to-accent-200 bg-clip-text text-transparent">Germline QC Hub</span>
+          <span className="mt-0.5 flex items-center gap-1.5 text-xs font-bold uppercase tracking-[0.14em] text-brand-200/80 truncate">
+            <span className="w-1.5 h-1.5 rounded-full bg-accent-400 shrink-0 shadow-[0_0_8px_rgb(232_113_47)]" />
             {orgShort().short}
           </span>
         </span>
         {onClose && (
-          <button type="button" onClick={onClose} aria-label="Close menu" className="w-10 h-10 grid place-items-center rounded-lg text-slate-500 hover:bg-brand-100/70 hover:text-brand-800">
+          <button type="button" onClick={onClose} aria-label="Close menu" className="w-10 h-10 grid place-items-center rounded-lg text-brand-200 hover:bg-white/10 hover:text-white">
             <Icon name="x" size={20} />
           </button>
         )}
         {onHide && (
           <button type="button" onClick={onHide} aria-label="Collapse side panel" title="Collapse menu"
-            className="w-8 h-8 shrink-0 grid place-items-center rounded-lg text-slate-400 hover:bg-brand-100/70 hover:text-brand-800">
+            className="w-8 h-8 shrink-0 grid place-items-center rounded-lg text-brand-200/70 hover:bg-white/10 hover:text-white">
             <Icon name="chevronsLeft" size={18} />
           </button>
         )}
@@ -94,25 +111,30 @@ function SidePanel({ isAdmin, roles, actingRole, onActingRole, tabs, activeTab, 
 
       {isAdmin && (
         <label className="relative block px-1">
-          <span className="block pb-1.5 text-[0.8594rem] font-bold tracking-wider text-slate-700">VIEWING AS</span>
+          <span className="block pb-1.5 text-[0.75rem] font-bold tracking-[0.16em] text-brand-200/80">VIEWING AS</span>
           <select value={actingRole} onChange={(e) => onActingRole(e.target.value)}
-            className="w-full h-10 rounded-lg border border-slate-300 bg-white px-2.5 text-[1.0156rem] font-semibold text-brand-950 shadow-sm focus:outline-none focus:ring-2 focus:ring-brand-300">
+            className="w-full h-10 rounded-xl border border-white/15 bg-white/10 backdrop-blur px-2.5 text-[1.0156rem] font-semibold text-white shadow-inner hover:bg-white/15 focus:outline-none focus:ring-2 focus:ring-accent-400/60 [&>option]:text-slate-900">
             {roles.map((rid) => <option key={rid} value={rid}>{ROLES[rid].label}</option>)}
           </select>
         </label>
       )}
 
-      <nav aria-label="Main" className="relative flex flex-col gap-0.5">
+      <nav aria-label="Main" className="relative flex flex-col gap-1">
         {tabs.map((t) => {
           const active = activeTab === t.id;
           return (
             <button key={t.id} type="button" onClick={() => onTab(t.id)} aria-current={active ? "page" : undefined}
-              className={`flex items-center gap-3 h-11 px-3 rounded-xl text-sm font-semibold transition-colors ${
-                active ? "bg-brand-600 text-white shadow-md shadow-brand-600/25" : "text-slate-700 hover:bg-brand-100/70 hover:text-brand-800"}`}>
-              {t.icon && <Icon name={t.icon} size={19} className="shrink-0" />}
+              className={`group relative flex items-center gap-3 h-11 px-3 rounded-xl text-sm font-semibold transition-all duration-200 ${
+                active ? NAV_ACTIVE : `${NAV_IDLE} hover:translate-x-0.5`}`}>
+              {active && <span className="absolute -left-3 top-1/2 -translate-y-1/2 h-6 w-1 rounded-r-full bg-accent-400 shadow-[0_0_10px_rgb(232_113_47)]" />}
+              {t.icon && (
+                <span className={`w-7 h-7 shrink-0 grid place-items-center rounded-lg transition-colors ${active ? "bg-white/20" : "bg-white/5 group-hover:bg-white/10"}`}>
+                  <Icon name={t.icon} size={17} />
+                </span>
+              )}
               <span className="flex-1 text-left truncate">{t.label}</span>
               {t.badge > 0 && (
-                <span className="min-w-[1.25rem] h-5 px-1 rounded-full bg-accent-600 text-white text-[0.8594rem] font-extrabold grid place-items-center">{t.badge}</span>
+                <span className="min-w-[1.25rem] h-5 px-1.5 rounded-full bg-gradient-to-br from-accent-400 to-accent-600 text-white text-[0.75rem] font-extrabold grid place-items-center shadow-md shadow-accent-600/40">{t.badge}</span>
               )}
             </button>
           );
@@ -127,32 +149,39 @@ function SidePanel({ isAdmin, roles, actingRole, onActingRole, tabs, activeTab, 
  *  Labels appear as tooltips on hover; the top button expands the full panel again. */
 function SideRail({ tabs, activeTab, onTab, onExpand, isAdmin, actingRole }) {
   const tip = "pointer-events-none absolute left-full top-1/2 -translate-y-1/2 ml-3 z-50 whitespace-nowrap rounded-lg bg-brand-950 px-2.5 py-1.5 text-xs font-semibold text-white shadow-lg opacity-0 -translate-x-1 transition group-hover:opacity-100 group-hover:translate-x-0 group-focus-visible:opacity-100";
+  const role = ROLES[actingRole];
   return (
     <>
+      <PanelGlow />
       <button type="button" onClick={onExpand} aria-label="Expand side panel"
-        className="group relative rounded-xl transition-transform hover:scale-105 active:scale-95 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-300">
-        <BrandMark size={44} />
+        className="group relative rounded-xl transition-transform hover:scale-105 active:scale-95 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent-400">
+        <span aria-hidden="true" className="absolute inset-0 rounded-xl bg-brand-400/40 blur-md opacity-70 group-hover:opacity-100 transition-opacity" />
+        <span className="relative block"><BrandMark size={44} /></span>
         <span className={tip}>Expand menu</span>
       </button>
 
       {isAdmin && (
-        <button type="button" onClick={onExpand} aria-label={`Viewing as ${ROLES[actingRole]?.label}. Expand to switch role`}
-          className="group relative w-11 h-8 rounded-lg border border-slate-300 bg-white text-[0.7rem] font-extrabold text-brand-800 shadow-sm hover:border-brand-300">
-          {(ROLES[actingRole]?.label || "?").split(" ").map((w) => w[0]).join("").slice(0, 2).toUpperCase()}
-          <span className={tip}>Viewing as {ROLES[actingRole]?.label} · click to switch</span>
+        <button type="button" onClick={onExpand} aria-label={`Viewing as ${role?.label}. Expand to switch role`}
+          className="group relative w-11 h-7 rounded-full border border-white/20 bg-white/10 backdrop-blur text-[0.68rem] font-extrabold tracking-wider text-white shadow-inner hover:bg-white/20 transition-colors">
+          <span className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full ring-2 ring-brand-950" style={{ background: role?.onDark || "white" }} />
+          {(role?.label || "?").split(" ").map((w) => w[0]).join("").slice(0, 2).toUpperCase()}
+          <span className={tip}>Viewing as {role?.label} · click to switch</span>
         </button>
       )}
 
-      <nav aria-label="Main" className="flex flex-col items-center gap-1.5">
+      <span aria-hidden="true" className="relative w-8 h-px bg-gradient-to-r from-transparent via-white/25 to-transparent" />
+
+      <nav aria-label="Main" className="relative flex flex-col items-center gap-2">
         {tabs.map((t) => {
           const active = activeTab === t.id;
           return (
             <button key={t.id} type="button" onClick={() => onTab(t.id)} aria-label={t.label} aria-current={active ? "page" : undefined}
-              className={`group relative w-11 h-11 grid place-items-center rounded-xl transition-colors ${
-                active ? "bg-brand-600 text-white shadow-md shadow-brand-600/25" : "text-slate-600 hover:bg-brand-100 hover:text-brand-800"}`}>
+              className={`group relative w-11 h-11 grid place-items-center rounded-xl transition-all duration-200 ${
+                active ? `${NAV_ACTIVE} scale-105` : `${NAV_IDLE} hover:scale-105`}`}>
+              {active && <span className="absolute -left-[0.875rem] top-1/2 -translate-y-1/2 h-6 w-1 rounded-r-full bg-accent-400 shadow-[0_0_10px_rgb(232_113_47)]" />}
               {t.icon ? <Icon name={t.icon} size={20} /> : <span className="text-xs font-bold">{t.label.slice(0, 2)}</span>}
               {t.badge > 0 && (
-                <span className="absolute -top-1 -right-1 min-w-[1.1rem] h-[1.1rem] px-1 rounded-full bg-accent-600 text-white text-[0.65rem] font-extrabold grid place-items-center ring-2 ring-white">
+                <span className="absolute -top-1.5 -right-1.5 min-w-[1.15rem] h-[1.15rem] px-1 rounded-full bg-gradient-to-br from-accent-400 to-accent-600 text-white text-[0.65rem] font-extrabold grid place-items-center ring-2 ring-brand-950 shadow-md shadow-accent-600/50">
                   {t.badge}
                 </span>
               )}
@@ -163,8 +192,8 @@ function SideRail({ tabs, activeTab, onTab, onExpand, isAdmin, actingRole }) {
       </nav>
 
       <button type="button" onClick={onExpand} aria-label="Expand side panel"
-        className="group relative mt-auto w-11 h-9 grid place-items-center rounded-lg text-slate-500 hover:bg-brand-100 hover:text-brand-800">
-        <Icon name="chevronsRight" size={18} />
+        className="group relative mt-auto w-10 h-10 grid place-items-center rounded-full border border-white/15 bg-white/5 text-brand-200 hover:bg-white/15 hover:text-white hover:border-white/30 transition-colors">
+        <Icon name="chevronsRight" size={17} className="transition-transform group-hover:translate-x-0.5" />
         <span className={tip}>Expand menu</span>
       </button>
     </>
