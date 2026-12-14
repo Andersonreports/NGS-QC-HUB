@@ -3,6 +3,7 @@ folder: uploads/preprocessing/<run>/<workflow>/<file>. Saving a file with the sa
 replaces it, so the saved copy is always the latest edited version."""
 import io
 import re
+import shutil
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import List
@@ -12,8 +13,11 @@ from fastapi import APIRouter, Depends, File, HTTPException, Response, UploadFil
 from fastapi.responses import FileResponse
 from openpyxl.styles import Font, PatternFill
 from pydantic import BaseModel
+from sqlalchemy import func
+from sqlalchemy.orm import Session
 
 from .. import config, models, run_summary
+from ..database import get_db
 from ..deps import get_current_user
 
 router = APIRouter(prefix="/api/preprocessing", tags=["preprocessing"])
@@ -104,6 +108,66 @@ def status_all(_user: models.User = Depends(get_current_user)):
             for wf in WORKFLOWS
         }
     return out
+
+
+def _root() -> Path:
+    return config.uploads_dir() / "preprocessing"
+
+
+def _workflow_run_names(db: Session) -> set:
+    return {n.lower() for (n,) in db.query(models.Run.run_number).all()}
+
+
+class NewRunBody(BaseModel):
+    run_number: str
+
+
+@router.get("/runs")
+def standalone_runs(db: Session = Depends(get_db), _user: models.User = Depends(get_current_user)):
+    """Pre-processing-only runs: created here, before Wet Lab starts the run. They live only in the
+    pre-processing folder and never touch the workflow (no Run row, no stages, no notifications)."""
+    root = _root()
+    if not root.is_dir():
+        return []
+    taken = _workflow_run_names(db)
+    out = []
+    for d in root.iterdir():
+        if d.is_dir() and (d / RUN_SUMMARY).is_dir() and d.name.lower() not in taken:
+            out.append({"run_number": d.name, "updated_at": datetime.fromtimestamp(d.stat().st_mtime, timezone.utc).isoformat()})
+    return sorted(out, key=lambda r: r["updated_at"], reverse=True)
+
+
+@router.post("/runs", status_code=status.HTTP_201_CREATED)
+def create_standalone_run(body: NewRunBody, db: Session = Depends(get_db), _user: models.User = Depends(get_current_user)):
+    run = (body.run_number or "").strip()
+    if not _RUN.match(run) or ".." in run:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Use letters, numbers, '_', '-', '.' or spaces (max 64).")
+    if run.lower() in _workflow_run_names(db):
+        raise HTTPException(status.HTTP_409_CONFLICT, f"Run {run} already exists")
+    root = _root()
+    # Only a folder already holding a run summary (i.e. listed) is taken. A leftover folder with just
+    # Index/MD5 files from an old run is not shown in the list, so reuse it under the typed name.
+    for d in (root.iterdir() if root.is_dir() else []):
+        if d.is_dir() and d.name.lower() == run.lower():
+            if (d / RUN_SUMMARY).is_dir():
+                raise HTTPException(status.HTTP_409_CONFLICT, f"Run {d.name} already exists")
+            if d.name != run:
+                d.rename(root / run)
+            break
+    _dir(run, RUN_SUMMARY, create=True)
+    return {"run_number": run}
+
+
+@router.delete("/runs/{run}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_standalone_run(run: str, db: Session = Depends(get_db), _user: models.User = Depends(get_current_user)):
+    """Removes a pre-processing-only run and its files. Workflow runs are never removed here."""
+    if not _RUN.match(run) or ".." in run:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Invalid run number")
+    if db.query(models.Run).filter(func.lower(models.Run.run_number) == run.lower()).first():
+        raise HTTPException(status.HTTP_409_CONFLICT, "This run is in the workflow and can't be removed here")
+    d = _root() / run
+    if d.is_dir():
+        shutil.rmtree(d)
 
 
 @router.get("/{run}/{workflow}")

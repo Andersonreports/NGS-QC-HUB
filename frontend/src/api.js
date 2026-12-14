@@ -184,6 +184,9 @@ export const api = {
 
   // Saved pre-processing files (per run + workflow).
   ppStatus: () => request("/api/preprocessing/status"),
+  ppRuns: () => request("/api/preprocessing/runs"),
+  ppCreateRun: (run_number) => request("/api/preprocessing/runs", { method: "POST", json: { run_number } }),
+  ppDeleteRun: (run) => request(`/api/preprocessing/runs/${encodeURIComponent(run)}`, { method: "DELETE" }),
   ppList: (run, wf) => request(`/api/preprocessing/${encodeURIComponent(run)}/${wf}`),
   ppSave: (run, wf, blob, name) => {
     const form = new FormData();
