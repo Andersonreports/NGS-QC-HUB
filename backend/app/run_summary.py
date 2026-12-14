@@ -6,8 +6,8 @@ The file has three blocks:
   2. "Total Sample Information":  one "Key,Value" pair per line (Output Reads, Yield, Q30, ...)
   3. "Demultiplex sample Information":  "#SampleName, Output Reads, ..." then one row per sample
 
-Only the germline exome libraries are reported: names starting with the organization's prefix
-(AND-TP- for ngs, CAG-TP- for cmc). Each gets a status from
+Only the germline exome libraries are reported: names starting AND-TP- or CAG-TP- (both are
+accepted in every organization). Each gets a status from
 the "preprocessing" thresholds (fastp_scripts/thresholds.py): Pass – Laboratory, Pass – Acceptable or
 Fail – Unusable, configured in the Pre-processing tab like the Fastp thresholds."""
 import csv
@@ -16,14 +16,10 @@ import re
 from pathlib import Path
 
 from .fastp_scripts import thresholds as FT
-from .tenancy import current_org
 
-# Library name prefix per organization (e.g. AND-TP-706-LIB-01, CAG-TP-010-LIB-01).
-SAMPLE_PREFIXES = {"ngs": "AND-TP-", "cmc": "CAG-TP-"}
-
-
-def sample_prefix() -> str:
-    return SAMPLE_PREFIXES.get(current_org.get(), "AND-TP-")
+# Library name prefixes, accepted in both organizations (e.g. AND-TP-706-LIB-01, CAG-TP-010-LIB-01).
+SAMPLE_PREFIXES = ("AND-TP-", "CAG-TP-")
+PREFIX_LABEL = " / ".join(p.rstrip("-") for p in SAMPLE_PREFIXES)
 TEXT_EXT = {".csv", ".txt", ".tsv"}
 EXCEL_EXT = {".xlsx", ".xlsm"}
 ACCEPTED_EXT = TEXT_EXT | EXCEL_EXT
@@ -138,7 +134,6 @@ def parse(name: str, data: bytes) -> dict:
         raise SummaryError("The 'Demultiplex sample Information' section has no '#SampleName' header row.")
     head = [SAMPLE_COLUMNS.get(_key(c)) for c in rows[head_i]]
 
-    prefix = sample_prefix()
     all_samples = 0
     samples = []
     for row in rows[head_i + 1:]:
@@ -148,7 +143,7 @@ def parse(name: str, data: bytes) -> dict:
         if not name_:
             continue
         all_samples += 1
-        if not name_.upper().startswith(prefix):
+        if not name_.upper().startswith(SAMPLE_PREFIXES):
             continue
         rec = {"sample": name_}
         for j, k in enumerate(head):
@@ -157,7 +152,7 @@ def parse(name: str, data: bytes) -> dict:
         samples.append(rec)
 
     if not samples:
-        raise SummaryError(f"No {prefix} libraries were found in this file "
+        raise SummaryError(f"No {PREFIX_LABEL} libraries were found in this file "
                            f"({all_samples} other sample rows were skipped).")
 
     cfg = FT.load(THRESHOLDS)
@@ -168,7 +163,7 @@ def parse(name: str, data: bytes) -> dict:
     by = lambda k: sum(1 for s in samples if s["status"]["key"] == k)  # noqa: E731
 
     return {
-        "sample_prefix": prefix,
+        "sample_prefix": PREFIX_LABEL,
         "run_info": run_info,
         "reads": reads,
         "totals": totals,

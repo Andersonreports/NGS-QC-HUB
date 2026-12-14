@@ -200,7 +200,7 @@ async def save_file(run: str, workflow: str, file: UploadFile = File(...), _user
 
 @router.get("/{run}/run-summary/report")
 def run_summary_report(run: str, _user: models.User = Depends(get_current_user)):
-    """The saved run summary, read into run totals and the organization's libraries (AND-TP- / CAG-TP-), each with a status from the
+    """The saved run summary, read into run totals and the AND-TP / CAG-TP libraries, each with a status from the
     Pre-processing thresholds (edited like the Fastp ones, under /api/consolidated/fastp-thresholds/preprocessing)."""
     d = _dir(run, RUN_SUMMARY)
     files = sorted((p for p in d.iterdir() if p.is_file()), key=lambda p: p.stat().st_mtime) if d.is_dir() else []
