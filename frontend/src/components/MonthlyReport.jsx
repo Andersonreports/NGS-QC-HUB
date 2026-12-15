@@ -12,17 +12,25 @@ function formatDate(iso) {
   return d.toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
 }
 
+function toDateInput(iso) {
+  const d = new Date(iso.endsWith("Z") || iso.includes("+") ? iso : iso + "Z");
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
 // Every column but Sno, Run and Data_received can be corrected by hand — those
 // three are either a position, tied to the run's own identity, or the transfer
 // date already tracked elsewhere, not something read from the summary tab.
 const COLUMNS = [
   { key: "sno", label: "Sno" },
   { key: "run_label", label: "Run" },
+  { key: "data_received", label: "Data_received", editable: true },
   { key: "number_of_samples", label: "Number of samples", editable: true, numeric: true },
+  { key: "pass_count", label: "Pass" },
+  { key: "fail_count", label: "Fail" },
+  { key: "reseq_count", label: "Resequence" },
   { key: "rawdata_backup_drive", label: "Radata Backup drive", editable: true },
-  { key: "data_received", label: "Data_received" },
-  { key: "shared_to_exome_group", label: "inform to wetlab", editable: true },
   { key: "output_backup_drive", label: "Output Backup drive", editable: true },
+  { key: "shared_to_exome_group", label: "inform to wetlab", editable: true },
   { key: "done_by", label: "Done by", editable: true },
 ];
 
@@ -159,26 +167,35 @@ export default function MonthlyReport({ user, onViewRun }) {
                       </button>
                     </td>
                     <EditableCell
+                      value={formatDate(r.data_received)}
+                      rawValue={toDateInput(r.data_received)}
+                      editable={canEdit}
+                      type="date"
+                      onSave={(v) => saveCell(r.run_number, "data_received", v)}
+                    />
+                    <EditableCell
                       value={r.number_of_samples ?? ""}
                       editable={canEdit}
                       numeric
                       onSave={(v) => saveCell(r.run_number, "number_of_samples", v)}
                     />
+                    <td className="px-4 py-2.5 tabular-nums text-emerald-700 font-semibold">{r.pass_count}</td>
+                    <td className="px-4 py-2.5 tabular-nums text-rose-700 font-semibold">{r.fail_count}</td>
+                    <td className="px-4 py-2.5 tabular-nums text-amber-700 font-semibold">{r.reseq_count}</td>
                     <EditableCell
                       value={r.rawdata_backup_drive}
                       editable={canEdit}
                       onSave={(v) => saveCell(r.run_number, "rawdata_backup_drive", v)}
                     />
-                    <td className="px-4 py-2.5 whitespace-nowrap text-slate-600">{formatDate(r.data_received)}</td>
-                    <EditableCell
-                      value={r.shared_to_exome_group}
-                      editable={canEdit}
-                      onSave={(v) => saveCell(r.run_number, "shared_to_exome_group", v)}
-                    />
                     <EditableCell
                       value={r.output_backup_drive}
                       editable={canEdit}
                       onSave={(v) => saveCell(r.run_number, "output_backup_drive", v)}
+                    />
+                    <EditableCell
+                      value={r.shared_to_exome_group}
+                      editable={canEdit}
+                      onSave={(v) => saveCell(r.run_number, "shared_to_exome_group", v)}
                     />
                     <EditableCell value={r.done_by} editable={canEdit} onSave={(v) => saveCell(r.run_number, "done_by", v)} />
                   </tr>
@@ -186,8 +203,11 @@ export default function MonthlyReport({ user, onViewRun }) {
               </tbody>
               <tfoot>
                 <tr className="border-t-2 border-slate-300 font-bold bg-slate-50 text-center">
-                  <td className="px-4 py-2.5" colSpan={2}>Total</td>
+                  <td className="px-4 py-2.5" colSpan={3}>Total</td>
                   <td className="px-4 py-2.5 tabular-nums">{report.totals.number_of_samples ?? "—"}</td>
+                  <td className="px-4 py-2.5 tabular-nums">{report.totals.pass_count ?? 0}</td>
+                  <td className="px-4 py-2.5 tabular-nums">{report.totals.fail_count ?? 0}</td>
+                  <td className="px-4 py-2.5 tabular-nums">{report.totals.reseq_count ?? 0}</td>
                   <td className="px-4 py-2.5" colSpan={4}></td>
                 </tr>
               </tfoot>
@@ -202,7 +222,7 @@ export default function MonthlyReport({ user, onViewRun }) {
 /** One table cell — plain text normally, an inline input while being edited.
  * Saves on blur or Enter, cancels on Escape. Only rendered editable for Primary
  * Team Lead; everyone else just sees the value. */
-function EditableCell({ value, editable, numeric, onSave }) {
+function EditableCell({ value, rawValue, type, editable, numeric, onSave }) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState("");
   const [saving, setSaving] = useState(false);
@@ -219,7 +239,7 @@ function EditableCell({ value, editable, numeric, onSave }) {
   if (editing) {
     async function commit() {
       const trimmed = draft.trim();
-      if (trimmed === String(value ?? "").trim()) {
+      if (trimmed === String(rawValue ?? value ?? "").trim()) {
         setEditing(false);
         return;
       }
@@ -239,7 +259,7 @@ function EditableCell({ value, editable, numeric, onSave }) {
       <td className="px-2 py-1.5">
         <input
           autoFocus
-          type={numeric ? "number" : "text"}
+          type={type || (numeric ? "number" : "text")}
           className={`w-full min-w-[6rem] border rounded px-2 py-1 text-sm text-center focus:outline-none focus:ring-2 ${
             error ? "border-accent-600 focus:ring-accent-100" : "border-brand-400 focus:ring-brand-100"
           }`}
@@ -264,7 +284,7 @@ function EditableCell({ value, editable, numeric, onSave }) {
     <td
       className="px-4 py-2.5 whitespace-nowrap cursor-text hover:bg-brand-50"
       onClick={() => {
-        setDraft(String(value ?? ""));
+        setDraft(String(rawValue ?? value ?? ""));
         setEditing(true);
       }}
       title="Click to edit"

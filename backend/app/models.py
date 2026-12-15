@@ -172,6 +172,7 @@ class MonthlyReportOverride(Base):
     output_backup_drive = Column(String, nullable=True)
     coverage = Column(String, nullable=True)
     done_by = Column(String, nullable=True)
+    data_received = Column(String, nullable=True)  # YYYY-MM-DD, hand-corrected received date
     updated_at = Column(DateTime(timezone=True), default=now_utc, onupdate=now_utc)
 
     run = relationship("Run")

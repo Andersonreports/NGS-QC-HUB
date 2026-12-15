@@ -17,6 +17,9 @@ ADDITIVE_COLUMNS = {
     "sheet_rows": [
         ("qc_manual", "INTEGER NOT NULL DEFAULT 0"),
     ],
+    "monthly_report_overrides": [
+        ("data_received", "TEXT"),
+    ],
     "sheets": [
         ("source_sheet_name", "TEXT"),
         ("source_attachment_id", "TEXT"),

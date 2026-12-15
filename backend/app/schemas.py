@@ -209,11 +209,17 @@ class MonthlyReportRunOut(BaseModel):
     itdose: str = ""
     output_backup_drive: str = ""
     coverage: str = ""
+    pass_count: int = 0
+    fail_count: int = 0
+    reseq_count: int = 0
     done_by: str = ""
     has_summary: bool = False
 
 
 class MonthlyReportTotalsOut(BaseModel):
+    pass_count: int = 0
+    fail_count: int = 0
+    reseq_count: int = 0
     number_of_samples: Optional[float] = None
     rawdata_backup_size: Optional[str] = None
 

@@ -20,9 +20,8 @@ router = APIRouter(prefix="/api/reports", tags=["reports"])
 # one data row — Run, Test, Number of samples, Rawdata backup size, etc. — matching
 # the reference report format 1:1. The monthly report is just that one row from every
 # run transferred that month, stacked into one table, plus a totals row.
-TITLE = "Sno", "Run", "Number of samples", \
-    "Radata Backup drive", "Data_received", "inform to wetlab", \
-    "Output Backup drive", "Done by"
+TITLE = "Sno", "Run", "Data_received", "Number of samples", "Pass", "Fail", "Resequence", \
+    "Radata Backup drive", "Output Backup drive", "inform to wetlab", "Done by"
 
 
 def _validate_month(year: int, month: int) -> None:
@@ -119,6 +118,7 @@ def _format_size_gb(total_gb: float) -> str:
 EDITABLE_FIELDS = {
     "test", "number_of_samples", "rawdata_backup_size", "rawdata_backup_drive",
     "shared_to_exome_group", "itdose", "output_backup_drive", "coverage", "done_by",
+    "data_received",
 }
 
 
@@ -128,6 +128,16 @@ def _get_override(db: Session, run_id: str) -> models.MonthlyReportOverride | No
 
 def _override_has_content(override: models.MonthlyReportOverride | None) -> bool:
     return bool(override) and any(getattr(override, f) not in (None, "") for f in EDITABLE_FIELDS)
+
+
+def _received_date(run: models.Run, override: models.MonthlyReportOverride | None):
+    edited = getattr(override, "data_received", None) if override else None
+    if edited:
+        try:
+            return datetime.strptime(edited, "%Y-%m-%d")
+        except ValueError:
+            pass
+    return run.created_at
 
 
 def _row_for_run(db: Session, run: models.Run, override: models.MonthlyReportOverride | None = None) -> dict:
@@ -155,6 +165,19 @@ def _row_for_run(db: Session, run: models.Run, override: models.MonthlyReportOve
             count = db.query(models.SheetRow).filter(models.SheetRow.sheet_id == sheet.id).count()
             number_of_samples = count or None
 
+    qc_counts = {"pass": 0, "fail": 0, "reseq": 0}
+    sheet_q = db.query(models.Sheet).filter(models.Sheet.run_id == run.id).first()
+    if sheet_q:
+        for qc_pass, reseq in db.query(models.SheetRow.qc_pass, models.SheetRow.resequencing).filter(
+            models.SheetRow.sheet_id == sheet_q.id
+        ):
+            if qc_pass == "Pass":
+                qc_counts["pass"] += 1
+            elif qc_pass == "Fail":
+                qc_counts["fail"] += 1
+            if reseq == "Yes":
+                qc_counts["reseq"] += 1
+
     done_by = field("done_by", "Done by")
     if not done_by:
         # The Primary Team user who handled this run (latest hand-off they made).
@@ -178,11 +201,14 @@ def _row_for_run(db: Session, run: models.Run, override: models.MonthlyReportOve
         "number_of_samples": number_of_samples,
         "rawdata_backup_size": field("rawdata_backup_size", "Rawdata backup (Consolidated ) size"),
         "rawdata_backup_drive": field("rawdata_backup_drive", "Radata Backup drive"),
-        "data_received": run.created_at,
+        "data_received": _received_date(run, override),
         "shared_to_exome_group": field("shared_to_exome_group", "shared to exome group"),
         "itdose": field("itdose", "itdose"),
         "output_backup_drive": field("output_backup_drive", "Output Backup drive"),
         "coverage": field("coverage", "Coverage"),
+        "pass_count": qc_counts["pass"],
+        "fail_count": qc_counts["fail"],
+        "reseq_count": qc_counts["reseq"],
         "done_by": done_by,
         "has_summary": bool(summary) or bool(override),
         # Not part of the response schema — dropped on serialization. Decides
@@ -195,6 +221,9 @@ def _totals(rows: list[dict]) -> dict:
     sample_counts = [r["number_of_samples"] for r in rows if isinstance(r["number_of_samples"], (int, float))]
     sizes_gb = [g for r in rows if (g := _parse_size_gb(r["rawdata_backup_size"])) is not None]
     return {
+        "pass_count": sum(r["pass_count"] for r in rows),
+        "fail_count": sum(r["fail_count"] for r in rows),
+        "reseq_count": sum(r["reseq_count"] for r in rows),
         "number_of_samples": sum(sample_counts) if sample_counts else None,
         "rawdata_backup_size": _format_size_gb(sum(sizes_gb)) if sizes_gb else None,
     }
@@ -250,6 +279,12 @@ def edit_monthly_report_cell(
         except ValueError:
             raise HTTPException(status.HTTP_400_BAD_REQUEST, "Number of samples must be a number")
 
+    if payload.field == "data_received" and value:
+        try:
+            datetime.strptime(value, "%Y-%m-%d")
+        except ValueError:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, "Date must be YYYY-MM-DD")
+
     override = _get_override(db, run.id)
     if not override:
         override = models.MonthlyReportOverride(run_id=run.id)
@@ -283,16 +318,20 @@ def monthly_report_export(
         ws.append([
             i,
             row["run_label"],
-            row["number_of_samples"],
-            row["rawdata_backup_drive"],
             row["data_received"].strftime("%d/%m/%Y") if row["data_received"] else "",
-            row["shared_to_exome_group"],
+            row["number_of_samples"],
+            row["pass_count"],
+            row["fail_count"],
+            row["reseq_count"],
+            row["rawdata_backup_drive"],
             row["output_backup_drive"],
+            row["shared_to_exome_group"],
             row["done_by"],
         ])
     ws.append([
-        "Total", None, totals["number_of_samples"],
-        None, None, None, None, None,
+        "Total", None, None, totals["number_of_samples"],
+        totals["pass_count"], totals["fail_count"], totals["reseq_count"],
+        None, None, None, None,
     ])
 
     buf = BytesIO()
