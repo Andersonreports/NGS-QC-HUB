@@ -1072,8 +1072,7 @@ def _apply_checklist(db: Session, run: models.Run, body: "TatRows", user: models
             tat_changed |= field == "tat" and data[field].get(sid) != before
         # ITDose status / Repeat Expansion are Sample-Info values shown in the Checklist; edited here they are
         # saved into Sample Info (one source, so both views agree). Optional fields: no stage is re-opened.
-        # Gender_TRF / Gender_IGV are edited the same way (Gender Info stage → Edit).
-        for field in ("itdose_status", "repeat_results", "gender_trf", "gender_igv"):
+        for field in ("itdose_status", "repeat_results"):
             if field not in row:
                 continue
             v = str(row.get(field) or "").strip()
@@ -1454,7 +1453,9 @@ def _tat_view(run: models.Run, d: models.ConsolidatedDraft) -> dict:
             "sample_id": sid, "sample_name": s["sample_name"], "anderson_id": s["anderson_id"],
             "gen_id": v.get("gen_id"), "test": v.get("test"), "client": v.get("client"),
             "tat": (hit or {}).get("tat") or "", "tat_raw": (hit or {}).get("tat_raw") or "",
-            "received": (hit or {}).get("received") or "", "category": (hit or {}).get("category") or "",
+            "category": (hit or {}).get("category") or "",
+            "received": n.get("received") or (hit or {}).get("received") or "",
+            "received_file": (hit or {}).get("received") or "",
             "in_file": hit is not None, "conflict": (hit or {}).get("conflict") or [],
             "remarks": n.get("remarks") or "", "couple_id": n.get("couple_id") or "",
         })
@@ -1532,9 +1533,14 @@ def save_tat(run_number: str, body: TatSheetBody, db: Session = Depends(get_db),
         if sid not in ids:
             raise HTTPException(status.HTTP_400_BAD_REQUEST, f"Unknown sample '{sid}'")
         n = notes.setdefault(sid, {})
-        for field, limit in (("remarks", 500), ("couple_id", 50)):
+        for field, limit in (("remarks", 500), ("couple_id", 50), ("received", 20)):
             if field in row:
                 t = str(row.get(field) or "").strip()
+                if field == "received" and t:  # typed by hand: day first, stored as DD-MM-YYYY
+                    d = TS._date(t.replace("/", "-").replace(".", "-"))
+                    if not d:
+                        raise HTTPException(status.HTTP_400_BAD_REQUEST, f"Raw Data Received '{t}' is not a date; use DD-MM-YYYY")
+                    t = TS.fmt(d)
                 if len(t) > limit:
                     raise HTTPException(status.HTTP_400_BAD_REQUEST, f"{field} is limited to {limit} characters")
                 if t:
@@ -1554,8 +1560,8 @@ def download_tat(run_number: str, db: Session = Depends(get_db), user: models.Us
     view = _tat_view(run, _draft(db, run))
     if not view["rows"]:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "No samples have passed Build QC in this run yet")
-    xlsx = TS.workbook([[view["run_no"], r["received"], r["sample_name"], r["anderson_id"], r["gen_id"], r["test"], r["client"],
-                         r["tat"], r["remarks"], r["couple_id"]] for r in view["rows"]])
+    xlsx = TS.workbook([[view["run_no"], r["sample_name"], r["anderson_id"], r["gen_id"], r["test"], r["client"],
+                         r["received"], r["tat"], r["remarks"], r["couple_id"]] for r in view["rows"]])
     name = re.sub(r'[\\/:*?"<>|]+', "_", view["run_no"]).strip() + ".xlsx"
     save_export(xlsx, name, run.run_number)
     return Response(xlsx, media_type=XLSX_TYPE, headers={"Content-Disposition": f'attachment; filename="{name}"'})

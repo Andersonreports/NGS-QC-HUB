@@ -14,11 +14,11 @@ TAT dates are given back as DD-MM-YYYY, the format of the TAT sheet.
 import csv
 import io
 import re
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from typing import Optional
 
-COLUMNS = ["Run_No", "Received_Date", "Sample_Name", "Anderson ID", "Gen_ID", "Test", "Client", "TAT", "Remarks", "Couple-ID"]
-WIDTHS = [18.5, 15, 41.5, 20, 24, 50, 60, 13, 24, 13]
+COLUMNS = ["Run_No", "Sample_Name", "Anderson ID", "Gen_ID", "Test", "Client", "RAW DATA RECEIVED", "TAT", "Remarks", "Couple-ID"]
+WIDTHS = [18.5, 41.5, 20, 24, 50, 60, 20, 13, 24, 13]
 
 
 class TatFileError(ValueError):
@@ -46,6 +46,12 @@ def _rows(data: bytes, filename: str) -> list[list[str]]:
 def _date(s: str, after: Optional[date] = None) -> Optional[date]:
     """A date from the helper file; `after` (RAW DATA RECEIVED) settles 3/4/2026-style ambiguity."""
     s = str(s or "").strip()
+    s = re.sub(r"[T\s]+\d{1,2}:\d{2}(:\d{2})?(\.\d+)?\s*([AaPp][Mm])?$", "", s)  # drop a time part
+    for f in ("%d-%b-%Y", "%d %b %Y", "%d-%B-%Y", "%d %B %Y", "%b %d, %Y", "%B %d, %Y", "%Y/%m/%d", "%d-%b-%y"):
+        try:
+            return datetime.strptime(s, f).date()
+        except ValueError:
+            pass
     m = re.fullmatch(r"(\d{1,2})([-/.])(\d{1,2})\2(\d{4})", s)
     if not m:
         m2 = re.fullmatch(r"(\d{4})-(\d{1,2})-(\d{1,2})", s)  # ISO, e.g. from Excel
@@ -80,7 +86,7 @@ def fmt(d: Optional[date]) -> str:
 
 
 def parse(data: bytes, filename: str, wanted_ids: set[str]) -> dict:
-    """-> {"rows": {ANDERSON ID: {category, received, tat, tat_raw, conflict: [other TATs]}},
+    """-> {"rows": {ANDERSON ID: {category, tat, tat_raw, conflict: [other TATs]}},
            "stats": {lines, samples_in_file, matched, other_runs, skipped, conflicts}}
     Only the IDs in `wanted_ids` (the run's samples, upper-case) are kept: the file mixes runs."""
     rows = _rows(data, filename)
@@ -90,6 +96,11 @@ def parse(data: bytes, filename: str, wanted_ids: set[str]) -> dict:
         if "andersonid" in keys:
             head_at = i
             col = {k: keys.index(k) for k in ("andersonid", "category", "rawdatareceived", "andersontat") if k in keys}
+            if "rawdatareceived" not in col:  # e.g. "RAW DATA RECEIVED DATE", "Received_Date"
+                for j, k in enumerate(keys):
+                    if "received" in k:
+                        col["rawdatareceived"] = j
+                        break
             break
     if head_at is None or "andersontat" not in col:
         raise TatFileError("No 'ANDERSON ID' and 'ANDERSON TAT' columns were found in this file.")
@@ -112,13 +123,15 @@ def parse(data: bytes, filename: str, wanted_ids: set[str]) -> dict:
         tat_raw = cell(r, "andersontat")
         tat = _date(tat_raw, received)
         prev = found.get(aid)
-        entry = {"category": cell(r, "category"), "received": fmt(received), "tat": fmt(tat),
-                 "tat_raw": tat_raw, "conflict": []}
+        entry = {"category": cell(r, "category"), "tat": fmt(tat), "tat_raw": tat_raw,
+                 "received": fmt(received), "conflict": []}
         if prev:
             others = sorted({x for x in prev["conflict"] + [prev["tat"]] if x})
             if not entry["tat"]:  # an empty repeat never wipes a TAT out
                 entry = {**prev, "conflict": prev["conflict"]}
             entry["conflict"] = [x for x in others if x and x != entry["tat"]]
+            if not entry["received"]:  # an empty repeat never wipes the received date out either
+                entry["received"] = prev.get("received", "")
         found[aid] = entry
     return {
         "rows": found,

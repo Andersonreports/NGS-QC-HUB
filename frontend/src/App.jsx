@@ -301,7 +301,7 @@ export default function App() {
     ...(effUser.role === "primary_team" ? [{ id: "build", label: "Build QC info", icon: "layers" }] : []),
     ...(effUser.role !== "wetlab" ? [{ id: "postprocessing", label: "Post-processing", icon: "listChecks" }] : []),
     ...(effUser.role !== "wetlab" ? [{ id: "analysis", label: "Histogram", icon: "activity" }] : []),
-    ...(canManageUsers(user) ? [{ id: "admin", label: "User Management", icon: "users" }] : []),
+    ...(canManageUsers(user) && effUser.role !== "wetlab" ? [{ id: "admin", label: "User Management", icon: "users" }] : []),
   ];
   // Post-processing sections, gated by role (heads see the Checklist read-only).
   const postSections = [
@@ -382,7 +382,7 @@ export default function App() {
           <PostProcessing sections={postSections} active={postSection} onChange={setPostSection} />
         ) : tab === "analysis" && effUser.role !== "wetlab" ? (
           <Analysis />
-        ) : tab === "admin" && canManageUsers(user) ? (
+        ) : tab === "admin" && canManageUsers(user) && effUser.role !== "wetlab" ? (
           <AdminUsers actorRole={user.real_role || user.role} />
         ) : (
           <WorkView user={effUser} runs={runs} onViewRun={setViewingRun} onChanged={afterChange} pushToast={pushToast} />

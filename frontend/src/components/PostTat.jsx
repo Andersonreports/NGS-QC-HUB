@@ -63,7 +63,7 @@ function TatRun({ runNumber, onBack }) {
   const [view, setView] = useState(null);
   const [error, setError] = useState(null);
   const [busy, setBusy] = useState(null); // upload | save | download | remove
-  const [edits, setEdits] = useState({}); // { sample_id: { remarks?, couple_id? } }
+  const [edits, setEdits] = useState({}); // { sample_id: { remarks?, couple_id?, received? } }
   const [runNo, setRunNo] = useState(null);
   const [show, setShow] = useState("all"); // all | missing | conflict
   const [query, setQuery] = useState("");
@@ -214,7 +214,7 @@ function TatRun({ runNumber, onBack }) {
               <div className="border border-slate-200 rounded-xl overflow-auto bg-white shadow-sm max-h-[calc(100vh-22rem)] min-h-[14rem]">
                 <table className="text-xs w-full">
                   <thead className="sticky top-0 z-10 bg-slate-50 text-slate-600">
-                    <tr>{["Run_No", "Received_Date", "Sample_Name", "Anderson ID", "Gen_ID", "Test", "Client", "TAT", "Remarks", "Couple-ID"].map((h) => (
+                    <tr>{["Run_No", "Sample_Name", "Anderson ID", "Gen_ID", "Test", "Client", "Raw Data Received", "TAT", "Remarks", "Couple-ID"].map((h) => (
                       <th key={h} className="px-2.5 py-2 text-left font-semibold whitespace-nowrap border-b border-slate-200">{h}</th>
                     ))}</tr>
                   </thead>
@@ -224,12 +224,16 @@ function TatRun({ runNumber, onBack }) {
                       return (
                         <tr key={r.sample_id} className="hover:bg-sky-50/60">
                           <td className="px-2.5 py-1.5 whitespace-nowrap text-slate-500">{shownRunNo}</td>
-                          <td className="px-2.5 py-1.5 whitespace-nowrap tabular-nums text-slate-700">{r.received || (view.file ? "—" : "")}</td>
                           <td className="px-2.5 py-1.5 whitespace-nowrap">{r.sample_name}</td>
                           <td className="px-2.5 py-1.5 whitespace-nowrap font-mono">{r.anderson_id}</td>
                           <td className="px-2.5 py-1.5 whitespace-nowrap">{r.gen_id}</td>
                           <td className="px-2.5 py-1.5 whitespace-nowrap max-w-[16rem] truncate" title={r.test || ""}>{r.test}</td>
                           <td className="px-2.5 py-1.5 whitespace-nowrap max-w-[18rem] truncate" title={r.client || ""}>{r.client}</td>
+                          <td className="p-0" title={r.received_file ? `Helper file: ${r.received_file}` : "No RAW DATA RECEIVED date in the helper file; type one (DD-MM-YYYY)"}>
+                            <input value={val(r, "received")} onChange={(e) => setVal(r, "received", e.target.value)} maxLength={20}
+                              placeholder="DD-MM-YYYY" aria-label={`Raw Data Received of ${r.anderson_id}`}
+                              className={`w-full min-w-[8rem] bg-transparent px-2.5 py-1.5 text-xs tabular-nums outline-none ring-1 ring-inset placeholder:text-slate-300 focus:bg-white focus:ring-2 focus:ring-brand-500 ${edits[r.sample_id]?.received !== undefined ? "ring-amber-300 bg-amber-50" : "ring-slate-200"}`} />
+                          </td>
                           <td className={`px-2.5 py-1.5 whitespace-nowrap font-semibold tabular-nums ${noTat ? "bg-amber-50 text-amber-800" : r.conflict?.length ? "bg-violet-50 text-violet-800" : "text-slate-800"}`}
                             title={!view.file ? "Upload the TAT helper file" : !r.in_file ? "Not in the uploaded file" : !r.tat ? `No TAT in the file${r.tat_raw ? ` ("${r.tat_raw}")` : ""}`
                               : r.conflict?.length ? `The file lists this sample more than once; other TAT: ${r.conflict.join(", ")}. The last one is used.`
