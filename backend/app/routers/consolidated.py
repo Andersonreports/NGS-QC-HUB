@@ -1072,7 +1072,8 @@ def _apply_checklist(db: Session, run: models.Run, body: "TatRows", user: models
             tat_changed |= field == "tat" and data[field].get(sid) != before
         # ITDose status / Repeat Expansion are Sample-Info values shown in the Checklist; edited here they are
         # saved into Sample Info (one source, so both views agree). Optional fields: no stage is re-opened.
-        for field in ("itdose_status", "repeat_results"):
+        # Gender_TRF / Gender_IGV are edited the same way (Gender Info stage → Edit).
+        for field in ("itdose_status", "repeat_results", "gender_trf", "gender_igv"):
             if field not in row:
                 continue
             v = str(row.get(field) or "").strip()
