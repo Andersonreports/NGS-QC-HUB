@@ -2222,6 +2222,11 @@ function ChecklistStage({ state, setState, runNumber, continueRef }) {
         </label>
         {canEdit && (
           <>
+            <button type="button" onClick={() => setEditing((e) => !e)} aria-pressed={editing}
+              title={editing ? "Finish editing genders" : "Edit Gender_TRF / Gender_IGV values"}
+              className={`inline-flex h-7 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-semibold transition-colors ${editing ? "border-brand-500 bg-brand-600 text-white" : "border-slate-300 bg-white text-slate-700 hover:bg-slate-50"}`}>
+              <Icon name={editing ? "check" : "notepadPen"} size={13} /> {editing ? "Done" : "Edit"}
+            </button>
             <input ref={genderInput} type="file" accept=".tsv,.txt,.xlsx,.xlsm" className="hidden"
               onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; hasGender ? replaceGender(f) : f && uploadGender([f]); }} />
             <MoreMenu small items={[
@@ -2308,7 +2313,16 @@ function ChecklistStage({ state, setState, runNumber, continueRef }) {
                     </td>
                   ) : (
                     <td key={i} style={frozenStyle(i)} className={`${TD} text-xs whitespace-nowrap ${i === 2 ? "min-w-[14rem] whitespace-normal" : ""} ${fz}`}>
-                      {/^gender_/i.test(cols[i]) ? <GenderChip value={v} />
+                      {/^gender_/i.test(cols[i]) && editing && canEdit ? (
+                        <select value={v ?? ""} aria-label={`${cols[i]} of ${r.sample_id}`} disabled={ctl.busy === "gender"}
+                          onChange={(e) => ctl.run("gender", async () => setState(await api.consolidated.save(runNumber, "checklist", [{ sample_id: r.sample_id, [cols[i].toLowerCase()]: e.target.value }])))}
+                          className="rounded-lg border border-brand-300 bg-white px-2 py-1 text-xs focus:outline-none focus:ring-2 focus:ring-brand-200">
+                          <option value="">—</option>
+                          {v && !["Male", "Female"].includes(v) && <option value={v}>{v}</option>}
+                          <option value="Male">Male</option>
+                          <option value="Female">Female</option>
+                        </select>
+                      ) : /^gender_/i.test(cols[i]) ? <GenderChip value={v} />
                         : /^test$/i.test(cols[i]) && v ? <TestTag short value={String(v).trim()} />
                         : v === null || v === undefined ? "" : String(v)}
                       {/^gender_igv$/i.test(cols[i]) && <SnapshotNames snap={state.gender_snapshots?.[r.sample_id]} />}
