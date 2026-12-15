@@ -14,6 +14,7 @@ import QCReport from "./components/QCReport";
 import PostProcessing, { EmptySection } from "./components/PostProcessing";
 import PostChecklist from "./components/PostChecklist";
 import PostTat from "./components/PostTat";
+import PostSampleUpload from "./components/PostSampleUpload";
 import PendingRuns from "./components/PendingRuns";
 import RunHistory from "./components/RunHistory";
 import ReportMailHost from "./components/ReportMail";
@@ -312,7 +313,7 @@ export default function App() {
     ...(effUser.role === "primary_team" || QC_REPORT_ROLES.includes(effUser.role)
       ? [{ id: "tat", label: "TAT sheet", icon: "clock", desc: "Turnaround time per sample (passed samples)", render: () => <PostTat refreshKey={refreshKey} /> }]
       : []),
-    { id: "sampleinfo", label: "Sample info", icon: "clipboard", desc: "Sample details per run", render: () => <EmptySection icon="clipboard" title="Sample info" /> },
+    { id: "sampleinfo", label: "Sample upload", icon: "clipboard", desc: "Sample details per run", render: () => <PostSampleUpload refreshKey={refreshKey} role={effUser.role} /> },
     ...(QC_REPORT_ROLES.includes(effUser.role)
       ? [{ id: "qcreport", label: "QC Report", icon: "file", desc: "Per-run QC PDFs", render: () => <QCReport onViewRun={setViewingRun} /> }]
       : []),

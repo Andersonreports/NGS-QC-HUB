@@ -692,6 +692,27 @@ export async function downloadTatSheet(runNumber) {
 }
 
 /** Download the RAW Excel workbook that was uploaded for a run. */
+/** Customised TAT download: { columns, sample_ids?, format } -> the file. */
+export async function downloadTatCustom(runNumber, body) {
+  const res = await fetch(`${BASE}/api/runs/${encodeURIComponent(runNumber)}/consolidated/tat/export`, {
+    method: "POST", headers: { ...authHeaders(), "Content-Type": "application/json" }, body: JSON.stringify(body),
+  });
+  if (!res.ok) {
+    let msg = "Could not download the TAT sheet.";
+    try { const d = await res.json(); if (typeof d.detail === "string") msg = d.detail; } catch { /* ignore */ }
+    throw new Error(msg);
+  }
+  const name = /filename="([^"]+)"/.exec(res.headers.get("Content-Disposition") || "")?.[1] || `${runNumber}_TAT.${body.format}`;
+  const url = URL.createObjectURL(await res.blob());
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
+
 export async function downloadStandardAl(runNumber, filename) {
   const res = await fetch(`${BASE}/api/runs/${encodeURIComponent(runNumber)}/consolidated/standard-al/file`, { headers: authHeaders() });
   if (!res.ok) throw new Error("Could not download the RAW Excel file.");

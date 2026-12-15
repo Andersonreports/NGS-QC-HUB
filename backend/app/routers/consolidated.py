@@ -6,6 +6,7 @@ workbook to the existing `advance_run` handler as if it had been uploaded direct
 everything after it (history, notifications, ingest, approvals, PDF…) is unchanged.
 """
 import asyncio
+import csv
 import hashlib
 import io
 import json
@@ -13,7 +14,7 @@ import re
 from collections import defaultdict
 from datetime import datetime
 from pathlib import Path
-from typing import List, Optional
+from typing import Dict, List, Optional
 
 import openpyxl
 from openpyxl.styles import Alignment, Font
@@ -1432,6 +1433,100 @@ def _checklist_statuses(d: models.ConsolidatedDraft) -> dict:
     return out
 
 
+def _gen_map(data: dict, sids: List[str]) -> Dict[str, str]:
+    """Gen_ID -> sample_id for this run; a Gen_ID shared by several samples is ambiguous and left out."""
+    seen: Dict[str, Optional[str]] = {}
+    for sid in sids:
+        g = str((data["sample_info"].get(sid) or {}).get("gen_id") or "").strip()
+        if g:
+            seen[g] = None if g in seen else sid
+    return {g: sid for g, sid in seen.items() if sid}
+
+
+def _apply_family(notes: dict, gmap: Dict[str, str], changes: Dict[str, dict]):
+    """Couple-ID (partner's Gen_ID) and Trio (child's Gen_ID) as one family model:
+    couples are symmetric, both parents carry the same child, a child is nobody's partner and
+    has one set of parents. Anything that breaks that is refused (400) and nothing is saved."""
+    gen_of = {sid: g for g, sid in gmap.items()}
+
+    def bad(msg):
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, msg)
+
+    def get(sid, f):
+        return str((notes.get(sid) or {}).get(f) or "").strip()
+
+    def put(sid, f, v):
+        if v:
+            notes.setdefault(sid, {})[f] = v
+        elif sid in notes:
+            notes[sid].pop(f, None)
+            if not notes[sid]:
+                notes.pop(sid, None)
+
+    def partner(sid):
+        return gmap.get(get(sid, "couple_id"))
+
+    def parents_of(child):
+        return [x for x in notes if gmap.get(get(x, "trio")) == child]
+
+    def resolve(g, what):
+        t = gmap.get(g)
+        if not t:
+            bad(f"{what} '{g}' is not a Gen_ID on this sheet")
+        return t
+
+    for sid, f in changes.items():
+        if "couple_id" in f:
+            val = str(f["couple_id"] or "").strip()
+            old = partner(sid)
+            if not val:
+                if old and partner(old) == sid:
+                    put(old, "couple_id", "")
+                put(sid, "couple_id", "")
+            else:
+                p = resolve(val, "Couple-ID")
+                if p == sid:
+                    bad("A sample cannot be its own couple partner")
+                if parents_of(sid):
+                    bad(f"{gen_of[sid]} is the child of another sample and cannot have a couple partner")
+                if parents_of(p):
+                    bad(f"{val} is the child of another sample and cannot be a couple partner")
+                if get(sid, "trio") and gmap.get(get(sid, "trio")) == p or get(p, "trio") and gmap.get(get(p, "trio")) == sid:
+                    bad("A parent cannot be the Trio child of their own partner")
+                ts, tp = get(sid, "trio"), get(p, "trio")
+                if ts and tp and ts != tp:
+                    bad(f"{gen_of[sid]} and {val} already have different Trio children ({ts} / {tp}); clear one first")
+                for who in (sid, p):  # leave previous partnerships cleanly
+                    o = partner(who)
+                    if o and o not in (sid, p) and partner(o) == who:
+                        put(o, "couple_id", "")
+                put(sid, "couple_id", val)
+                put(p, "couple_id", gen_of[sid])
+                if ts or tp:
+                    put(sid, "trio", ts or tp)
+                    put(p, "trio", ts or tp)
+        if "trio" in f:
+            val = str(f["trio"] or "").strip()
+            p = partner(sid)
+            if not val:
+                put(sid, "trio", "")
+                if p:
+                    put(p, "trio", "")
+            else:
+                c = resolve(val, "Trio")
+                if c == sid or c == p:
+                    bad("A parent cannot be the Trio child of themself or their couple partner")
+                if parents_of(sid):
+                    bad(f"{gen_of[sid]} is a child of another sample and cannot be a parent")
+                if get(c, "couple_id") or get(c, "trio"):
+                    bad(f"{val} already has a couple partner or a child, so it cannot be a child")
+                if any(x not in (sid, p) for x in parents_of(c)):
+                    bad(f"{val} is already the child of another family")
+                put(sid, "trio", val)
+                if p:
+                    put(p, "trio", val)
+
+
 def _tat_view(run: models.Run, d: models.ConsolidatedDraft) -> dict:
     """The TAT sheet of a run: one row per sample that passed Build QC (only those go on to
     Post-processing), TAT from the uploaded helper file, Remarks / Couple-ID typed in the app."""
@@ -1441,6 +1536,13 @@ def _tat_view(run: models.Run, d: models.ConsolidatedDraft) -> dict:
     statuses = _checklist_statuses(d)
     found, notes = ts.get("rows") or {}, ts.get("notes") or {}
     rows, failed = [], []
+    gmap = _gen_map(data, [x["sample_id"] for x in al["samples"]])
+    child_of: Dict[str, List[str]] = {}
+    for psid, pn in notes.items():
+        cs = gmap.get(str(pn.get("trio") or "").strip())
+        pg = (data["sample_info"].get(psid) or {}).get("gen_id")
+        if cs and pg:
+            child_of.setdefault(cs, []).append(str(pg).strip())
     for s in C.ordered_samples(al["samples"], data["sample_info"]):
         sid = s["sample_id"]
         if POST_PASSED_ONLY and not str(statuses.get(sid, "")).upper().startswith("PASS"):
@@ -1458,7 +1560,9 @@ def _tat_view(run: models.Run, d: models.ConsolidatedDraft) -> dict:
             "received": n.get("received") or (hit or {}).get("received") or "",
             "received_file": (hit or {}).get("received") or "",
             "in_file": hit is not None, "conflict": (hit or {}).get("conflict") or [],
-            "remarks": n.get("remarks") or "", "couple_id": n.get("couple_id") or "",
+            "remarks": n.get("remarks") or "", "couple_id": n.get("couple_id") or "", "trio": n.get("trio") or "",
+            "child_of": sorted(child_of.get(sid, [])),
+            "couple_legacy": bool(n.get("couple_id")) and str(n.get("couple_id")).strip() not in gmap,
         })
     return {
         "run_number": run.run_number, "run_no": run_no, "rows": rows, "failed": failed,
@@ -1529,19 +1633,22 @@ def save_tat(run_number: str, body: TatSheetBody, db: Session = Depends(get_db),
         ts["run_no"] = v or None
     ids = {s["sample_id"] for s in _samples(d)["samples"]}
     notes = ts.setdefault("notes", {})
+    fam: Dict[str, dict] = {}
     for row in body.rows:
         sid = row.get("sample_id")
         if sid not in ids:
             raise HTTPException(status.HTTP_400_BAD_REQUEST, f"Unknown sample '{sid}'")
+        if "couple_id" in row or "trio" in row:
+            fam[sid] = {k: row[k] for k in ("couple_id", "trio") if k in row}
         n = notes.setdefault(sid, {})
-        for field, limit in (("remarks", 500), ("couple_id", 50), ("received", 20)):
+        for field, limit in (("remarks", 500), ("received", 20)):
             if field in row:
                 t = str(row.get(field) or "").strip()
                 if field == "received" and t:  # typed by hand: day first, stored as DD-MM-YYYY
-                    d = TS._date(t.replace("/", "-").replace(".", "-"))
-                    if not d:
+                    dt = TS._date(t.replace("/", "-").replace(".", "-"))
+                    if not dt:
                         raise HTTPException(status.HTTP_400_BAD_REQUEST, f"Raw Data Received '{t}' is not a date; use DD-MM-YYYY")
-                    t = TS.fmt(d)
+                    t = TS.fmt(dt)
                 if len(t) > limit:
                     raise HTTPException(status.HTTP_400_BAD_REQUEST, f"{field} is limited to {limit} characters")
                 if t:
@@ -1550,8 +1657,53 @@ def save_tat(run_number: str, body: TatSheetBody, db: Session = Depends(get_db),
                     n.pop(field, None)
         if not n:
             notes.pop(sid, None)
+    if fam:
+        _apply_family(notes, _gen_map(data, [s["sample_id"] for s in _samples(d)["samples"]]), fam)
     _save(db, d, data, user)
     return _tat_view(run, d)
+
+
+def _tat_table(view: dict, sample_ids: Optional[List[str]] = None) -> List[list]:
+    """The sheet's rows as lists in TS.KEYS order (optionally only the given samples)."""
+    keep = set(sample_ids) if sample_ids is not None else None
+    return [[view["run_no"] if k == "run_no" else r[k] for k in TS.KEYS]
+            for r in view["rows"] if keep is None or r["sample_id"] in keep]
+
+
+class TatExportBody(BaseModel):
+    columns: List[str]  # TS.KEYS names, in the order wanted
+    sample_ids: Optional[List[str]] = None  # None = every sample on the sheet
+    format: str = "xlsx"
+
+
+@router.post("/tat/export")
+def export_tat(run_number: str, body: TatExportBody, db: Session = Depends(get_db), user: models.User = Depends(readers)):
+    """Customised TAT download: only the chosen columns and samples, as Excel (styled like the full
+    sheet, also kept on the shared drive) or CSV."""
+    run = _run(db, run_number)
+    view = _tat_view(run, _draft(db, run))
+    bad = [c for c in body.columns if c not in TS.KEYS]
+    if bad or not body.columns or len(set(body.columns)) != len(body.columns):
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Choose at least one valid column, each once")
+    if body.format not in ("xlsx", "csv"):
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Format must be xlsx or csv")
+    rows = _tat_table(view, body.sample_ids)
+    if not rows:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "No samples to export")
+    idx = [TS.KEYS.index(c) for c in body.columns]
+    base = re.sub(r'[\\/:*?"<>|]+', "_", view["run_no"]).strip()
+    if body.format == "csv":
+        buf = io.StringIO()
+        w = csv.writer(buf)
+        w.writerow([TS.COLUMNS[i] for i in idx])
+        w.writerows([[row[i] for i in idx] for row in rows])
+        name = f"{base} (custom).csv"
+        return Response(buf.getvalue().encode("utf-8-sig"), media_type="text/csv",
+                        headers={"Content-Disposition": f'attachment; filename="{name}"'})
+    xlsx = TS.workbook(rows, idx)
+    name = f"{base} (custom).xlsx"
+    save_export(xlsx, name, run.run_number)
+    return Response(xlsx, media_type=XLSX_TYPE, headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
 
 @router.get("/tat/download")
@@ -1561,8 +1713,7 @@ def download_tat(run_number: str, db: Session = Depends(get_db), user: models.Us
     view = _tat_view(run, _draft(db, run))
     if not view["rows"]:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "No samples have passed Build QC in this run yet")
-    xlsx = TS.workbook([[view["run_no"], r["sample_name"], r["anderson_id"], r["gen_id"], r["test"], r["client"],
-                         r["received"], r["tat"], r["remarks"], r["couple_id"]] for r in view["rows"]])
+    xlsx = TS.workbook(_tat_table(view))
     name = re.sub(r'[\\/:*?"<>|]+', "_", view["run_no"]).strip() + ".xlsx"
     save_export(xlsx, name, run.run_number)
     return Response(xlsx, media_type=XLSX_TYPE, headers={"Content-Disposition": f'attachment; filename="{name}"'})

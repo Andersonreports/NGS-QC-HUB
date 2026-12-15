@@ -17,8 +17,9 @@ import re
 from datetime import date, datetime, timedelta
 from typing import Optional
 
-COLUMNS = ["Run_No", "Sample_Name", "Anderson ID", "Gen_ID", "Test", "Client", "RAW DATA RECEIVED", "TAT", "Remarks", "Couple-ID"]
-WIDTHS = [18.5, 41.5, 20, 24, 50, 60, 20, 13, 24, 13]
+COLUMNS = ["Run_No", "Sample_Name", "Anderson ID", "Gen_ID", "Test", "Client", "RAW DATA RECEIVED", "TAT", "Remarks", "Couple-ID", "Trio"]
+KEYS = ["run_no", "sample_name", "anderson_id", "gen_id", "test", "client", "received", "tat", "remarks", "couple_id", "trio"]
+WIDTHS = [18.5, 41.5, 20, 24, 50, 60, 20, 13, 24, 16, 16]
 
 
 class TatFileError(ValueError):
@@ -151,7 +152,7 @@ def default_run_no(platform: Optional[str], label: Optional[str], run_number: st
     return f"{plat} - RUN -{lab}" if plat else f"RUN -{lab}"
 
 
-def workbook(rows: list[list]) -> bytes:
+def workbook(rows: list[list], cols: Optional[list[int]] = None) -> bytes:
     """The TAT sheet as Excel, laid out like the team's sheet: Arial, thin borders, centred, bold header."""
     import openpyxl
     from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
@@ -162,12 +163,15 @@ def workbook(rows: list[list]) -> bytes:
     border = Border(left=thin, right=thin, top=thin, bottom=thin)
     centre = Alignment(horizontal="center", vertical="bottom")
     white = PatternFill("solid", fgColor="FFFFFF")
-    for r, values in enumerate([COLUMNS] + rows, 1):
+    cols = list(range(len(COLUMNS))) if cols is None else cols  # indices of the columns to write, in order
+    rows = [[v[i] for i in cols] for v in [COLUMNS] + rows]
+    widths = [WIDTHS[i] for i in cols]
+    for r, values in enumerate(rows, 1):
         for c, v in enumerate(values, 1):
             cell = ws.cell(r, c, v if v not in ("", None) else None)
             cell.font = Font(name="Arial", bold=(r == 1), color="1F1F1F" if r == 1 else "000000")
             cell.alignment, cell.border, cell.fill = centre, border, white
-    for i, w in enumerate(WIDTHS, 1):
+    for i, w in enumerate(widths, 1):
         ws.column_dimensions[openpyxl.utils.get_column_letter(i)].width = w
     ws.freeze_panes = "A2"
     buf = io.BytesIO()

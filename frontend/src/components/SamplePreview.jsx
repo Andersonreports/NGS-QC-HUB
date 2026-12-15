@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { api, downloadSampleReport, keepExport } from "../api";
+import ExportDialog from "./ExportDialog";
+import { GenPicker, familyOptions } from "./PostTat";
 import { Alert, ClientChip, SampleTypeChips, sampleTypeCell, GenderChip, Icon, Spinner } from "./ui";
 
 const QC_OPTIONS = ["Pass", "Fail"];
@@ -8,6 +10,10 @@ const RESEQ_OPTIONS = ["Yes", "No"];
 
 // Sample-info columns shown in the table, matched against the workbook's headers
 // ignoring case/spaces/underscores ("Gen_ID" = "Gen ID").
+const FAMILY_COLUMNS = [
+  { key: "couple_id", label: "Couple-ID" },
+  { key: "trio", label: "Trio" },
+];
 const INFO_COLUMNS = [
   { key: "sampleid", label: "Sample_ID", mono: true },
   { key: "samplename", label: "Sample_Name" },
@@ -780,6 +786,23 @@ export default function SamplePreview({ runNumber, role, onDownload }) {
     };
   }, [runNumber]);
 
+  // Couple-ID / Trio live on the TAT sheet (same saved data): loaded here, edited here, shown there.
+  const [tat, setTat] = useState(null);
+  useEffect(() => {
+    let alive = true;
+    setTat(null);
+    api.consolidated.tat(runNumber).then((v) => alive && setTat(v)).catch(() => alive && setTat(null));
+    return () => { alive = false; };
+  }, [runNumber]);
+  const saveFamily = async (sampleId, field, value) => {
+    setSaveError(null);
+    try {
+      setTat(await api.consolidated.saveTat(runNumber, { rows: [{ sample_id: sampleId, [field]: value }] }));
+    } catch (e) {
+      setSaveError(e.message);
+    }
+  };
+
   const colFor = useMemo(() => {
     const map = {};
     for (const c of sheet?.columns || []) map[nameKey(c)] = c;
@@ -792,6 +815,7 @@ export default function SamplePreview({ runNumber, role, onDownload }) {
   // from another tab (e.g. HS-metrics), switch back to it (any role may do this).
   const sampleTab = sheet?.available_sheet_names?.find((n) => nameKey(n) === "sampleinfo");
   const needsSampleTab = !!sheet && !sheet.columns.some((c) => nameKey(c) === "sampleid") && !!sampleTab;
+  const [showExport, setShowExport] = useState(false);
   const [switching, setSwitching] = useState(false);
   const [switchTried, setSwitchTried] = useState(false);
   useEffect(() => {
@@ -923,6 +947,10 @@ export default function SamplePreview({ runNumber, role, onDownload }) {
   const sortValue = (row, key) => {
     if (key === "qc_pass" || key === "resequencing") return row[key] ?? "";
     if (key === "qc_reason") return row.qc_reason ?? "";
+    if (key === "couple_id" || key === "trio") {
+      const t = tatRows.find((x) => x.sample_id === String(row.cells[idCol] ?? ""));
+      return t ? (key === "trio" && t.child_of?.length ? `Child of ${t.child_of.join(" + ")}` : t[key] || "") : "";
+    }
     const col = colFor(key);
     const raw = col ? row.cells[col] : null;
     if (isBlank(raw)) return "";
@@ -954,11 +982,15 @@ export default function SamplePreview({ runNumber, role, onDownload }) {
   );
   const columnOptions = [
     ...INFO_COLUMNS.map((c) => ({ key: c.key, label: c.label, locked: c.key === "sampleid", empty: c.key !== "sampleid" && emptyCols.has(c.key) })),
+    ...FAMILY_COLUMNS.map((c) => ({ key: c.key, label: c.label, empty: false })),
     { key: "qc_reason", label: "QC Reason", empty: !sheet.rows.some((r) => !isBlank(r.qc_reason)) },
   ];
   const showCol = (key) => key === "sampleid" || (!columnOptions.find((o) => o.key === key)?.empty && !hiddenCols.includes(key));
   const tableColumns = INFO_COLUMNS.filter((c) => showCol(c.key));
   const showReason = showCol("qc_reason");
+  const famCols = FAMILY_COLUMNS.filter((c) => showCol(c.key));
+  const tatRows = tat?.rows || [];
+  const tatOf = (row) => tatRows.find((t) => t.sample_id === valueOf(row, "sampleid"));
 
   const stats = {
     total: baseRows.length,
@@ -966,28 +998,36 @@ export default function SamplePreview({ runNumber, role, onDownload }) {
     fail: baseRows.filter((r) => r.qc_pass === "Fail").length,
     reseq: baseRows.filter((r) => r.resequencing === "Yes").length,
   };
-  // Exports exactly what the table is showing (so every filter applies), with the same
-  // columns, DD/MM/YYYY dates, and the current QC Pass / Re-Sequencing values.
-  const exportExcel = async () => {
+  // Customize export: the dialog picks the columns and the samples; this writes the file. Dates are
+  // DD/MM/YYYY and QC Pass / Re-Sequencing / Couple-ID / Trio are the current saved values.
+  const exportColumns = [
+    ...INFO_COLUMNS.flatMap((c) => (c.key === "sampleid"
+      ? [{ key: c.key, label: c.label }, { key: "qc_pass", label: "QC Pass" }, { key: "resequencing", label: "Re-Sequencing" }]
+      : [{ key: c.key, label: c.label }])),
+    ...FAMILY_COLUMNS,
+    { key: "qc_reason", label: "QC Reason" },
+  ];
+  const exportValue = (row, key) => {
+    if (key === "qc_pass" || key === "resequencing") return row[key] ?? "";
+    if (key === "qc_reason") return (row.qc_reason ?? "").split(" | ").join("; ");
+    if (key === "couple_id" || key === "trio") return sortValue(row, key);
+    const info = INFO_COLUMNS.find((c) => c.key === key);
+    const col = colFor(key);
+    const raw = col ? row.cells[col] : null;
+    return (info?.date ? formatDate(raw) : isBlank(raw) ? null : String(raw)) ?? "";
+  };
+  const exportExcel = async ({ keys, rows: picked, format, scope }) => {
     try {
       const XLSX = await import("xlsx");
-      const header = [...INFO_COLUMNS.map((c) => c.label), "QC Pass", "Re-Sequencing"];
-      const body = visibleRows.map((row) => [
-        ...INFO_COLUMNS.map((c) => {
-          const col = colFor(c.key);
-          const raw = col ? row.cells[col] : null;
-          return (c.date ? formatDate(raw) : isBlank(raw) ? null : String(raw)) ?? "";
-        }),
-        row.qc_pass,
-        row.resequencing,
-      ]);
+      const header = keys.map((k) => exportColumns.find((c) => c.key === k).label);
+      const body = picked.map((row) => keys.map((k) => exportValue(row, k)));
       const ws = XLSX.utils.aoa_to_sheet([header, ...body]);
       ws["!cols"] = header.map((h, i) => ({
         wch: Math.min(40, Math.max(h.length, ...body.map((r) => String(r[i] ?? "").length)) + 2),
       }));
       const wb = XLSX.utils.book_new();
       XLSX.utils.book_append_sheet(wb, ws, "Samples");
-      const tag = [
+      const tag = scope !== "view" ? { all: "", pass: "QC-Pass", fail: "QC-Fail", reseq: "Reseq-Yes", pick: "Selected" }[scope] : [
         activeYears.map((y) => (y === "none" ? "NoDate" : y)).join("-"),
         activeMonths.map((m) => MONTH_ABBR[Number(m) - 1]).join("-"),
         activeTests.map((t) => t.replace(/[^A-Za-z0-9]+/g, "")).join("-"),
@@ -996,9 +1036,9 @@ export default function SamplePreview({ runNumber, role, onDownload }) {
       ]
         .filter(Boolean)
         .join("_");
-      const fileName = `${runNumber}_Samples${tag ? `_${tag}` : ""}.xlsx`;
+      const fileName = `${runNumber}_Samples${tag ? `_${tag}` : ""}.${format}`;
       XLSX.writeFile(wb, fileName);
-      keepExport(new Blob([XLSX.write(wb, { bookType: "xlsx", type: "array" })]), fileName, runNumber);
+      if (format === "xlsx") keepExport(new Blob([XLSX.write(wb, { bookType: "xlsx", type: "array" })]), fileName, runNumber);
     } catch (e) {
       setSaveError(`Could not export: ${e.message}`);
     }
@@ -1059,6 +1099,19 @@ export default function SamplePreview({ runNumber, role, onDownload }) {
 
   return (
     <div ref={setRootEl} className={expanded ? "fixed inset-0 z-40 flex flex-col min-h-0 bg-white" : "h-full flex flex-col min-h-0 bg-white"}>
+      {showExport && (
+        <ExportDialog columns={exportColumns} rows={sheet.rows} rowKey={(r) => r.row_index} storageKey="sampleExportCols"
+          pickText={(r) => [exportValue(r, "sampleid"), exportValue(r, "samplename"), exportValue(r, "description"), exportValue(r, "genid")]}
+          idKeys={["sampleid", "samplename", "description", "genid"]} defaultKeys={exportColumns.map((c) => c.key).filter((k) => k !== "qc_reason")}
+          scopes={[
+            ...(filtered ? [["view", "Current view (filters applied)", visibleRows]] : []),
+            ["all", "All samples", sheet.rows],
+            ["pass", "QC Pass only", sheet.rows.filter((r) => r.qc_pass === "Pass")],
+            ["fail", "QC Fail only", sheet.rows.filter((r) => r.qc_pass === "Fail")],
+            ["reseq", "Re-sequencing: Yes", sheet.rows.filter((r) => r.resequencing === "Yes")],
+          ]}
+          onExport={exportExcel} onClose={() => setShowExport(false)} />
+      )}
       {/* Header, kept to two slim rows so the table gets the height:
           row 1  title + count            | Filter / Export / Full screen
           row 2  search + clickable counts (scrolls sideways if it must)           */}
@@ -1118,10 +1171,10 @@ export default function SamplePreview({ runNumber, role, onDownload }) {
               ))}
             </div>
             <button
-              onClick={exportExcel}
+              onClick={() => setShowExport(true)}
               disabled={!hasSampleColumns || visibleRows.length === 0}
               className={`${BTN} disabled:opacity-45 disabled:cursor-not-allowed`}
-              title={filtered ? "Export the filtered samples to Excel" : "Export all samples to Excel"}
+              title="Export: choose the columns and samples to download"
               aria-label="Export to Excel"
             >
               <Icon name="download" size={13} />
@@ -1215,6 +1268,7 @@ export default function SamplePreview({ runNumber, role, onDownload }) {
                             <th key="resequencing" className={TH} aria-sort={ariaSort("resequencing")}>{sortButton("Re-Sequencing", "resequencing")}</th>,
                           ];
                     })}
+                    {famCols.map((c) => <th key={c.key} className={TH} aria-sort={ariaSort(c.key)}>{sortButton(c.label, c.key)}</th>)}
                     {showReason && <th className={TH} aria-sort={ariaSort("qc_reason")}>{sortButton("QC Reason", "qc_reason")}</th>}
                   </tr>
                 </thead>
@@ -1291,6 +1345,26 @@ export default function SamplePreview({ runNumber, role, onDownload }) {
                           </td>,
                         ];
                       })}
+                      {famCols.map((c) => {
+                        const t = tatOf(row);
+                        const none = <span className="text-slate-300" title={tat ? "Only samples that passed Build QC are on the TAT sheet" : ""}>—</span>;
+                        return (
+                          <td key={c.key} className={`${TD} whitespace-nowrap min-w-[10rem]`} onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
+                            {!t ? none : c.key === "trio" && t.child_of?.length ? (
+                              <span className="font-semibold text-violet-700">Child of {t.child_of.join(" + ")}</span>
+                            ) : c.key === "couple_id" && t.child_of?.length ? none : canEditQC ? (
+                              <div className="-mx-2 -my-1.5">
+                                <GenPicker value={t[c.key] || ""} options={familyOptions(tatRows, t, c.key)}
+                                  placeholder={c.key === "trio" ? "Select child…" : "Select partner…"}
+                                  label={`${c.label} of ${t.anderson_id}`} legacy={c.key === "couple_id" && t.couple_legacy}
+                                  onChange={(v) => saveFamily(t.sample_id, c.key, v)} />
+                              </div>
+                            ) : (
+                              <span className="text-slate-700">{t[c.key] || none}</span>
+                            )}
+                          </td>
+                        );
+                      })}
                       {showReason && (
                         <td className={`${TD} min-w-[14rem] max-w-[24rem]`}>
                           <QcReasonChips reason={row.qc_reason} />
@@ -1300,7 +1374,7 @@ export default function SamplePreview({ runNumber, role, onDownload }) {
                   ))}
                   {visibleRows.length === 0 && (
                     <tr>
-                      <td colSpan={tableColumns.length + 2 + (showReason ? 1 : 0)}>{emptyState}</td>
+                      <td colSpan={tableColumns.length + 2 + famCols.length + (showReason ? 1 : 0)}>{emptyState}</td>
                     </tr>
                   )}
                 </tbody>

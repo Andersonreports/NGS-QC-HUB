@@ -1,9 +1,17 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { api, downloadTatSheet } from "../api";
+import { createPortal } from "react-dom";
+import { api, downloadTatCustom } from "../api";
+import ExportDialog from "./ExportDialog";
 import { Alert, Icon, Spinner } from "./ui";
 import { useFileDrop } from "../dropFiles";
 
 const ACCEPT = ".tsv,.csv,.txt,.xlsx";
+const TAT_COLUMNS = [
+  { key: "run_no", label: "Run_No" }, { key: "sample_name", label: "Sample_Name" }, { key: "anderson_id", label: "Anderson ID" },
+  { key: "gen_id", label: "Gen_ID" }, { key: "test", label: "Test" }, { key: "client", label: "Client" },
+  { key: "received", label: "Raw Data Received" }, { key: "tat", label: "TAT" }, { key: "remarks", label: "Remarks" },
+  { key: "couple_id", label: "Couple-ID" }, { key: "trio", label: "Trio" },
+];
 
 /** Post-processing → TAT sheet: pick a run, upload the Genome analyst project's TAT helper file
  *  (it mixes samples of many runs; only this run's are kept), check the sheet, download it. */
@@ -59,14 +67,86 @@ export default function PostTat({ refreshKey }) {
   );
 }
 
+/** Searchable Gen_ID picker. The list is a fixed-position portal so the table's scrolling never clips it. */
+export function GenPicker({ value, options, onChange, label, placeholder, edited, legacy }) {
+  const [open, setOpen] = useState(false);
+  const [q, setQ] = useState("");
+  const [pos, setPos] = useState(null);
+  const btn = useRef(null);
+  const box = useRef(null);
+  const close = () => { setOpen(false); setQ(""); };
+  const toggle = () => {
+    if (open) return close();
+    const b = btn.current.getBoundingClientRect();
+    const up = window.innerHeight - b.bottom < 280 && b.top > 280;
+    setPos({ left: Math.min(b.left, window.innerWidth - 232), width: Math.max(b.width, 220), ...(up ? { bottom: window.innerHeight - b.top + 2 } : { top: b.bottom + 2 }) });
+    setOpen(true);
+  };
+  useEffect(() => {
+    if (!open) return;
+    const away = (e) => { if (!box.current?.contains(e.target) && !btn.current?.contains(e.target)) close(); };
+    const key = (e) => e.key === "Escape" && close();
+    const scroll = (e) => { if (!box.current?.contains(e.target)) close(); };
+    document.addEventListener("mousedown", away); document.addEventListener("keydown", key);
+    window.addEventListener("scroll", scroll, true); window.addEventListener("resize", close);
+    return () => { document.removeEventListener("mousedown", away); document.removeEventListener("keydown", key); window.removeEventListener("scroll", scroll, true); window.removeEventListener("resize", close); };
+  }, [open]);
+  const t = q.trim().toLowerCase();
+  const list = options.filter((o) => !t || o.gen.toLowerCase().includes(t) || String(o.name || "").toLowerCase().includes(t)).slice(0, 80);
+  const pick = (v) => { onChange(v); close(); };
+  return (
+    <>
+      <button ref={btn} type="button" onClick={toggle} aria-label={label} aria-haspopup="listbox" aria-expanded={open}
+        className={`flex w-full min-w-[10rem] items-center gap-1 px-2.5 py-1.5 text-left text-xs ring-1 ring-inset hover:bg-white focus:bg-white focus:outline-none focus:ring-2 focus:ring-brand-500 ${edited ? "ring-amber-300 bg-amber-50" : "ring-slate-200"}`}>
+        {value ? <span className={`flex-1 truncate ${legacy ? "italic text-slate-500" : "font-medium text-slate-800"}`} title={legacy ? "Typed earlier; not a Gen_ID on this sheet. Pick a Gen_ID to replace it." : value}>{value}</span>
+          : <span className="flex-1 text-slate-300">{placeholder}</span>}
+        <Icon name="chevronDown" size={12} className="shrink-0 text-slate-400" />
+      </button>
+      {open && pos && createPortal(
+        <div ref={box} style={{ position: "fixed", zIndex: 1000, ...pos }}
+          className="rounded-lg border border-slate-200 bg-white shadow-xl shadow-slate-900/15">
+          <div className="border-b border-slate-100 p-1.5">
+            <input autoFocus value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search Gen_ID / name…"
+              className="w-full rounded-md border border-slate-300 px-2 py-1 text-xs outline-none focus:ring-2 focus:ring-brand-500" />
+          </div>
+          <ul role="listbox" className="max-h-56 overflow-auto py-1 text-xs">
+            {value && <li><button type="button" onClick={() => pick("")} className="w-full px-3 py-1.5 text-left font-semibold text-rose-600 hover:bg-rose-50">Clear selection</button></li>}
+            {list.map((o) => (
+              <li key={o.gen}>
+                <button type="button" role="option" aria-selected={o.gen === value} onClick={() => pick(o.gen)}
+                  className={`flex w-full flex-col px-3 py-1 text-left hover:bg-brand-50 ${o.gen === value ? "bg-brand-50 font-semibold" : ""}`}>
+                  <span className="text-slate-800">{o.gen}</span>
+                  {o.name && <span className="truncate text-[10px] text-slate-400">{o.name}</span>}
+                </button>
+              </li>
+            ))}
+            {list.length === 0 && <li className="px-3 py-2 text-slate-400">No matching Gen_ID</li>}
+          </ul>
+        </div>, document.body)}
+    </>
+  );
+}
+
+/** Gen_ID choices for one row's Couple-ID / Trio (the server re-checks): never the row itself; Couple-ID
+ *  skips samples that are someone's child; Trio skips the partner and samples that already have a
+ *  partner or child. `val(row, field)` gives the current (possibly unsaved) value. */
+export function familyOptions(rows, r, f, val = (x, k) => x[k] || "") {
+  return rows.filter((o) => o.gen_id && String(o.gen_id) !== String(r.gen_id)).filter((o) => {
+    if (f === "couple_id") return !o.child_of?.length;
+    return String(o.gen_id) !== val(r, "couple_id") && !val(o, "couple_id") && !val(o, "trio")
+      && !(o.child_of?.length && !o.child_of.includes(String(r.gen_id)));
+  }).map((o) => ({ gen: String(o.gen_id), name: o.sample_name }));
+}
+
 function TatRun({ runNumber, onBack }) {
   const [view, setView] = useState(null);
   const [error, setError] = useState(null);
   const [busy, setBusy] = useState(null); // upload | save | download | remove
-  const [edits, setEdits] = useState({}); // { sample_id: { remarks?, couple_id?, received? } }
+  const [edits, setEdits] = useState({}); // { sample_id: { remarks?, couple_id?, trio?, received? } }
   const [runNo, setRunNo] = useState(null);
   const [show, setShow] = useState("all"); // all | missing | conflict
   const [query, setQuery] = useState("");
+  const [customOpen, setCustomOpen] = useState(false);
   const input = useRef(null);
 
   useEffect(() => {
@@ -97,10 +177,13 @@ function TatRun({ runNumber, onBack }) {
       setEdits({}); setRunNo(null);
     } catch (e) { setError(e.message); } finally { setBusy(null); }
   };
-  const download = async () => {
-    if (nChanged && !window.confirm("Some changes are not saved yet; the download has the saved sheet. Download anyway?")) return;
+  const openDownload = () => {
+    if (nChanged && !window.confirm("Some changes are not saved yet; the download has the saved sheet. Continue?")) return;
+    setCustomOpen(true);
+  };
+  const customDownload = async ({ keys, rows: chosen, format }) => {
     setBusy("download"); setError(null);
-    try { await downloadTatSheet(runNumber); } catch (e) { setError(e.message); } finally { setBusy(null); }
+    try { await downloadTatCustom(runNumber, { columns: keys, sample_ids: chosen.map((r) => r.sample_id), format }); } catch (e) { setError(e.message); } finally { setBusy(null); }
   };
   const back = () => {
     if (nChanged && !window.confirm("You have unsaved TAT sheet changes. Leave and discard them?")) return;
@@ -119,6 +202,7 @@ function TatRun({ runNumber, onBack }) {
     if (Object.entries(n[r.sample_id]).every(([k, vv]) => vv === (r[k] ?? ""))) delete n[r.sample_id];
     return n;
   });
+  const optionsFor = (r, f) => familyOptions(rows, r, f, val);
   const shownRunNo = runNo ?? view?.run_no ?? "";
   const stats = view?.file?.stats;
 
@@ -135,8 +219,9 @@ function TatRun({ runNumber, onBack }) {
             <button className="btn-ghost !py-1 !px-3 text-xs" disabled={!!busy} onClick={() => input.current?.click()}>
               {busy === "upload" ? <Spinner /> : <Icon name="upload" size={14} />} {view.file ? "Upload new file" : "Upload TAT file"}
             </button>
-            <button className="btn-primary !py-1 !px-3 text-xs" disabled={!!busy || !rows.length} onClick={download}>
-              {busy === "download" ? <Spinner /> : <Icon name="download" size={14} />} Download Excel
+            <button className="btn-primary !py-1 !px-3 text-xs" disabled={!!busy || !rows.length} onClick={openDownload}
+              title="Download the sheet: choose the columns and samples">
+              {busy === "download" ? <Spinner /> : <Icon name="download" size={14} />} Download
             </button>
           </>
         )}
@@ -144,6 +229,17 @@ function TatRun({ runNumber, onBack }) {
       </header>
 
       <div className="p-4 sm:p-6 space-y-3">
+        {customOpen && (
+          <ExportDialog columns={TAT_COLUMNS} rows={rows} rowKey={(r) => r.sample_id} storageKey="tatExportCols"
+            pickText={(r) => [r.anderson_id, r.sample_name, r.gen_id]} idKeys={["sample_name", "anderson_id", "gen_id"]}
+            scopes={[
+              ...(query.trim() || show !== "all" ? [["view", "Current view (filters applied)", visible]] : []),
+              ["all", "All samples", rows],
+              ...(view?.file ? [["withtat", "With a TAT", rows.filter((r) => r.in_file && r.tat)], ["notat", "Without a TAT", missing]] : []),
+              ["family", "In a family (couple / trio)", rows.filter((r) => r.couple_id || r.trio || r.child_of?.length)],
+            ]}
+            onExport={customDownload} onClose={() => setCustomOpen(false)} />
+        )}
         {error && <Alert kind="error" onDismiss={() => setError(null)}>{error}</Alert>}
         {!view && !error && <div className="py-10 flex justify-center"><Spinner /></div>}
 
@@ -214,7 +310,7 @@ function TatRun({ runNumber, onBack }) {
               <div className="border border-slate-200 rounded-xl overflow-auto bg-white shadow-sm max-h-[calc(100vh-22rem)] min-h-[14rem]">
                 <table className="text-xs w-full">
                   <thead className="sticky top-0 z-10 bg-slate-50 text-slate-600">
-                    <tr>{["Run_No", "Sample_Name", "Anderson ID", "Gen_ID", "Test", "Client", "Raw Data Received", "TAT", "Remarks", "Couple-ID"].map((h) => (
+                    <tr>{["Run_No", "Sample_Name", "Anderson ID", "Gen_ID", "Test", "Client", "Raw Data Received", "TAT", "Remarks", "Couple-ID", "Trio"].map((h) => (
                       <th key={h} className="px-2.5 py-2 text-left font-semibold whitespace-nowrap border-b border-slate-200">{h}</th>
                     ))}</tr>
                   </thead>
@@ -241,13 +337,30 @@ function TatRun({ runNumber, onBack }) {
                             {r.tat || (view.file ? (r.in_file ? "no TAT" : "not in file") : "—")}
                             {r.conflict?.length > 0 && <Icon name="alertTriangle" size={11} className="inline ml-1 -mt-0.5" />}
                           </td>
-                          {["remarks", "couple_id"].map((f) => (
-                            <td key={f} className="p-0">
-                              <input value={val(r, f)} onChange={(e) => setVal(r, f, e.target.value)} maxLength={f === "remarks" ? 500 : 50}
-                                placeholder={f === "couple_id" ? "e.g. Couple-1" : ""} aria-label={`${f === "remarks" ? "Remarks" : "Couple-ID"} of ${r.anderson_id}`}
-                                className={`w-full ${f === "remarks" ? "min-w-[12rem]" : "min-w-[7rem]"} bg-transparent px-2.5 py-1.5 text-xs outline-none ring-1 ring-inset placeholder:text-slate-300 focus:bg-white focus:ring-2 focus:ring-brand-500 ${edits[r.sample_id]?.[f] !== undefined ? "ring-amber-300 bg-amber-50" : "ring-slate-200"}`} />
-                            </td>
-                          ))}
+                          <td className="p-0">
+                            <input value={val(r, "remarks")} onChange={(e) => setVal(r, "remarks", e.target.value)} maxLength={500}
+                              aria-label={`Remarks of ${r.anderson_id}`}
+                              className={`w-full min-w-[12rem] bg-transparent px-2.5 py-1.5 text-xs outline-none ring-1 ring-inset placeholder:text-slate-300 focus:bg-white focus:ring-2 focus:ring-brand-500 ${edits[r.sample_id]?.remarks !== undefined ? "ring-amber-300 bg-amber-50" : "ring-slate-200"}`} />
+                          </td>
+                          <td className="p-0" title={r.gen_id ? "Gen_ID of this sample's partner (the other parent)" : "This sample has no Gen_ID"}>
+                            {r.child_of?.length ? <span className="block px-2.5 py-1.5 text-slate-300">—</span> : (
+                              <GenPicker value={val(r, "couple_id")} options={optionsFor(r, "couple_id")} placeholder="Select partner…"
+                                label={`Couple-ID of ${r.anderson_id}`} edited={edits[r.sample_id]?.couple_id !== undefined}
+                                legacy={r.couple_legacy && edits[r.sample_id]?.couple_id === undefined}
+                                onChange={(v) => setVal(r, "couple_id", v)} />
+                            )}
+                          </td>
+                          <td className="p-0" title="Gen_ID of the child (proband) of this couple">
+                            {r.child_of?.length ? (
+                              <span className="inline-flex items-center gap-1 whitespace-nowrap px-2.5 py-1.5 font-semibold text-violet-700">
+                                <Icon name="users" size={12} /> Child of {r.child_of.join(" + ")}
+                              </span>
+                            ) : (
+                              <GenPicker value={val(r, "trio")} options={optionsFor(r, "trio")} placeholder="Select child…"
+                                label={`Trio of ${r.anderson_id}`} edited={edits[r.sample_id]?.trio !== undefined}
+                                onChange={(v) => setVal(r, "trio", v)} />
+                            )}
+                          </td>
                         </tr>
                       );
                     })}
