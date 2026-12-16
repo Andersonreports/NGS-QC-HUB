@@ -1794,6 +1794,10 @@ function QcRulesDialog({ stage, title, rows = [], onClose, onSaved }) {
         const c = d.config ? structuredClone(d.config) : { combine: "all", rules: [] };
         if (!c.rules?.length) c.rules = [blank(0)];
         const f = { combine: c.combine || "all", rules: c.rules.map((r) => ({ ref: "value", ...r })) };
+        if (stage === "hs_metrics" && d.metrics) {
+          const byKey = new Map(d.metrics.map((m) => [m.key, m]));
+          d = { ...d, metrics: HS_SHOWN.map((k) => byKey.get(k)).filter(Boolean) };
+        }
         setData(d); setForm(f); setInitial(JSON.stringify(f));
       })
       .catch((e) => live && setError(e.message));
