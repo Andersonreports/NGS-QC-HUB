@@ -374,7 +374,8 @@ def _state(run: models.Run, d: models.ConsolidatedDraft) -> dict:
                       for m in sorted(data["vcf_files"].values(), key=lambda m: m["name"].lower())],
         "fastp_thresholds": {"analysis": fp_analysis, "config": fp_cfg},
         "qc_rules": {st: (QR.payload(st) | {"mode": "rules", "means": (QR.mean_config(st, _live(data, key), hidden) or {}).get("means", {})}
-                      if QR.uses_rules(QR.load(st)) else QR.mean_payload(st, _live(data, key), hidden))
+                      if QR.uses_rules(QR.load(st)) else QR.payload(st) | {"mode": "none"} if QR.is_none(st)
+                      else QR.mean_payload(st, _live(data, key), hidden))
                      for st, key, hidden in (("hs_metrics", "hs", ()), ("vcf_qc", "vcf", C.vcf_hidden_keys(data["vcf"])))},
         "hs_status_override": data["hs_status_override"], "vcf_status_override": data["vcf_status_override"],
     }

@@ -1659,6 +1659,11 @@ function QcRulesBar({ rules, title, onConfigure, showButton = true }) {
       <span>Status is generated from {rules.config.rules?.filter((r) => r.enabled).length} configured rule(s){rules.updated_by ? ` · last saved by ${rules.updated_by}` : ""}.</span>
       {button}
     </div>
+  ) : rules?.mode === "none" ? (
+    <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
+      <span><b>{title}</b> has no criteria — no Pass / Fail status is shown.</span>
+      {button}
+    </div>
   ) : (
     <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
       <span><b>{title}</b> has no criteria configured — status is calculated from the column means (below the mean = Fail).</span>
@@ -1812,12 +1817,12 @@ function QcRulesDialog({ stage, title, rows = [], onClose, onSaved }) {
     return out;
   }, [rows, keys]);
 
-  const optionalStage = stage === "vcf_qc";
   const isBlank = (r) => !r.metric && r.value === "" && r.value2 === "";
-  const issues = (form?.rules || []).map((r) => (optionalStage && isBlank(r) ? null : ruleIssue(r, keys)));
+  // An untouched (empty) rule is not an error: it is just a placeholder and is ignored until a metric is chosen.
+  const issues = (form?.rules || []).map((r) => (isBlank(r) ? null : ruleIssue(r, keys)));
   const badCount = issues.filter(Boolean).length;
-  const enabled = (form?.rules || []).filter((r, i) => r.enabled && !issues[i] && !(optionalStage && isBlank(r)));
-  const reason = badCount ? `${badCount} rule${badCount === 1 ? " needs" : "s need"} attention` : !optionalStage && enabled.length === 0 ? "Add and turn on at least one rule" : null;
+  const enabled = (form?.rules || []).filter((r, i) => r.enabled && !issues[i] && !isBlank(r));
+  const reason = badCount ? `${badCount} rule${badCount === 1 ? " needs" : "s need"} attention` : form?.rules.some((r) => !isBlank(r)) && enabled.length === 0 ? "Turn on at least one rule" : null;
 
   // Live result of each rule, and of the whole set, on the samples of this run.
   const perRule = (r) => {
@@ -1844,7 +1849,8 @@ function QcRulesDialog({ stage, title, rows = [], onClose, onSaved }) {
 
   const save = async () => {
     setBusy(true); setError(null); setDetails([]);
-    try { await api.qcRules.save(stage, { ...form, method: "rules" }); await onSaved(); }
+    try { const kept = form.rules.filter((r) => !isBlank(r));
+      await api.qcRules.save(stage, { ...form, rules: kept, method: kept.length ? "rules" : "none" }); await onSaved(); }
     catch (e) { setError(e.message); setDetails(e.details || []); }
     finally { setBusy(false); }
   };
@@ -1855,7 +1861,7 @@ function QcRulesDialog({ stage, title, rows = [], onClose, onSaved }) {
       <div className="flex max-h-[90vh] w-full max-w-5xl flex-col rounded-2xl bg-white shadow-2xl">
         <div className="border-b border-slate-200 px-5 py-4">
           <h3 className="text-lg font-bold text-slate-900">Configure criteria — {title}</h3>
-          <p className="text-sm text-slate-500">Each rule says when a sample <b>passes</b> for one metric; anything else is a Fail.
+          <p className="text-sm text-slate-500">Each rule says when a sample <b>passes</b> for one metric; anything else is a Fail. Leave it empty for no status.
             {data?.updated_by && <span className="ml-1">Last saved by {data.updated_by}.</span>}</p>
         </div>
         <div className="space-y-3 overflow-auto px-5 py-4">
@@ -1920,7 +1926,7 @@ function QcRulesDialog({ stage, title, rows = [], onClose, onSaved }) {
           </div>
           {reason && <span className="text-xs font-medium text-red-700">{reason}</span>}
           <button type="button" className="btn-ghost" onClick={close} disabled={busy}>Cancel</button>
-          <button type="button" className="btn-primary" onClick={save} disabled={!form || busy || !!reason || !dirty} title={!dirty ? "No changes to save" : undefined}>{busy ? "Saving…" : "Save criteria"}</button>
+          <button type="button" className="btn-primary" onClick={save} disabled={!form || busy || !!reason || !(dirty || (!data?.config && !data?.none))} title={!dirty && (data?.config || data?.none) ? "No changes to save" : undefined}>{busy ? "Saving…" : "Save criteria"}</button>
         </div>
       </div>
     </div>,

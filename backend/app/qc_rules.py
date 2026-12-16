@@ -73,6 +73,8 @@ def validate_and_build(stage: str, submitted: dict) -> tuple[dict | None, list[s
         return None, [f"'{stage}' has no QC rule configuration"]
     errors: list[str] = []
     keys = {m["key"]: m["label"] for m in metrics(stage)}
+    if (submitted or {}).get("method") == "none":  # deliberately no criteria: no status is calculated or shown
+        return {"method": "none", "combine": "all", "rules": []}, []
     method = "mean" if (submitted or {}).get("method") == "mean" else "rules"
     combine = (submitted or {}).get("combine", "all")
     if combine not in ("all", "any"):
@@ -261,19 +263,26 @@ def load(stage: str) -> dict | None:
     saved = _read().get(stage)
     if saved:
         cfg, errs = validate_and_build(stage, saved.get("config", {}))
-        if cfg and not errs and (cfg.get("method") == "mean" or any(r["enabled"] for r in cfg["rules"])):
+        if cfg and not errs and (cfg.get("method") in ("mean", "none") or any(r["enabled"] for r in cfg["rules"])):
             return cfg
     return None
 
 
 def uses_rules(cfg: dict | None) -> bool:
-    return bool(cfg) and cfg.get("method") != "mean" and cfg.get("mode") != "mean"
+    return bool(cfg) and cfg.get("method") not in ("mean", "none") and cfg.get("mode") != "mean"
+
+
+def is_none(stage: str) -> bool:
+    """True when the stage was saved with no criteria on purpose (no status column, nothing validated)."""
+    return (load(stage) or {}).get("method") == "none"
 
 
 def active(stage: str, store: dict | None, exclude=()) -> dict | None:
     """What judges the stage: the saved rules, or the column means (chosen in Configure criteria, and the
     default while nothing is saved)."""
     cfg = load(stage)
+    if cfg and cfg.get("method") == "none":
+        return None
     if not uses_rules(cfg):
         return mean_config(stage, store, exclude)
     if any(r.get("ref") == "mean" for r in cfg["rules"]):  # some rules compare with a column mean
@@ -295,7 +304,10 @@ def save(stage: str, config: dict, user_name: str):
 
 def payload(stage: str) -> dict:
     """The saved rules of the stage (config None until someone configures them)."""
-    return {"stage": stage, "config": load(stage), "metrics": metrics(stage), "ops": OPS, **meta(stage)}
+    cfg = load(stage)
+    if cfg and cfg.get("method") == "none":  # "config" stays None so the dialog starts from an empty rule
+        return {"stage": stage, "config": None, "none": True, "metrics": metrics(stage), "ops": OPS, **meta(stage)}
+    return {"stage": stage, "config": cfg, "metrics": metrics(stage), "ops": OPS, **meta(stage)}
 
 
 def mean_payload(stage: str, store: dict | None, exclude=()) -> dict:
