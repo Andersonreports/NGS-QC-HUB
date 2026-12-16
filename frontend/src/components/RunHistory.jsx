@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from "react";
+import { useContext, useEffect, useRef, useState } from "react";
+import { BuildNavContext } from "../buildNav";
 import { api } from "../api";
 import {
   ROLES,
@@ -44,6 +45,7 @@ export default function RunHistory({ runNumber, user, onBack, onChanged, onSilen
   const [mainMode, setMainMode] = useState(null);
   const [moreOpen, setMoreOpen] = useState(false);
   const role = user?.role;
+  const goBuild = useContext(BuildNavContext);
 
   useEffect(() => {
     let alive = true;
@@ -249,6 +251,16 @@ export default function RunHistory({ runNumber, user, onBack, onChanged, onSilen
           {text}
         </button>
       ))}
+      {(role === "primary_head" || role === "bioinfo_head") && (
+        <button
+          onClick={() => goBuild(run.run_number)}
+          title="Open Build QC info for this run"
+          className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-sm font-bold transition-colors text-slate-500 hover:text-slate-800 hover:bg-white/60"
+        >
+          <Icon name="layers" size={15} />
+          Build QC
+        </button>
+      )}
     </div>
   );
 

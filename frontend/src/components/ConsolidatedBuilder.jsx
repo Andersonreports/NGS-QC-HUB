@@ -1586,31 +1586,58 @@ export function ThresholdDialog({ analysis, onClose, onSaved, title = "Configure
   );
 }
 
-/* ------------------------------------------------------------- Configurable QC rules (Stage 4 HS metrics, Stage 5 VCF QC) */
+/* ------------------------------------------------------------- Mean-based QC status (Stage 4 HS metrics, Stage 5 VCF QC) */
+// Each metric column is averaged over the samples in the run; a value below its column mean is a Fail, and any
+// failing metric fails the sample. Means and automatic statuses are recalculated by the server on every change;
+// a status set by hand is kept apart (and marked) until it is reset to the automatic one.
 
 const QC_CHIP = { pass: CHIP.green, fail: CHIP.red, incomplete: CHIP.grey };
+const MEAN_OPS = ["gt", "gte", "lt", "lte"]; // conditions a rule against the column mean can use
+const QC_AUTO_LABEL = { pass: "Pass", fail: "Fail", incomplete: "Incomplete" };
 
-/** Metrics whose rule failed (or whose value is missing) for a sample: the cells that caused its status. */
+/** Metrics that failed (or are missing) for a sample: the cells behind its automatic status. Rule results are
+ *  keyed by rule id, mean results by metric. */
 function qcCulprits(qc, rules) {
   const out = {};
-  if (!qc || qc.key === "pass") return out;
-  for (const r of rules?.config?.rules || []) {
-    const d = qc.details?.[r.id];
-    if (d === "fail") out[r.metric] = "fail";
-    else if (d === "missing" && !out[r.metric]) out[r.metric] = "missing";
+  if (!qc || qc.auto === "pass") return out;
+  const byRule = rules?.mode === "rules" ? Object.fromEntries((rules.config?.rules || []).map((r) => [r.id, r.metric])) : null;
+  for (const [k, d] of Object.entries(qc.details || {})) {
+    const metric = byRule ? byRule[k] : k;
+    if (!metric || d === "pass") continue;
+    if (d === "fail" || !out[metric]) out[metric] = d;
   }
   return out;
 }
-const QC_HL_CELL = "bg-red-200 font-bold text-red-900 ring-2 ring-inset ring-red-400";
 const QC_HL_MISSING = "bg-slate-200 ring-2 ring-inset ring-slate-400";
+const fmtMean = (v) => (v == null ? "" : Math.abs(v) >= 1000 ? v.toLocaleString("en-US", { maximumFractionDigits: 2 }) : String(+Number(v).toPrecision(6)));
 
-/** Auto status of one sample from the stage's configured rules; hover for the per-rule result. */
-function QcChip({ qc, rules, configured }) {
-  if (!configured) return <span className="text-xs text-slate-400">Not configured</span>;
+/** Status of one sample. In Edit mode (onPick given) it can be flipped Pass <-> Fail by hand; "Auto" resets it
+ *  to the value calculated from the column means. Hand-set statuses carry a violet pencil. */
+function QcChip({ qc, rules, onPick = null, sid = "" }) {
   if (!qc) return <span className="text-xs text-slate-400">—</span>;
-  const metricLabel = (k) => rules?.metrics.find((m) => m.key === k)?.label || k;
-  const why = (rules?.config?.rules || []).filter((r) => qc.details[r.id]).map((r) => `${metricLabel(r.metric)}: ${qc.details[r.id]}`).join("\n");
-  return <span title={why} className={`inline-block rounded-full px-2.5 py-0.5 text-xs font-semibold ${QC_CHIP[qc.key] || CHIP.grey}`}>{qc.label}</span>;
+  const ruleBased = rules?.mode === "rules";
+  const label = (k) => { const m = ruleBased ? (rules.config?.rules || []).find((r) => r.id === k)?.metric : k; return rules?.metrics?.find((x) => x.key === m)?.label || m || k; };
+  const why = [
+    qc.manual ? `Set by hand — the calculated status is ${QC_AUTO_LABEL[qc.auto]}` : null,
+    ...Object.entries(qc.details || {}).map(([k, d]) => `${label(k)}: ${d === "fail" ? (ruleBased ? "fail" : "below the mean") : d}`),
+  ].filter(Boolean).join("\n");
+  const cls = `${QC_CHIP[qc.key] || CHIP.grey} ${qc.manual ? "ring-2 ring-violet-400" : ""}`;
+  const mark = qc.manual && <span title="Set by hand" className="inline-flex items-center gap-0.5 text-[0.65rem] font-semibold text-violet-700"><Icon name="notepadPen" size={12} />Manual</span>;
+  if (!onPick) {
+    return <span className="inline-flex items-center gap-1.5"><span title={why} className={`inline-block rounded-full px-2.5 py-0.5 text-xs font-semibold ${cls}`}>{qc.label}</span>{mark}</span>;
+  }
+  return (
+    <span className="inline-flex items-center gap-1.5">
+      <select value={qc.manual ? qc.key : ""} aria-label={`Status of ${sid}`} onChange={(e) => onPick(sid, e.target.value)}
+        title={qc.manual ? "Set by hand — choose Auto to use the calculated status" : `${why}\nChange the status by hand`}
+        className={`cursor-pointer rounded-full border-0 px-2.5 py-0.5 text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-brand-200 ${cls}`}>
+        <option value="">{qc.manual ? `Auto (${QC_AUTO_LABEL[qc.auto]})` : qc.label}</option>
+        <option value="pass">Pass</option>
+        <option value="fail">Fail</option>
+      </select>
+      {mark}
+    </span>
+  );
 }
 
 /** "Configure Criteria" button: primary while nothing is configured, ghost afterwards. */
@@ -1625,54 +1652,210 @@ function QcRulesButton({ configured, onConfigure }) {
 /** Banner shown above a stage's table: prompts for configuration when none exists.
  *  showButton=false when the stage puts the button in its table toolbar instead. */
 function QcRulesBar({ rules, title, onConfigure, showButton = true }) {
-  const configured = !!rules?.config;
+  const configured = rules?.mode === "rules";
   const button = showButton && <QcRulesButton configured={configured} onConfigure={onConfigure} />;
   return configured ? (
     <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
-      <span>Status is generated from {rules.config.rules.filter((r) => r.enabled).length} configured rule(s){rules.updated_by ? ` · last saved by ${rules.updated_by}` : ""}.</span>
+      <span>Status is generated from {rules.config.rules?.filter((r) => r.enabled).length} configured rule(s){rules.updated_by ? ` · last saved by ${rules.updated_by}` : ""}.</span>
       {button}
     </div>
   ) : (
-    <Alert kind="warn">
-      <span className="flex flex-wrap items-center justify-between gap-2">
-        <span><b>{title}</b> has no validation criteria yet — configure the thresholds and Pass/Fail conditions before statuses can be generated.{!showButton && <> Use <b>Configure Criteria</b> above the table.</>}</span>
-        {button}
-      </span>
-    </Alert>
+    <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
+      <span><b>{title}</b> has no criteria configured — status is calculated from the column means (below the mean = Fail).</span>
+      {button}
+    </div>
   );
 }
 
-/** Enter / edit the Pass conditions of one stage. Nothing is preset; the server validates before saving. */
-function QcRulesDialog({ stage, title, onClose, onSaved }) {
+/* ---- Configure criteria dialog ------------------------------------------------------------------ */
+const OP_WORDS = { gte: "≥  at least", gt: ">  more than", lte: "≤  at most", lt: "<  less than", eq: "=  equal to", neq: "≠  not equal to", between: "between", outside: "outside" };
+const OP_ORDER = ["gte", "gt", "lte", "lt", "eq", "neq", "between", "outside"];
+const qcNum = (x) => {
+  if (x === "" || x == null) return null;
+  const n = Number(String(x).replace(/,/g, ""));
+  return Number.isFinite(n) ? n : null;
+};
+/** What is wrong with a rule, or null when it is complete. */
+function ruleIssue(r, keys) {
+  if (!keys.has(r.metric)) return "Choose a metric from the list";
+  if (r.ref === "mean") return null;
+  const a = qcNum(r.value), b = qcNum(r.value2);
+  if (a === null) return "Enter a number";
+  if (r.op === "between" || r.op === "outside") {
+    if (b === null) return "Enter both ends of the range";
+    if (a > b) return "The first number must not exceed the second";
+  }
+  return null;
+}
+/** Pass / fail of one value against a rule (a = the typed value, or the column mean). */
+function rulePasses(v, r, mean) {
+  const a = r.ref === "mean" ? mean : qcNum(r.value), b = qcNum(r.value2);
+  const tol = 1e-9 * Math.max(1, Math.abs(a ?? 0));
+  switch (r.op) {
+    case "gt": return v > a;
+    case "gte": return v >= a - tol;
+    case "lt": return v < a;
+    case "lte": return v <= a + tol;
+    case "eq": return Math.abs(v - a) <= 1e-9;
+    case "neq": return Math.abs(v - a) > 1e-9;
+    case "between": return v >= a && v <= b;
+    default: return !(v >= a && v <= b);
+  }
+}
+
+function Seg({ value, options, onChange, label }) {
+  return (
+    <span role="radiogroup" aria-label={label} className="inline-flex rounded-lg bg-slate-100 p-0.5 text-xs font-semibold">
+      {options.map(([k, l, tip]) => (
+        <button key={k} type="button" role="radio" aria-checked={value === k} title={tip} onClick={() => onChange(k)}
+          className={`rounded-md px-2.5 py-1 whitespace-nowrap transition-colors ${value === k ? "bg-white text-brand-800 shadow-sm" : "text-slate-500 hover:text-slate-800"}`}>{l}</button>
+      ))}
+    </span>
+  );
+}
+
+function Switch({ on, onChange, label }) {
+  return (
+    <button type="button" role="switch" aria-checked={on} aria-label={label} title={on ? "This rule is used — click to turn off" : "This rule is off — click to use it"} onClick={() => onChange(!on)}
+      className={`relative h-5 w-9 shrink-0 rounded-full transition-colors ${on ? "bg-brand-600" : "bg-slate-300"}`}>
+      <span className={`absolute top-0.5 h-4 w-4 rounded-full bg-white shadow transition-all ${on ? "left-[1.125rem]" : "left-0.5"}`} />
+    </button>
+  );
+}
+
+/** Searchable metric picker: a compact list under the box that filters as you type (↑ ↓ Enter, Esc). */
+function MetricPicker({ metrics, value, onPick, invalid, className = "" }) {
+  const box = useRef(null);
+  const [open, setOpen] = useState(false);
+  const [q, setQ] = useState("");
+  const [hi, setHi] = useState(0);
+  const [pos, setPos] = useState(null);
+  const current = metrics.find((m) => m.key === value);
+  const ql = q.trim().toLowerCase();
+  const list = ql ? metrics.filter((m) => m.label.toLowerCase().includes(ql)) : metrics;
+  const show = () => {
+    const r = box.current?.getBoundingClientRect();
+    if (!r) return;
+    const below = window.innerHeight - r.bottom, h = 264;
+    setPos({ left: r.left, width: Math.max(r.width, 240), ...(below < h && r.top > below ? { bottom: window.innerHeight - r.top + 4 } : { top: r.bottom + 4 }) });
+    setQ(""); setHi(Math.max(0, metrics.findIndex((m) => m.key === value))); setOpen(true);
+  };
+  const pick = (m) => { onPick(m.key); setOpen(false); box.current?.blur(); };
+  const onKey = (e) => {
+    if (e.key === "ArrowDown") { e.preventDefault(); if (!open) show(); else setHi((h) => Math.min(h + 1, list.length - 1)); }
+    else if (e.key === "ArrowUp") { e.preventDefault(); setHi((h) => Math.max(h - 1, 0)); }
+    else if (e.key === "Enter" && open) { e.preventDefault(); if (list[hi]) pick(list[hi]); }
+    else if (e.key === "Escape" && open) { e.stopPropagation(); setOpen(false); }
+  };
+  return (
+    <>
+      <span className={`relative block ${className}`}>
+        <input ref={box} type="text" role="combobox" aria-expanded={open} aria-label="Metric" autoComplete="off" spellCheck={false}
+          placeholder="Choose a metric…" value={open ? q : current?.label || ""}
+          onFocus={show} onChange={(e) => { setQ(e.target.value); setHi(0); if (!open) show(); }} onBlur={() => setOpen(false)} onKeyDown={onKey}
+          className={`h-9 w-full rounded-lg border bg-white pl-2.5 pr-7 font-mono text-xs focus:outline-none focus:ring-2 ${invalid ? "border-red-300 focus:border-red-400 focus:ring-red-100" : "border-slate-300 focus:border-brand-600 focus:ring-brand-200"}`} />
+        <span className="pointer-events-none absolute inset-y-0 right-2 grid place-items-center text-slate-400"><Icon name="search" size={13} /></span>
+      </span>
+      {open && pos && createPortal(
+        <ul role="listbox" style={pos} onMouseDown={(e) => e.preventDefault()}
+          className="fixed z-[130] max-h-64 overflow-auto rounded-xl border border-slate-200 bg-white p-1 shadow-xl ring-1 ring-slate-900/5">
+          {list.length === 0 && <li className="px-3 py-2 text-xs text-slate-500">No metric matches “{q}”</li>}
+          {list.map((m, n) => (
+            <li key={m.key} role="option" aria-selected={m.key === value} ref={(el) => { if (el && n === hi) el.scrollIntoView({ block: "nearest" }); }}
+              onMouseEnter={() => setHi(n)} onClick={() => pick(m)}
+              className={`flex cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 font-mono text-xs ${n === hi ? "bg-brand-50 text-brand-800" : "text-slate-700"} ${m.key === value ? "font-semibold" : ""}`}>
+              {m.label}{m.key === value && <span className="text-brand-600">✓</span>}
+            </li>
+          ))}
+        </ul>, document.body)}
+    </>
+  );
+}
+
+/** Enter / edit the Pass conditions of one stage. `rows` = the values of the run's samples, for the live counts. */
+function QcRulesDialog({ stage, title, rows = [], onClose, onSaved }) {
   const [data, setData] = useState(null);
   const [form, setForm] = useState(null);
+  const [initial, setInitial] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
   const [details, setDetails] = useState([]);
-  const blank = (n) => ({ id: `r${Date.now()}${n}`, metric: "", op: "gte", value: "", value2: "", enabled: true });
+  const blank = (n) => ({ id: `r${Date.now()}${n}`, metric: "", op: "gte", ref: "value", value: "", value2: "", enabled: true });
   useEffect(() => {
     let live = true;
     api.qcRules.get(stage)
-      .then((d) => { if (live) { setData(d); setForm(d.config ? structuredClone(d.config) : { combine: "all", rules: [blank(0)] }); } })
+      .then((d) => {
+        if (!live) return;
+        const c = d.config ? structuredClone(d.config) : { combine: "all", rules: [] };
+        if (!c.rules?.length) c.rules = [blank(0)];
+        const f = { combine: c.combine || "all", rules: c.rules.map((r) => ({ ref: "value", ...r })) };
+        setData(d); setForm(f); setInitial(JSON.stringify(f));
+      })
       .catch((e) => live && setError(e.message));
     return () => { live = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [stage]);
+
+  const keys = useMemo(() => new Set((data?.metrics || []).map((m) => m.key)), [data]);
+  const labelOf = (k) => data?.metrics.find((m) => m.key === k)?.label || k;
+  const dirty = !!form && JSON.stringify(form) !== initial;
+  const close = () => { if (!dirty || window.confirm("Discard your changes to these criteria?")) onClose(); };
   const setRule = (i, patch) => setForm((f) => ({ ...f, rules: f.rules.map((r, j) => (j === i ? { ...r, ...patch } : r)) }));
+
+  // Column means over the run's samples (used by "column mean" rules and shown beside them).
+  const means = useMemo(() => {
+    const out = {};
+    for (const k of keys) {
+      const v = rows.map((r) => qcNum(r?.[k])).filter((x) => x !== null);
+      if (v.length) out[k] = v.reduce((a, b) => a + b, 0) / v.length;
+    }
+    return out;
+  }, [rows, keys]);
+
+  const optionalStage = stage === "vcf_qc";
+  const isBlank = (r) => !r.metric && r.value === "" && r.value2 === "";
+  const issues = (form?.rules || []).map((r) => (optionalStage && isBlank(r) ? null : ruleIssue(r, keys)));
+  const badCount = issues.filter(Boolean).length;
+  const enabled = (form?.rules || []).filter((r, i) => r.enabled && !issues[i] && !(optionalStage && isBlank(r)));
+  const reason = badCount ? `${badCount} rule${badCount === 1 ? " needs" : "s need"} attention` : !optionalStage && enabled.length === 0 ? "Add and turn on at least one rule" : null;
+
+  // Live result of each rule, and of the whole set, on the samples of this run.
+  const perRule = (r) => {
+    let pass = 0, fail = 0, missing = 0;
+    for (const row of rows) {
+      const v = qcNum(row?.[r.metric]);
+      if (v === null) missing++;
+      else if (rulePasses(v, r, means[r.metric])) pass++;
+      else fail++;
+    }
+    return { pass, fail, missing };
+  };
+  const overall = useMemo(() => {
+    if (!form || badCount || !enabled.length || !rows.length) return null;
+    const t = { pass: 0, fail: 0, incomplete: 0 };
+    for (const row of rows) {
+      const res = enabled.map((r) => { const v = qcNum(row?.[r.metric]); return v === null ? "missing" : rulePasses(v, r, means[r.metric]) ? "pass" : "fail"; });
+      const key = form.combine === "any" ? (res.includes("pass") ? "pass" : res.includes("missing") ? "incomplete" : "fail")
+        : (res.includes("fail") ? "fail" : res.includes("missing") ? "incomplete" : "pass");
+      t[key]++;
+    }
+    return t;
+  }, [form, badCount, enabled, rows, means]);
+
   const save = async () => {
     setBusy(true); setError(null); setDetails([]);
-    try { await api.qcRules.save(stage, form); await onSaved(); }
+    try { await api.qcRules.save(stage, { ...form, method: "rules" }); await onSaved(); }
     catch (e) { setError(e.message); setDetails(e.details || []); }
     finally { setBusy(false); }
   };
-  const input = "w-24 rounded-md border border-slate-300 px-2 py-1 text-sm tabular-nums focus:border-brand-600 focus:outline-none";
-  const sel = "rounded-md border border-slate-300 bg-white px-2 py-1 text-sm focus:border-brand-600 focus:outline-none";
+  const field = "h-9 rounded-lg border border-slate-300 bg-white px-2 text-sm focus:border-brand-600 focus:outline-none focus:ring-2 focus:ring-brand-200";
   return createPortal(
-    <div className="fixed inset-0 z-[110] grid place-items-center bg-slate-900/50 p-4" role="dialog" aria-modal="true" aria-label={`Configure criteria — ${title}`}>
-      <div className="flex max-h-[90vh] w-full max-w-4xl flex-col rounded-2xl bg-white shadow-2xl">
+    <div className="fixed inset-0 z-[110] grid place-items-center bg-slate-900/50 p-4" role="dialog" aria-modal="true" aria-label={`Configure criteria — ${title}`}
+      onMouseDown={(e) => { if (e.target === e.currentTarget) close(); }}>
+      <div className="flex max-h-[90vh] w-full max-w-5xl flex-col rounded-2xl bg-white shadow-2xl">
         <div className="border-b border-slate-200 px-5 py-4">
           <h3 className="text-lg font-bold text-slate-900">Configure criteria — {title}</h3>
-          <p className="text-sm text-slate-500">Each rule states when a sample <b>passes</b> for one metric; anything else is a Fail. Saved criteria apply to every run and can be edited here at any time.
+          <p className="text-sm text-slate-500">Each rule says when a sample <b>passes</b> for one metric; anything else is a Fail.
             {data?.updated_by && <span className="ml-1">Last saved by {data.updated_by}.</span>}</p>
         </div>
         <div className="space-y-3 overflow-auto px-5 py-4">
@@ -1680,41 +1863,64 @@ function QcRulesDialog({ stage, title, onClose, onSaved }) {
           {error && <Alert kind="error">{error}</Alert>}
           {details.length > 0 && <ul className="list-disc space-y-0.5 rounded-lg bg-red-50 px-8 py-2 text-sm text-red-800">{details.map((d, i) => <li key={i}>{d}</li>)}</ul>}
           {form && form.rules.map((r, i) => {
-            const two = r.op === "between" || r.op === "outside";
+            const mean = r.ref === "mean";
+            const two = !mean && (r.op === "between" || r.op === "outside");
+            const stat = !issues[i] && keys.has(r.metric) && rows.length ? perRule(r) : null;
             return (
-              <div key={r.id} className={`flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border border-slate-200 px-4 py-3 text-sm ${r.enabled ? "" : "opacity-60"}`}>
-                <span className="w-14 text-xs font-semibold uppercase tracking-wide text-slate-500">Pass if</span>
-                <select className={`${sel} min-w-[14rem]`} aria-label="Metric" value={r.metric} onChange={(e) => setRule(i, { metric: e.target.value })}>
-                  <option value="">Select metric…</option>
-                  {data.metrics.map((m) => <option key={m.key} value={m.key}>{m.label}</option>)}
-                </select>
-                <select className={sel} aria-label="Condition" value={r.op} onChange={(e) => setRule(i, { op: e.target.value })}>
-                  {Object.entries(data.ops).map(([k, l]) => <option key={k} value={k}>{l}</option>)}
-                </select>
-                <input className={input} inputMode="decimal" aria-label="Value" placeholder={two ? "from" : "value"} value={r.value ?? ""} onChange={(e) => setRule(i, { value: e.target.value })} />
-                {two && <><span className="text-slate-500">and</span><input className={input} inputMode="decimal" aria-label="Second value" placeholder="to" value={r.value2 ?? ""} onChange={(e) => setRule(i, { value2: e.target.value })} /></>}
-                <label className="ml-auto flex items-center gap-1.5 text-xs text-slate-600"><input type="checkbox" checked={r.enabled} onChange={(e) => setRule(i, { enabled: e.target.checked })} />Use</label>
-                <button type="button" className="text-slate-400 hover:text-red-600" title="Remove this rule" onClick={() => setForm((f) => ({ ...f, rules: f.rules.filter((_, j) => j !== i) }))}><Icon name="x" size={14} /></button>
+              <div key={r.id} className={`rounded-xl border px-4 py-3 transition-colors ${issues[i] ? "border-red-200 bg-red-50/30" : "border-slate-200"} ${r.enabled ? "" : "opacity-60"}`}>
+                <div className="flex flex-wrap items-center gap-x-2.5 gap-y-2 text-sm lg:flex-nowrap">
+                  <span className="w-12 shrink-0 text-xs font-semibold uppercase tracking-wide text-slate-500">Pass if</span>
+                  <MetricPicker className="w-full min-w-[11rem] lg:flex-[1.6]" metrics={data.metrics} value={r.metric} invalid={!!issues[i]} onPick={(k) => setRule(i, { metric: k })} />
+                  <select className={`${field} shrink-0`} aria-label="Condition" value={r.op} onChange={(e) => setRule(i, { op: e.target.value })}>
+                    {OP_ORDER.filter((k) => k in data.ops && (!mean || MEAN_OPS.includes(k))).map((k) => <option key={k} value={k}>{OP_WORDS[k] || data.ops[k]}</option>)}
+                  </select>
+                  <Seg label="Compare with" value={mean ? "mean" : "value"}
+                    options={[["value", "Value", "Compare with a number you type"], ["mean", "Column mean", "Compare with the mean of this metric over all samples in the run"]]}
+                    onChange={(k) => setRule(i, k === "mean" ? { ref: "mean", op: MEAN_OPS.includes(r.op) ? r.op : "gte" } : { ref: "value" })} />
+                  {mean ? (
+                    <span className="min-w-[7rem] font-mono text-sm font-semibold text-brand-700 lg:flex-1" title="Recalculated whenever the data changes">
+                      {means[r.metric] != null ? `= ${fmtMean(means[r.metric])}` : "= mean"}
+                    </span>
+                  ) : (
+                    <span className="flex min-w-[7rem] items-center gap-1.5 lg:flex-1">
+                      <input className={`${field} w-full max-w-[9rem] tabular-nums`} inputMode="decimal" aria-label="Value" placeholder={two ? "from" : "number"} value={r.value ?? ""} onChange={(e) => setRule(i, { value: e.target.value })} />
+                      {two && <><span className="text-slate-500">and</span><input className={`${field} w-full max-w-[9rem] tabular-nums`} inputMode="decimal" aria-label="Second value" placeholder="to" value={r.value2 ?? ""} onChange={(e) => setRule(i, { value2: e.target.value })} /></>}
+                    </span>
+                  )}
+                  <span className="ml-auto flex shrink-0 items-center gap-2">
+                    <Switch on={r.enabled} onChange={(v) => setRule(i, { enabled: v })} label={`Use rule ${i + 1}`} />
+                    <button type="button" className="rounded p-1 text-slate-400 hover:bg-red-50 hover:text-red-600" title="Remove this rule" aria-label={`Remove rule ${i + 1}`}
+                      onClick={() => setForm((f) => ({ ...f, rules: f.rules.length > 1 ? f.rules.filter((_, j) => j !== i) : [blank(0)] }))}><Icon name="trash" size={14} /></button>
+                  </span>
+                </div>
+                {issues[i] ? <p className="mt-1.5 pl-14 text-xs font-medium text-red-700">{issues[i]}</p>
+                  : stat && r.enabled ? (
+                    <p className="mt-1.5 pl-14 text-xs text-slate-500">
+                      On this run: <b className="text-emerald-700">{stat.pass} pass</b> · <b className="text-rose-700">{stat.fail} fail</b>{stat.missing > 0 && <> · {stat.missing} missing a value</>}
+                    </p>
+                  ) : null}
               </div>
             );
           })}
           {form && <button type="button" className="btn-ghost !text-xs" onClick={() => setForm((f) => ({ ...f, rules: [...f.rules, blank(f.rules.length)] }))}>+ Add rule</button>}
           {form && (
-            <div className="rounded-xl border border-slate-200 px-4 py-3 text-sm">
-              <label className="flex flex-wrap items-center gap-3">
-                <span className="font-semibold text-slate-800">A sample passes when</span>
-                <select className={sel} value={form.combine} onChange={(e) => setForm((f) => ({ ...f, combine: e.target.value }))}>
-                  <option value="all">all enabled rules pass</option>
-                  <option value="any">at least one enabled rule passes</option>
-                </select>
-              </label>
-              <p className="mt-1 text-xs text-slate-500">A missing value is shown as “Incomplete” unless another rule already decides the status.</p>
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-2 rounded-xl border border-slate-200 px-4 py-3 text-sm">
+              <span className="font-semibold text-slate-800">A sample passes when</span>
+              <Seg label="How rules combine" value={form.combine} onChange={(k) => setForm((f) => ({ ...f, combine: k }))}
+                options={[["all", "All rules pass", "Every rule that is turned on must pass"], ["any", "Any rule passes", "One passing rule is enough"]]} />
+              <span className="text-xs text-slate-500">A missing value shows “Incomplete” unless another rule already decides the status.</span>
             </div>
           )}
         </div>
-        <div className="flex justify-end gap-2 border-t border-slate-200 px-5 py-3">
-          <button type="button" className="btn-ghost" onClick={onClose} disabled={busy}>Cancel</button>
-          <button type="button" className="btn-primary" onClick={save} disabled={!form || busy}>{busy ? "Saving…" : "Save criteria"}</button>
+        <div className="flex flex-wrap items-center gap-3 border-t border-slate-200 px-5 py-3">
+          <div className="mr-auto text-xs text-slate-500">
+            {overall ? <span className="text-sm">With these rules: <b className="text-emerald-700">{overall.pass} Pass</b> · <b className="text-rose-700">{overall.fail} Fail</b>{overall.incomplete > 0 && <> · {overall.incomplete} Incomplete</>} <span className="text-xs text-slate-400">of {rows.length} samples</span></span>
+              : rows.length === 0 ? "No sample data yet — counts appear once values are loaded." : null}
+            <div>Applies to all runs.</div>
+          </div>
+          {reason && <span className="text-xs font-medium text-red-700">{reason}</span>}
+          <button type="button" className="btn-ghost" onClick={close} disabled={busy}>Cancel</button>
+          <button type="button" className="btn-primary" onClick={save} disabled={!form || busy || !!reason || !dirty} title={!dirty ? "No changes to save" : undefined}>{busy ? "Saving…" : "Save criteria"}</button>
         </div>
       </div>
     </div>,
@@ -1722,18 +1928,35 @@ function QcRulesDialog({ stage, title, onClose, onSaved }) {
   );
 }
 
-/** Banner/button + dialog for one stage; refreshes the run state after saving. */
-function useQcRules(stage, title, state, setState, runNumber) {
+/** Mean-based status of one stage: the column means, hand-set status changes and the reset of all of them. */
+function useQcRules(stage, title, state, setState, runNumber, run) {
   const [open, setOpen] = useState(false);
   const rules = state.qc_rules?.[stage];
-  const configured = !!rules?.config;
+  const rows = (stage === "hs_metrics" ? state.hs : state.vcf) || [];
+  // the run's sample values, for the live pass / fail counts in the dialog
+  const dialogRows = stage === "hs_metrics" ? state.hs.filter((h) => h.present).map((h) => state.hs_values?.[h.sample_id] || {}) : (state.vcf || []).filter((r) => r.present);
+  const manualIds = rows.filter((r) => r.qc?.manual).map((r) => r.sample_id);
+  const save = (list) => run("qc-status", async () => setState(await api.consolidated.saveQcStatus(runNumber, stage, list)));
   const onConfigure = () => setOpen(true);
-  const bar = <QcRulesBar rules={rules} title={title} onConfigure={onConfigure} />;
-  const barText = <QcRulesBar rules={rules} title={title} onConfigure={onConfigure} showButton={false} />;
-  const button = <QcRulesButton configured={configured} onConfigure={onConfigure} />;
-  const dialog = open && <QcRulesDialog stage={stage} title={title} onClose={() => setOpen(false)}
-    onSaved={async () => { setState(await api.consolidated.get(runNumber)); setOpen(false); }} />;
-  return { rules, configured, bar, barText, button, dialog, configure: onConfigure };
+  return {
+    bar: <QcRulesBar rules={rules} title={title} onConfigure={onConfigure} />,
+    rules, configured: !!rules?.config, ruleBased: rules?.mode === "rules", configure: () => setOpen(true),
+    dialog: open && <QcRulesDialog stage={stage} title={title} rows={dialogRows} onClose={() => setOpen(false)}
+      onSaved={async () => { setState(await api.consolidated.get(runNumber)); setOpen(false); }} />,
+    mean: (k) => rules?.config?.means?.[k] ?? null,
+    manualCount: manualIds.length,
+    pick: (sample_id, status) => save([{ sample_id, status }]),
+    resetAll: () => save(manualIds.map((sample_id) => ({ sample_id, status: "" }))),
+  };
+}
+
+/** Column-header line showing the mean a value is judged against. */
+function MeanTag({ mean }) {
+  return mean == null ? null : (
+    <span title="Mean of this column over all samples — a value below it is a Fail" className="mt-0.5 block font-mono text-[0.75rem] font-semibold normal-case tracking-normal text-brand-700">
+      Mean {fmtMean(mean)}
+    </span>
+  );
 }
 
 function FastpStage({ state, setState, runNumber, continueRef }) {
@@ -2361,7 +2584,7 @@ function HsStage({ state, setState, runNumber, continueRef }) {
   const [editing, setEditing] = useState(false);
   const locked = !state.editable;
   useContinue(continueRef, ctl, state, { dirty: false, save: async () => true });
-  const qcr = useQcRules("hs_metrics", "BAM QC - HS metrics", state, setState, runNumber);
+  const qcr = useQcRules("hs_metrics", "BAM QC - HS metrics", state, setState, runNumber, (k, f) => ctl.run(k, f));
   const have = state.hs.filter((h) => h.present).length;
   const ready = state.hs.filter((h) => h.present && !h.missing?.length).length;
   // Title-row Pass / Fail / Incomplete counts (once criteria are configured); each filters the table.
@@ -2377,7 +2600,7 @@ function HsStage({ state, setState, runNumber, continueRef }) {
   const shownN = state.hs.filter(matches).length;
   const fileInput = useRef(null);
   const ruleCount = qcr.rules?.config?.rules?.filter((r) => r.enabled).length || 0;
-  const ruleHint = qcr.configured ? `${ruleCount} rule${ruleCount === 1 ? "" : "s"}${qcr.rules?.updated_by ? ` · last saved by ${qcr.rules.updated_by}` : ""}` : "Not set up yet";
+  const ruleHint = qcr.ruleBased ? `${ruleCount} rule${ruleCount === 1 ? "" : "s"}${qcr.rules?.updated_by ? ` · last saved by ${qcr.rules.updated_by}` : ""}` : "Validating by column mean";
 
   const saveRows = (rows) => ctl.run("save", async () => setState(await api.consolidated.save(runNumber, "hs_metrics", rows)));
 
@@ -2390,7 +2613,7 @@ function HsStage({ state, setState, runNumber, continueRef }) {
   return (
     <StageShell ctl={ctl} title="6. BAM QC - HS metrics" fullScreen={mode === null && have > 0}>
       {qcr.dialog}
-      {have > 0 && mode === null && !qcr.configured && qcr.bar}
+      {have > 0 && mode === null && !qcr.ruleBased && qcr.bar}
       {mode === "manual" && <HsManual state={state} busy={ctl.busy === "save"} onSave={saveRows} onClose={() => setMode(null)} />}
       {mode === null && (have === 0 ? (
         <>
@@ -2428,6 +2651,7 @@ function HsStage({ state, setState, runNumber, continueRef }) {
                 })}
               </span>
             )}
+            {qcr.manualCount > 0 && <span className="inline-flex items-center gap-1 text-xs font-semibold text-violet-700 whitespace-nowrap" title="Statuses changed by hand are kept when the data changes"><Icon name="notepadPen" size={12} />{qcr.manualCount} set by hand</span>}
             {shownN !== state.hs.length && <span className="text-xs text-slate-500 whitespace-nowrap">Showing <b className="text-slate-900 tabular-nums">{shownN}</b> of {state.hs.length}</span>}
             <label className="relative">
               <span className="pointer-events-none absolute inset-y-0 left-2 grid place-items-center text-slate-400"><Icon name="search" size={13} /></span>
@@ -2439,13 +2663,14 @@ function HsStage({ state, setState, runNumber, continueRef }) {
               onChange={(e) => { const f = [...(e.target.files || [])]; e.target.value = ""; if (f.length) ctl.upload(f); }} />
             <MoreMenu small items={[
               { label: "Configure criteria", hint: ruleHint, icon: "notepadPen", onClick: qcr.configure },
+              ...(!locked && qcr.manualCount > 0 ? [{ label: `Reset ${qcr.manualCount} manual status${qcr.manualCount === 1 ? "" : "es"}`, hint: "Back to the calculated Pass / Fail", icon: "refresh", onClick: qcr.resetAll }] : []),
               ...(!locked && !editing ? [
                 { label: "Upload more files", hint: "Adds or updates the samples in them", icon: "upload", onClick: () => fileInput.current?.click() },
                 { label: "Remove data", icon: "trash", danger: true, onClick: () => { ctl.clear(); } },
               ] : []),
             ]} />
           </Summary>
-          <HsManual embedded readOnly={locked || !editing} canNote={!locked} filter={matches} onClearSearch={q ? () => setQuery("") : null} state={state} qcr={qcr} busy={ctl.busy === "save"} onSave={saveRows} />
+          <HsManual embedded readOnly={locked || !editing} canNote={!locked} filter={matches} onClearSearch={q ? () => setQuery("") : null} state={state} qcr={qcr} canPick={!locked && editing} busy={ctl.busy === "save"} onSave={saveRows} />
         </>
       ))}
     </StageShell>
@@ -2466,20 +2691,22 @@ const cutoffNum = (v) => {
   const n = Number(v);
   return v !== "" && v != null && Number.isFinite(n) && Math.abs(n) >= 1000 ? n.toLocaleString("en-US", { maximumFractionDigits: 6 }) : v;
 };
-function ruleCutoff(r) {
+function ruleCutoff(r, means = null) {
+  if (r.ref === "mean") return `${RULE_SIGN[r.op] || r.op} mean${means?.[r.metric] != null ? ` ${fmtMean(means[r.metric])}` : ""}`;
   if (r.op === "between") return `${cutoffNum(r.value)} – ${cutoffNum(r.value2)}`;
   if (r.op === "outside") return `not ${cutoffNum(r.value)} – ${cutoffNum(r.value2)}`;
   return `${RULE_SIGN[r.op] || r.op} ${cutoffNum(r.value)}`;
 }
 
 /** Spreadsheet-style grid: one row per sample, one column per metric. */
-function HsManual({ state, qcr, busy, onSave, onClose, embedded, readOnly, filter = null, onClearSearch = null, canNote = !readOnly }) {
+function HsManual({ state, qcr, busy, onSave, onClose, embedded, readOnly, canPick = false, filter = null, onClearSearch = null, canNote = !readOnly }) {
   const [edits, setEdits] = useState({}); // { sample_id: { label: value } }
   const [notes, setNotes] = useState({}); // { sample_id: { status, review } } — typed by hand
   const genIds = useMemo(() => Object.fromEntries(state.sample_info.map((r) => [r.sample_id, r.gen_id])), [state.sample_info]);
   const cols = HS_SHOWN;
-  // Each column a configured rule checks shows the Pass cutoff under its name.
-  const rulesOf = (l) => (qcr?.configured ? (qcr.rules?.config?.rules || []).filter((r) => r.enabled && r.metric === l) : []);
+  // Each column judged by the mean shows that mean under its name.
+  const meanOf = (l) => (qcr?.configured && !qcr.ruleBased ? qcr.mean(l) : null);
+  const rulesOf = (l) => (qcr?.ruleBased ? (qcr.rules?.config?.rules || []).filter((r) => r.enabled && r.metric === l) : []);
   const val = (sid, l) => (edits[sid]?.[l] !== undefined ? edits[sid][l] : state.hs_values[sid]?.[l] ?? "");
   const calc0x = (sid) => {
     const n = parseFloat(val(sid, "PCT_TARGET_BASES_1X"));
@@ -2534,7 +2761,7 @@ function HsManual({ state, qcr, busy, onSave, onClose, embedded, readOnly, filte
     };
   };
   const noteCell = (h, f) => (f === "status" && qcr?.configured ? (
-    { cls: "px-2 py-1 whitespace-nowrap", body: <QcChip qc={h.qc} rules={qcr.rules} configured /> }
+    { cls: "px-2 py-1 whitespace-nowrap", body: <QcChip qc={h.qc} rules={qcr.rules} sid={h.sample_id} onPick={canPick ? qcr.pick : null} /> }
   ) : {
     cls: "p-0",
     body: (
@@ -2569,7 +2796,7 @@ function HsManual({ state, qcr, busy, onSave, onClose, embedded, readOnly, filte
     ) }) },
     { id: "gen", head: "Gen ID", sort: true, cell: (h) => ({ cls: "px-2 py-1 font-mono text-slate-500 whitespace-nowrap", body: genIds[h.sample_id] || "—" }) },
     { id: "status", head: "Status", sort: !!qcr?.configured, cell: (h) => noteCell(h, "status") },
-    ...cols.map((l) => ({ id: l, head: l, sort: true, rules: rulesOf(l), cell: (h) => metricCell(h, l) })),
+    ...cols.map((l) => ({ id: l, head: l, sort: true, rules: rulesOf(l), mean: meanOf(l), cell: (h) => metricCell(h, l) })),
     { id: "review", head: "Review", cell: reviewCell },
   ];
   // Sample ID starts frozen (it always was); any column can be pinned or unpinned.
@@ -2625,7 +2852,7 @@ function HsManual({ state, qcr, busy, onSave, onClose, embedded, readOnly, filte
                 return (
                   <th key={c.id} ref={(el) => { thRefs.current[c.id] = el; }} style={frozenStyle(c.id)}
                     aria-sort={on ? (sort.dir === "asc" ? "ascending" : "descending") : "none"}
-                    className={`group/th border-b border-r border-slate-200 px-2 py-2 text-left align-top whitespace-nowrap ${c.rules?.length ? "bg-brand-50" : "bg-slate-50"} ${isFrozen(c.id) ? `sticky z-30 ${frozenEdge(c.id)}` : ""}`}>
+                    className={`group/th border-b border-r border-slate-200 px-2 py-2 text-left align-top whitespace-nowrap ${c.rules?.length || c.mean != null ? "bg-brand-50" : "bg-slate-50"} ${isFrozen(c.id) ? `sticky z-30 ${frozenEdge(c.id)}` : ""}`}>
                     <span className="inline-flex items-center gap-1">
                       {c.sort ? (
                         <button type="button" onClick={() => toggleSort(c.id)} title={c.id === "status" ? "Sort (click: fails first, again: passes first, again: normal order)" : "Sort (click: low→high, again: high→low, again: normal order)"}
@@ -2643,9 +2870,10 @@ function HsManual({ state, qcr, busy, onSave, onClose, embedded, readOnly, filte
                     </span>
                     {(c.rules || []).map((r) => (
                       <span key={r.id} title="Pass condition (Configure criteria)" className="mt-0.5 block font-mono text-[0.75rem] font-semibold normal-case tracking-normal text-brand-700">
-                        Pass {ruleCutoff(r)}
+                        Pass {ruleCutoff(r, qcr?.rules?.means)}
                       </span>
                     ))}
+                    <MeanTag mean={c.mean} />
                   </th>
                 );
               })}
@@ -2717,13 +2945,16 @@ function HsSampleDetail({ sid, genId, state, qcr, order, onNavigate, onClose }) 
     const n = parseFloat(vals.PCT_TARGET_BASES_1X);
     return Number.isFinite(n) ? +(100 - n * 100).toFixed(6) : null;
   };
-  const rules = qcr?.configured ? (qcr.rules?.config?.rules || []).filter((r) => r.enabled) : [];
   const manual = state.hs_notes?.[sid]?.status;
   const verdict = (l) => {
-    const rs = rules.filter((r) => r.metric === l);
+    if (!qcr?.ruleBased) {
+      const d = row?.qc?.details?.[l];
+      return d ? { state: d, cut: `≥ ${fmtMean(qcr?.mean(l))} (mean)` } : null;
+    }
+    const rs = (qcr.rules?.config?.rules || []).filter((r) => r.enabled && r.metric === l);
     if (!rs.length) return null;
     const d = rs.map((r) => row?.qc?.details?.[r.id]);
-    return { state: d.includes("fail") ? "fail" : d.includes("missing") ? "missing" : "pass", cut: rs.map(ruleCutoff).join(" · ") };
+    return { state: d.includes("fail") ? "fail" : d.includes("missing") ? "missing" : "pass", cut: rs.map((r) => ruleCutoff(r, qcr.rules?.means)).join(" · ") };
   };
   const groups = useMemo(() => {
     const known = new Set(HS_GROUPS.flatMap(([, ls]) => ls));
@@ -2865,7 +3096,7 @@ function VcfQcStage({ state, setState, runNumber, continueRef }) {
     setDraft({}); setEditing(false);
   });
   const cancelEdits = () => { setDraft({}); setEditing(false); };
-  const qcr = useQcRules("vcf_qc", "VCF QC", state, setState, runNumber);
+  const qcr = useQcRules("vcf_qc", "VCF QC", state, setState, runNumber, (k, f) => run(k, f));
   const files = state.vcf_files || [];
   const have = rows.filter((r) => r.present).length;
   continueRef.current = async () => true;
@@ -2884,16 +3115,17 @@ function VcfQcStage({ state, setState, runNumber, continueRef }) {
   const shownRows = rows.filter((r) => (!show || catOf(r) === show) &&
     (!q || [r.sample_id, r.gen_id].some((x) => String(x ?? "").toLowerCase().includes(q))));
   const ruleCount = qcr.rules?.config?.rules?.filter((r) => r.enabled).length || 0;
-  const ruleHint = qcr.configured ? `${ruleCount} rule${ruleCount === 1 ? "" : "s"}${qcr.rules?.updated_by ? ` · last saved by ${qcr.rules.updated_by}` : ""}` : "Not set up yet";
-  // Table columns: Sample, Gen ID, Status, then the values (each with its rule cutoff); freeze pins and sorting.
-  const rulesOf = (k) => (qcr.configured ? (qcr.rules?.config?.rules || []).filter((r) => r.enabled && r.metric === k) : []);
+  const ruleHint = qcr.ruleBased ? `${ruleCount} rule${ruleCount === 1 ? "" : "s"}${qcr.rules?.updated_by ? ` · last saved by ${qcr.rules.updated_by}` : ""}` : "Validating by column mean";
+  // Table columns: Sample, Gen ID, Status, then the values (each with its rule cutoff or column mean); freeze pins and sorting.
+  const rulesOf = (k) => (qcr.ruleBased ? (qcr.rules?.config?.rules || []).filter((r) => r.enabled && r.metric === k) : []);
   const vCols = [
     { id: "sample", head: "Sample_ID", sort: true, cls: () => "font-mono text-xs whitespace-nowrap", cell: (r) => r.sample_id },
     { id: "gen", head: "Gen_ID", sort: true, cls: () => "font-mono text-xs whitespace-nowrap", cell: (r) => r.gen_id || "—" },
-    // No Status column until criteria exist (they are optional here).
-    ...(qcr.configured ? [{ id: "status", head: "Status", sort: true, cls: () => "whitespace-nowrap", cell: (r) => <QcChip qc={r.qc} rules={qcr.rules} configured /> }] : []),
+    // No Status column until there is data to take the means of.
+    ...(qcr.configured ? [{ id: "status", head: "Status", sort: true, cls: () => "whitespace-nowrap",
+      cell: (r) => <QcChip qc={r.qc} rules={qcr.rules} sid={r.sample_id} onPick={editing && !locked ? qcr.pick : null} /> }] : []),
     ...(state.vcf_columns || []).map((c) => ({
-      id: c.key, head: c.label, sort: true, right: true, rules: rulesOf(c.key),
+      id: c.key, head: c.label, sort: true, right: true, rules: rulesOf(c.key), mean: qcr.configured && !qcr.ruleBased ? qcr.mean(c.key) : null,
       cls: (r, bad) => `text-right tabular-nums ${bad[c.key] === "fail" ? "bg-rose-50 font-semibold text-rose-700" : bad[c.key] ? QC_HL_MISSING : ""}`,
       cell: (r) => (editing
         ? <input inputMode="decimal" className={`w-full min-w-[7rem] rounded px-2 py-1 text-right text-sm outline-none ring-1 ring-inset focus:ring-2 focus:ring-brand-500 ${draft[r.sample_id]?.[c.key] !== undefined ? "ring-brand-400 bg-brand-50/50" : "ring-slate-200"}`}
@@ -3004,6 +3236,7 @@ function VcfQcStage({ state, setState, runNumber, continueRef }) {
           {!full && editButtons}
           <MoreMenu small items={[
             { label: "Configure criteria", hint: ruleHint, icon: "notepadPen", onClick: qcr.configure },
+            ...(!locked && qcr.manualCount > 0 ? [{ label: `Reset ${qcr.manualCount} manual status${qcr.manualCount === 1 ? "" : "es"}`, hint: "Back to the calculated Pass / Fail", icon: "refresh", onClick: qcr.resetAll }] : []),
             ...(files.length > 0 && !locked && !editing ? [{ label: "Remove all files", icon: "trash", danger: true, onClick: () => remove(null) }] : []),
           ]} />
           {(have > 0 || editing) && <FullScreenButton onClick={() => setFull(true)} />}
@@ -3114,7 +3347,7 @@ function VcfQcStage({ state, setState, runNumber, continueRef }) {
                     return (
                       <th key={c.id} ref={(el) => { vRefs.current[c.id] = el; }} style={vStyle(c.id)}
                         aria-sort={on ? (vSort.dir === "asc" ? "ascending" : "descending") : "none"}
-                        className={`${TH} group/th align-top ${c.right ? "text-right" : ""} ${c.rules?.length ? "bg-brand-50" : "bg-slate-50"} ${vFrozen(c.id) ? `sticky z-20 ${vEdge(c.id)}` : ""}`}>
+                        className={`${TH} group/th align-top ${c.right ? "text-right" : ""} ${c.rules?.length || c.mean != null ? "bg-brand-50" : "bg-slate-50"} ${vFrozen(c.id) ? `sticky z-20 ${vEdge(c.id)}` : ""}`}>
                         <span className={`inline-flex items-center gap-1 ${c.right ? "flex-row-reverse" : ""}`}>
                           <FreezePinButton on={vFrozen(c.id)} onClick={() => vToggle(c.id)} />
                           {c.sort ? (
@@ -3132,10 +3365,11 @@ function VcfQcStage({ state, setState, runNumber, continueRef }) {
                           ) : c.head}
                         </span>
                         {(c.rules || []).map((r) => (
-                          <span key={r.id} title="Pass condition (Configure criteria)" className="mt-0.5 block font-mono text-[0.75rem] font-semibold normal-case tracking-normal text-brand-700">
-                            Pass {ruleCutoff(r)}
-                          </span>
-                        ))}
+                      <span key={r.id} title="Pass condition (Configure criteria)" className="mt-0.5 block font-mono text-[0.75rem] font-semibold normal-case tracking-normal text-brand-700">
+                        Pass {ruleCutoff(r, qcr?.rules?.means)}
+                      </span>
+                    ))}
+                    <MeanTag mean={c.mean} />
                       </th>
                     );
                   })}

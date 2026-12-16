@@ -93,6 +93,20 @@ export function setActingRole(role) {
   }
 }
 
+// While the Primary Team Lead has Build QC info open, the builder's own requests (anything under
+// /consolidated, plus its downloads) are sent as Primary Team. The backend already lets a Primary
+// Team Lead act as Primary Team, so every builder rule and workflow check (stage owner, history,
+// notifications) behaves exactly as for the Primary Team, and nothing else (polling, notifications,
+// reviews) is affected.
+let buildScopeRole = null;
+export function setBuildScope(role) {
+  buildScopeRole = role || null;
+}
+function actRoleFor(path) {
+  if (buildScopeRole && (path == null || path.includes("/consolidated"))) return buildScopeRole;
+  return getActingRole();
+}
+
 /** Authorization + act-as headers for raw fetch() calls (file downloads, previews). */
 /** Keep a file built in the browser on the shared drive, like every other export (the server
  *  decides where: <run>/downloads/ or reports/). Fire-and-forget: the download never waits for it. */
@@ -107,7 +121,7 @@ export function authHeaders() {
   const headers = { "X-Org": ORG };
   const token = getToken();
   if (token) headers.Authorization = `Bearer ${token}`;
-  const actingRole = getActingRole();
+  const actingRole = actRoleFor(null);
   if (actingRole) headers["X-Act-As-Role"] = actingRole;
   return headers;
 }
@@ -117,7 +131,7 @@ async function request(path, { method = "GET", json, form, auth = true } = {}) {
   if (auth) {
     const token = getToken();
     if (token) headers.Authorization = `Bearer ${token}`;
-    const actingRole = getActingRole();
+    const actingRole = actRoleFor(path);
     if (actingRole) headers["X-Act-As-Role"] = actingRole;
   }
   let body;
@@ -346,6 +360,7 @@ export const api = {
     clearVcf(run, name) { return request(`${this.base(run)}/stages/vcf/files${name ? `?name=${encodeURIComponent(name)}` : ""}`, { method: "DELETE" }); },
     saveFastpReview(run, rows) { return request(`${this.base(run)}/stages/fastp/review`, { method: "PUT", json: { rows } }); },
     saveFastpStatus(run, rows) { return request(`${this.base(run)}/stages/fastp/status`, { method: "PUT", json: { rows } }); },
+    saveQcStatus(run, stage, rows) { return request(`${this.base(run)}/stages/${stage}/qc-status`, { method: "PUT", json: { rows } }); },
     processFastpHtml(run, analysis, reprocess = false) {
       return request(`${this.base(run)}/stages/fastp/html/process`, { method: "POST", json: { analysis, reprocess } });
     },

@@ -140,16 +140,15 @@ def evaluate_workbook(path: str) -> dict:
                                f"{ok} match · {mism} mismatch · {pend} pending")
 
         # ---- HS metrics
-        hs_cfg = QR.load("hs_metrics")
+        hs_cfg = QR.active("hs_metrics", m["hs"])
         if not m["hs"]:
             hs = _stage("hs_metrics", "pending", [{"sample": "—", "reason": "BAM QC - HS metrics sheet is missing or empty"}])
         elif not hs_cfg:
-            hs = _stage("hs_metrics", "not_applicable", summary="No HS-metrics rules configured")
+            hs = _stage("hs_metrics", "not_applicable", summary="No HS-metrics values to judge")
         else:
             hs = _rule_stage("hs_metrics", hs_cfg, m["hs"], names)
 
         # ---- VCF QC (optional)
-        vcf_cfg = QR.load("vcf_qc")
         vkeys, vrows = _table(wb, lambda k: k == "vcfqc", "sampleid")
         vcf_vals = {}
         for r in vrows:
@@ -157,8 +156,9 @@ def evaluate_workbook(path: str) -> dict:
             vals = {f[1]: _col(vkeys, r, _name_key(f[2])) for f in C.VCF_FIELDS}
             if sid and any(v is not None for v in vals.values()):
                 vcf_vals[str(sid)] = vals
+        vcf_cfg = QR.active("vcf_qc", vcf_vals, C.vcf_hidden_keys(vcf_vals))
         if not vcf_vals or not vcf_cfg:
-            vcf = _stage("vcf_qc", "not_applicable", summary="Optional stage — no data or no rules configured")
+            vcf = _stage("vcf_qc", "not_applicable", summary="Optional stage — no data")
         else:
             vcf = _rule_stage("vcf_qc", vcf_cfg, vcf_vals, names)
     finally:
@@ -189,7 +189,8 @@ def failed_samples(stages: list[dict], names: dict) -> dict:
 def _rule_stage(sid, cfg, values_by_sample, names):
     reasons, bad, pend, ok = [], 0, 0, 0
     labels = {x["key"]: x["label"] for x in QR.metrics(sid)}
-    rules = {r["id"]: r for r in cfg["rules"]}
+    mean = cfg.get("mode") == "mean"
+    rules = {} if mean else {r["id"]: r for r in cfg["rules"]}
     for s, vals in values_by_sample.items():
         res = QR.evaluate(cfg, vals)
         if res is None:
@@ -200,9 +201,11 @@ def _rule_stage(sid, cfg, values_by_sample, names):
             continue
         parts = []
         for rid, d in res["details"].items():
-            r = rules[rid]
-            if d in ("fail", "missing"):
-                parts.append(f"{labels.get(r['metric'], r['metric'])} {'missing' if d == 'missing' else 'outside rule (' + str(vals.get(r['metric'])) + ')'}")
+            metric = rid if mean else rules[rid]["metric"]
+            if d in ("fail", "missing") and mean:
+                parts.append(f"{labels.get(metric, metric)} {'missing' if d == 'missing' else 'below the mean (' + str(vals.get(metric)) + ' < ' + format(cfg['means'][metric], '.6g') + ')'}")
+            elif d in ("fail", "missing"):
+                parts.append(f"{labels.get(metric, metric)} {'missing' if d == 'missing' else 'outside rule (' + str(vals.get(metric)) + ')'}")
         if res["key"] == "fail":
             bad += 1
         else:

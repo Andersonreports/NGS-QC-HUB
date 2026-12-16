@@ -50,8 +50,9 @@ def _failed_rules(cfg, qc):
     """Names of the configured metrics a sample failed / lacks, for the failure reason."""
     if not cfg or not qc:
         return ""
-    bad = [r["metric"] for r in cfg["rules"] if qc["details"].get(r["id"]) == "fail"]
-    miss = [r["metric"] for r in cfg["rules"] if qc["details"].get(r["id"]) == "missing"]
+    ids = {r["id"]: r["metric"] for r in cfg.get("rules", [])}  # rule results are keyed by rule id, mean results by metric
+    bad = [ids.get(k, k) for k, d in qc["details"].items() if d == "fail"]
+    miss = [ids.get(k, k) for k, d in qc["details"].items() if d == "missing"]
     parts = []
     if bad:
         parts.append("Failed: " + ", ".join(bad))
@@ -62,17 +63,19 @@ def _failed_rules(cfg, qc):
 
 def _rules_section(key, title, stage_id, rules_stage, data, ordered, store, extra_reason=None):
     sec = _blank(key, title)
-    cfg = QR.load(rules_stage)
+    live = {k: v for k, v in store.items() if k not in data.get("removed", {})}
+    cfg = QR.active(rules_stage, live, C.vcf_hidden_keys(live) if rules_stage == "vcf_qc" else ())
+    overrides = data.get("hs_status_override" if rules_stage == "hs_metrics" else "vcf_status_override") or {}
     if not store:
         return sec
     if not cfg:
-        sec["notes"].append("No QC rules are configured for this stage, so no Pass/Fail was calculated.")
+        sec["notes"].append("There are no values for this stage, so no Pass/Fail was calculated.")
         return sec
     for s in ordered:
         sid = s["sample_id"]
         if sid not in store:
             continue
-        qc = QR.evaluate(cfg, store.get(sid))
+        qc = QR.evaluate(cfg, store.get(sid), overrides.get(sid))
         sec["total"] += 1
         gen = data["sample_info"].get(sid, {}).get("gen_id") or ""
         if qc is None or qc["key"] == "incomplete":

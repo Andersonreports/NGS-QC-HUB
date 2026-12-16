@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, clearPortalSessions, VSW_ROLES, clearSession, getStoredUser, getToken, getActingRole, setActingRole } from "./api";
+import { api, clearPortalSessions, VSW_ROLES, clearSession, getStoredUser, getToken, getActingRole, setActingRole, setBuildScope } from "./api";
 import { isAwaiting } from "./workflow";
 import Analysis from "./components/Analysis";
 import AdminUsers from "./components/AdminUsers";
@@ -290,6 +290,12 @@ export default function App() {
   const isAdmin = isAdminUser(user);
   const effUser = isAdmin ? { ...user, role: actingRole } : user;
 
+  // Build QC info: Primary Team, and the Primary Team Lead (whose builder requests go out as
+  // Primary Team, see setBuildScope in api.js, so the workflow rules are exactly the same).
+  const canBuild = ["primary_team", "primary_head", "bioinfo_head"].includes(effUser.role);
+  // Set during render so the builder's first requests (made in child effects) already carry it.
+  setBuildScope(tab === "build" && !viewingRun && (effUser.role === "primary_head" || effUser.role === "bioinfo_head") ? "primary_team" : null);
+
   const pendingCount = runs.filter((r) => isAwaiting(r, effUser.role)).length;
   // "Uploads & preview" was dropped — My work's own search already finds a run and
   // opens the same files/preview/status view, so a second screen for that was just
@@ -299,7 +305,7 @@ export default function App() {
     ...(OVERVIEW_ROLES.includes(effUser.role) ? [{ id: "overview", label: "Dashboard", icon: "grid" }] : []),
     { id: "work", label: "My work", badge: pendingCount, icon: "clock" },
     ...(effUser.role !== "wetlab" ? [{ id: "preprocessing", label: "Pre-processing", icon: "filter" }] : []),
-    ...(effUser.role === "primary_team" ? [{ id: "build", label: "Build QC info", icon: "layers" }] : []),
+    ...(canBuild ? [{ id: "build", label: "Build QC info", icon: "layers" }] : []),
     ...(effUser.role !== "wetlab" ? [{ id: "postprocessing", label: "Post-processing", icon: "listChecks" }] : []),
     ...(effUser.role !== "wetlab" ? [{ id: "analysis", label: "Histogram", icon: "activity" }] : []),
     ...(canManageUsers(user) && effUser.role !== "wetlab" ? [{ id: "admin", label: "User Management", icon: "users" }] : []),
@@ -377,7 +383,7 @@ export default function App() {
           />
         ) : tab === "preprocessing" && effUser.role !== "wetlab" ? (
           <Preprocessing runs={runs} role={effUser.role} />
-        ) : tab === "build" && effUser.role === "primary_team" ? (
+        ) : tab === "build" && canBuild ? (
           <BuildExcel refreshKey={refreshKey} autoOpenRun={buildRun} onAutoOpened={() => setBuildRun(null)} onSubmitted={() => afterChange("Consolidated Excel submitted for review.")} />
         ) : tab === "postprocessing" && effUser.role !== "wetlab" ? (
           <PostProcessing sections={postSections} active={postSection} onChange={setPostSection} />

@@ -128,6 +128,8 @@ def _data(d: models.ConsolidatedDraft) -> dict:
     data.setdefault("gender_snapshots", {})  # {sample_id: {sry, amely}} IGV picture names from the gender file (app only)
     data.setdefault("tat_sheet", {})  # Post-processing TAT sheet: {file, by, at, stats, run_no, rows: {ANDERSON ID: ...}, notes: {sample_id: {remarks, couple_id}}}
     data.setdefault("removed", {})  # {sample_id: {reason, by, at}} — taken out of the run (e.g. failed MD5sum)
+    data.setdefault("hs_status_override", {})  # {sample_id: "pass" | "fail"} BAM QC - HS metrics status set by hand
+    data.setdefault("vcf_status_override", {})  # {sample_id: "pass" | "fail"} VCF QC status set by hand
     return data
 
 
@@ -268,13 +270,22 @@ def _checklist_failed_cells(ordered: list[dict], data: dict, fp_cfg, hs_cfg) -> 
                 cells[col] = f"Fastp: {p['label']} {shown} {p.get('unit') or ''}".rstrip() + f" — {t['label']}"
         values = data["hs"].get(sid)
         manual = ((data["hs_notes"].get(sid) or {}).get("status"))
-        qc = QR.evaluate(hs_cfg, values) if hs_cfg and values and not manual else None
-        for r in (hs_cfg or {}).get("rules", []) if qc else []:
-            col = _HS_COL.get(r["metric"])
-            if col and qc["details"].get(r["id"]) == "fail":
-                rule = (f"{_OP_SIGN[r['op']]} {r['value']:g}" if r["op"] in _OP_SIGN
-                        else f"{r['op']} {r['value']:g}–{r['value2']:g}")
-                cells[col] = f"HS metrics: {col} {values.get(r['metric'])} fails the rule {rule}"
+        qc = _hs_eval(hs_cfg, data, sid) if hs_cfg and values and not manual else None
+        if qc and qc.get("manual"):
+            qc = None  # a Status chosen by hand wins: no per-metric marks
+        if qc and hs_cfg.get("mode") == "mean":
+            for metric, res in qc["details"].items():
+                col = _HS_COL.get(metric)
+                if col and res == "fail":
+                    cells[col] = f"HS metrics: {col} {values.get(metric)} is below the column mean {hs_cfg['means'][metric]:.6g}"
+        else:
+            for r in hs_cfg.get("rules", []) if qc else []:
+                col = _HS_COL.get(r["metric"])
+                if col and qc["details"].get(r["id"]) == "fail":
+                    rule = (f"{_OP_SIGN[r['op']]} the column mean {(hs_cfg.get('means') or {}).get(r['metric'], float('nan')):.6g}" if r.get("ref") == "mean"
+                            else f"{_OP_SIGN[r['op']]} {r['value']:g}" if r["op"] in _OP_SIGN
+                            else f"{r['op']} {r['value']:g}–{r['value2']:g}")
+                    cells[col] = f"HS metrics: {col} {values.get(r['metric'])} fails the rule {rule}"
         if cells:
             out[sid] = cells
     return out
@@ -299,7 +310,7 @@ def _state(run: models.Run, d: models.ConsolidatedDraft) -> dict:
     hs_labels = C.hs_metric_labels()
     fp_analysis = data.get("fastp_analysis") or "exome"
     fp_cfg = FT.load(fp_analysis)  # AFTER-fastp status uses the active configuration of this analysis type
-    hs_cfg, vcf_cfg = QR.load("hs_metrics"), QR.load("vcf_qc")  # None until someone configures the rules
+    hs_cfg, vcf_cfg = _hs_cfg(data), _vcf_cfg(data)  # column means; None while the stage has no data
     out = {
         "run_number": run.run_number,
         "run_stage": run.current_stage,
@@ -343,7 +354,7 @@ def _state(run: models.Run, d: models.ConsolidatedDraft) -> dict:
             "present": s["sample_id"] in data["hs"],
             "missing": [l for l in hs_labels if l != C.HS_FORMULA_METRIC and (data["hs"].get(s["sample_id"]) or {}).get(l) is None]
             if s["sample_id"] in data["hs"] else None,
-            "qc": QR.evaluate(hs_cfg, data["hs"].get(s["sample_id"])),
+            "qc": _hs_eval(hs_cfg, data, s["sample_id"]),
             "total_reads": (data["hs"].get(s["sample_id"]) or {}).get("TOTAL_READS"),
             "x1": (data["hs"].get(s["sample_id"]) or {}).get("PCT_TARGET_BASES_1X"),
             "x20": (data["hs"].get(s["sample_id"]) or {}).get("PCT_TARGET_BASES_20X"),
@@ -362,7 +373,10 @@ def _state(run: models.Run, d: models.ConsolidatedDraft) -> dict:
         "vcf_files": [{k: m.get(k) for k in ("name", "size", "genid", "status", "sample_id", "message", "samples", "values", "uploaded_at", "uploaded_by")}
                       for m in sorted(data["vcf_files"].values(), key=lambda m: m["name"].lower())],
         "fastp_thresholds": {"analysis": fp_analysis, "config": fp_cfg},
-        "qc_rules": {"hs_metrics": QR.payload("hs_metrics"), "vcf_qc": QR.payload("vcf_qc")},
+        "qc_rules": {st: (QR.payload(st) | {"mode": "rules", "means": (QR.mean_config(st, _live(data, key), hidden) or {}).get("means", {})}
+                      if QR.uses_rules(QR.load(st)) else QR.mean_payload(st, _live(data, key), hidden))
+                     for st, key, hidden in (("hs_metrics", "hs", ()), ("vcf_qc", "vcf", C.vcf_hidden_keys(data["vcf"])))},
+        "hs_status_override": data["hs_status_override"], "vcf_status_override": data["vcf_status_override"],
     }
     return out
 
@@ -391,13 +405,13 @@ def _generate(run: models.Run, d: models.ConsolidatedDraft):
     ordered = C.ordered_samples(al["samples"], data["sample_info"])
     fp_analysis = data.get("fastp_analysis") or "exome"
     fp_cfg = FT.load(fp_analysis)
-    hs_cfg, vcf_cfg = QR.load("hs_metrics"), QR.load("vcf_qc")
+    hs_cfg, vcf_cfg = _hs_cfg(data), _vcf_cfg(data)
     fastp_status = {s["sample_id"]: _fastp_eval(fp_cfg, data, s["sample_id"])
                    for s in ordered}
     fastp_reason = {s["sample_id"]: FT.explain(fp_cfg, (data["fastp"].get(s["sample_id"]) or {}).get("after") or {},
                                                 fastp_status.get(s["sample_id"]))
                    for s in ordered}
-    hs_qc = {s["sample_id"]: QR.evaluate(hs_cfg, data["hs"].get(s["sample_id"])) for s in ordered}
+    hs_qc = {s["sample_id"]: _hs_eval(hs_cfg, data, s["sample_id"]) for s in ordered}
     vcf_qc = {s["sample_id"]: _vcf_eval(vcf_cfg, data, s["sample_id"]) for s in ordered}
     xlsx, preview, _ = C.build_workbook(
         d.standard_al_path, ordered, data["sample_info"], data["fastp"], data["hs"], data["tat"],
@@ -877,13 +891,34 @@ def _match_vcf_files(data: dict, samples: list[dict]):
             data["vcf"].setdefault(sid, {}).update(over)
 
 
-def _vcf_eval(cfg, data: dict, sid):
-    """The VCF QC verdict of one sample. Rules on columns that are hidden (xlsx-only data has no ALT variants /
-    VCF size / BAM size) are not applied, so they cannot mark every sample Incomplete."""
+def _live(data: dict, key: str) -> dict:
+    """The stage's values for the samples still in the run (the column means are taken over these)."""
+    return {sid: v for sid, v in data[key].items() if sid not in data["removed"]}
+
+
+def _hs_cfg(data: dict):
+    """BAM QC - HS metrics: the rules saved in "Configure criteria", or the column means of the current data
+    (chosen there, and the default until rules are saved); None while there is no data."""
+    return QR.active("hs_metrics", _live(data, "hs"))
+
+
+def _vcf_cfg(data: dict):
+    """VCF QC: the saved rules or the column means. Columns that are hidden (xlsx-only data has no ALT
+    variants / VCF size / BAM size) are not judged, so they cannot mark every sample Incomplete."""
     hidden = C.vcf_hidden_keys(data["vcf"])
-    if cfg and hidden:
+    cfg = QR.active("vcf_qc", _live(data, "vcf"), hidden)
+    if QR.uses_rules(cfg) and hidden:
         cfg = {**cfg, "rules": [r for r in cfg["rules"] if r.get("metric") not in hidden]}
-    return QR.evaluate(cfg, data["vcf"].get(sid))
+    return cfg
+
+
+def _hs_eval(cfg, data: dict, sid):
+    return QR.evaluate(cfg, data["hs"].get(sid), (data["hs_status_override"] or {}).get(sid))
+
+
+def _vcf_eval(cfg, data: dict, sid):
+    """The VCF QC verdict of one sample: below the column mean in any metric = Fail, unless set by hand."""
+    return QR.evaluate(cfg, data["vcf"].get(sid), (data["vcf_status_override"] or {}).get(sid))
 
 
 @router.post("/stages/vcf/upload")
@@ -1019,6 +1054,7 @@ def clear_vcf(run_number: str, name: Optional[str] = None, db: Session = Depends
         data["vcf_files"].pop(name, None)
     else:
         data["vcf_files"] = {}
+        data["vcf_status_override"] = {}
     _match_vcf_files(data, _samples(d)["samples"])
     _save(db, d, data, user)
     return _state(run, d)
@@ -1033,7 +1069,7 @@ def download_vcf(run_number: str, db: Session = Depends(get_db), user: models.Us
     if not data["vcf"]:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "No VCF summary has been matched to a sample yet")
     ordered = C.ordered_samples(al["samples"], data["sample_info"])
-    vcf_cfg = QR.load("vcf_qc")
+    vcf_cfg = _vcf_cfg(data)
     vcf_qc = {s["sample_id"]: _vcf_eval(vcf_cfg, data, s["sample_id"]) for s in ordered}
     xlsx, _, _ = C.build_workbook(
         d.standard_al_path, ordered, data["sample_info"], data["fastp"], data["hs"], data["tat"],
@@ -1067,6 +1103,37 @@ def save_fastp_status(run_number: str, body: FastpStatusRows, db: Session = Depe
             data["fastp_status_override"][sid] = val
         else:
             data["fastp_status_override"].pop(sid, None)
+    _save(db, d, data, user)
+    return _state(run, d)
+
+
+class QcStatusRows(BaseModel):
+    rows: List[dict]  # {sample_id, status: "pass" | "fail"; empty = back to the automatic (mean-based) status}
+
+
+@router.put("/stages/{stage}/qc-status")
+def save_qc_status(run_number: str, stage: str, body: QcStatusRows, db: Session = Depends(get_db),
+                   user: models.User = Depends(primary)):
+    """BAM QC - HS metrics / VCF QC: a Status chosen by hand. Kept apart from the values, so uploads and edits
+    (which recalculate the means and the automatic statuses) never reset it; empty goes back to automatic."""
+    key = {"hs_metrics": "hs_status_override", "vcf_qc": "vcf_status_override"}.get(stage)
+    if not key:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Unknown stage")
+    run = _run(db, run_number)
+    _editable(run)
+    d = _draft(db, run)
+    data = _data(d)
+    ids = {s["sample_id"] for s in _samples(d)["samples"]}
+    for row in body.rows:
+        sid, val = row.get("sample_id"), str(row.get("status") or "").strip().lower()
+        if sid not in ids:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, f"Unknown sample '{sid}'")
+        if val and val not in ("pass", "fail"):
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, f"Unknown status '{val}'")
+        if val:
+            data[key][sid] = val
+        else:
+            data[key].pop(sid, None)
     _save(db, d, data, user)
     return _state(run, d)
 
@@ -1283,6 +1350,7 @@ def clear_stage(run_number: str, stage: str, db: Session = Depends(get_db), user
         data["status_override"] = {}
     if stage == "hs_metrics":
         data["hs_files"] = []
+        data["hs_status_override"] = {}
     _invalidate(data, stage)
     _save(db, d, data, user)
     return _state(run, d)
@@ -1421,13 +1489,13 @@ def _partial_workbook(run: models.Run, d: models.ConsolidatedDraft, sheets: list
     ordered = C.ordered_samples(al["samples"], data["sample_info"])
     fp_analysis = data.get("fastp_analysis") or "exome"
     fp_cfg = FT.load(fp_analysis)
-    hs_cfg, vcf_cfg = QR.load("hs_metrics"), QR.load("vcf_qc")
+    hs_cfg, vcf_cfg = _hs_cfg(data), _vcf_cfg(data)
     fastp_status = {s["sample_id"]: _fastp_eval(fp_cfg, data, s["sample_id"])
                    for s in ordered}
     fastp_reason = {s["sample_id"]: FT.explain(fp_cfg, (data["fastp"].get(s["sample_id"]) or {}).get("after") or {},
                                                 fastp_status.get(s["sample_id"]))
                    for s in ordered}
-    hs_qc = {s["sample_id"]: QR.evaluate(hs_cfg, data["hs"].get(s["sample_id"])) for s in ordered}
+    hs_qc = {s["sample_id"]: _hs_eval(hs_cfg, data, s["sample_id"]) for s in ordered}
     vcf_qc = {s["sample_id"]: _vcf_eval(vcf_cfg, data, s["sample_id"]) for s in ordered}
     xlsx, _, _ = C.build_workbook(
         d.standard_al_path, ordered, data["sample_info"], data["fastp"], data["hs"], data["tat"],
@@ -1489,7 +1557,7 @@ def _checklist_statuses(d: models.ConsolidatedDraft) -> dict:
     al, data = _samples(d), _data(d)
     ordered = C.ordered_samples(al["samples"], data["sample_info"])
     fp_cfg = FT.load(data.get("fastp_analysis") or "exome")
-    hs_cfg, vcf_cfg = QR.load("hs_metrics"), QR.load("vcf_qc")
+    hs_cfg, vcf_cfg = _hs_cfg(data), _vcf_cfg(data)
     out = {}
     for s in ordered:
         sid = s["sample_id"]
@@ -1500,7 +1568,7 @@ def _checklist_statuses(d: models.ConsolidatedDraft) -> dict:
         v = data["sample_info"].get(sid) or {}
         out[sid] = C.checklist_status(
             _fastp_eval(fp_cfg, data, sid),
-            QR.evaluate(hs_cfg, data["hs"].get(sid)), bool(hs_cfg), bool(data["hs"].get(sid)),
+            _hs_eval(hs_cfg, data, sid), bool(hs_cfg), bool(data["hs"].get(sid)),
             (data["hs_notes"].get(sid) or {}).get("status"), _vcf_eval(vcf_cfg, data, sid), bool(vcf_cfg),
             bool(data["vcf"].get(sid)), v.get("gender_trf"), v.get("gender_igv"))
     return out
@@ -1874,12 +1942,19 @@ def _keep_imported_statuses(data: dict, samples: list[dict], got: dict) -> list[
     Checklist) is kept as the builder's hand-set status; otherwise the recalculated status would silently
     replace it when the workbook is generated again. Returns notes for statuses that recalculate differently."""
     notes = []
-    hs_cfg, vcf_cfg = QR.load("hs_metrics"), QR.load("vcf_qc")
+    hs_cfg, vcf_cfg = _hs_cfg(data), _vcf_cfg(data)
     for sid, v in got["hs_status"].items():
-        qc = QR.evaluate(hs_cfg, data["hs"].get(sid)) if hs_cfg else None
+        qc = QR.evaluate(hs_cfg, data["hs"].get(sid)) if hs_cfg else None  # the automatic status
         cur = data["hs_notes"].setdefault(sid, {})
-        if qc and str(qc.get("label") or "").strip().lower() == v.strip().lower():
-            cur.pop("status", None)  # the file shows the calculated status: nothing set by hand
+        want = v.strip().lower()
+        if qc and want in ("pass", "fail"):
+            cur.pop("status", None)
+            if want == qc["key"]:
+                data["hs_status_override"].pop(sid, None)  # the file shows the calculated status
+            else:
+                data["hs_status_override"][sid] = want  # differs from the calculated one: set by hand
+        elif qc and want == str(qc.get("label") or "").strip().lower():
+            cur.pop("status", None)
         else:
             cur["status"] = v[:200]
     fp_cfg = FT.load(data.get("fastp_analysis") or "exome")
@@ -1891,7 +1966,7 @@ def _keep_imported_statuses(data: dict, samples: list[dict], got: dict) -> list[
         info = data["sample_info"].get(sid) or {}
         computed = C.checklist_status(
             _fastp_eval(fp_cfg, data, sid),
-            QR.evaluate(hs_cfg, data["hs"].get(sid)), bool(hs_cfg), bool(data["hs"].get(sid)),
+            _hs_eval(hs_cfg, data, sid), bool(hs_cfg), bool(data["hs"].get(sid)),
             (data["hs_notes"].get(sid) or {}).get("status"), _vcf_eval(vcf_cfg, data, sid),
             bool(vcf_cfg), bool(data["vcf"].get(sid)), info.get("gender_trf"), info.get("gender_igv"))
         manual = v.strip().upper()
