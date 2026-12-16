@@ -6,6 +6,7 @@ tags stripped line by line; "total reads" / "Q30 bases" first match = BEFORE, la
 "mean length before/after filtering" first/last; total data = reads(M) x read length / 1000 GB.
 """
 import re
+from decimal import Decimal
 
 ANALYSIS = "exome"
 LABEL = "Exome"
@@ -55,6 +56,18 @@ def _read_length(value):
     return f"{m.group(1)}{m.group(2) or 'bp'}"
 
 
+def _reads_m(value: str) -> str:
+    """fastp prints a bare count for small reads ("86"), "12.9 K", "82.38 M" or "1.2 G".
+    Normalise to the "<millions with 6 decimals> M" form the rest of the app expects
+    (a bare number is a raw read count, NOT millions — e.g. an NTC with 86 reads)."""
+    m = re.fullmatch(r"([0-9]*\.?[0-9]+)\s*([KkMmGg]?)", value.strip().replace(",", ""))
+    if not m:
+        raise ScriptError(f"Cannot understand reads value: {value!r}")
+    scale = {"": Decimal(1) / Decimal(10**6), "K": Decimal(1) / Decimal(10**3), "M": Decimal(1), "G": Decimal(10**3)}
+    millions = Decimal(m.group(1)) * scale[m.group(2).upper()]
+    return f"{millions.quantize(Decimal('0.000001'))} M"
+
+
 def _gb(reads: str, length: str) -> str:
     m = re.fullmatch(r"([0-9]*\.?[0-9]+)([KkMmGg]?)", reads.strip().replace(",", "").replace(" ", ""))
     if not m:
@@ -76,6 +89,7 @@ def process(raw: bytes) -> dict:
         len_a = _extract_value(lines, "mean length after filtering", "last")
     except ScriptError:
         raise ScriptError("Required Fastp metrics not found — is this a fastp HTML report?")
+    reads_b, reads_a = _reads_m(reads_b), _reads_m(reads_a)
     len_b, len_a = _read_length(len_b), _read_length(len_a)
     q_b, q_a = _q30(lines, "first"), _q30(lines, "last")
     return {

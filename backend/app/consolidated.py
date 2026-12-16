@@ -458,9 +458,19 @@ SNAPSHOT_COLS = {"_sry": "srysnapshot", "_amely": "amelysnapshot"}  # returned w
 
 
 def _gen_keys(gen_id) -> set[str]:
-    """Ways a Gen_ID may be written: in full (GEN_T_2.0.spik_7282AF) or its last part (7282AF)."""
+    """Ways a Gen_ID may be written: in full (GEN_T_2.0.spik_7282AF) or any trailing part after an
+    underscore that holds a digit (7282AF; 7044_A for GEN_T_2.0.spik_7044_A; 006 for GEN_NTC_006).
+    Parts without a digit ("A", "A_A" — repeat suffixes) are never keys."""
     g = str(gen_id or "").strip().lower()
-    return {g, g.rsplit("_", 1)[-1]} if g else set()
+    if not g:
+        return set()
+    parts = g.split("_")
+    keys = {g}
+    for i in range(1, len(parts)):
+        tail = "_".join(parts[i:])
+        if re.search(r"\d", tail):
+            keys.add(tail)
+    return keys
 
 
 def parse_sample_info_upload(path: str, filename: str, samples: list[dict], only: list[str] | None = None,
