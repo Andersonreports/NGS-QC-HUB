@@ -345,6 +345,7 @@ export const api = {
     rematchVcf(run) { return request(`${this.base(run)}/stages/vcf/rematch`, { method: "POST" }); },
     clearVcf(run, name) { return request(`${this.base(run)}/stages/vcf/files${name ? `?name=${encodeURIComponent(name)}` : ""}`, { method: "DELETE" }); },
     saveFastpReview(run, rows) { return request(`${this.base(run)}/stages/fastp/review`, { method: "PUT", json: { rows } }); },
+    saveFastpStatus(run, rows) { return request(`${this.base(run)}/stages/fastp/status`, { method: "PUT", json: { rows } }); },
     processFastpHtml(run, analysis, reprocess = false) {
       return request(`${this.base(run)}/stages/fastp/html/process`, { method: "POST", json: { analysis, reprocess } });
     },

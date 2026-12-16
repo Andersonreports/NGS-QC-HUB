@@ -120,6 +120,7 @@ def _data(d: models.ConsolidatedDraft) -> dict:
     data.setdefault("hs_files", [])
     data.setdefault("hs_notes", {})  # {sample_id: {status, review}} typed by hand in the HS Metrics table
     data.setdefault("only_processed", False)  # Fastp finished partially: later stages / submit cover only samples with Fastp data
+    data.setdefault("fastp_status_override", {})  # {sample_id: "pass" | "fail"} Fastp Status flipped by hand
     data.setdefault("fastp_review", {})  # {sample_id: review text} — survives re-uploads
     data.setdefault("fastp_html", {})  # {file name: {sha, size, status, sample_id, genid, values, ...}}
     data.setdefault("vcf", {})  # {sample_id: {total_records, alt_variants, merged_vcf_mb, deduped_bam_gb}} — optional stage
@@ -222,6 +223,27 @@ _HS_COL = {"PCT_TARGET_BASES_1X": "1X", "PCT_TARGET_BASES_20X": "20X"}
 _OP_SIGN = {"gt": ">", "gte": "≥", "lt": "<", "lte": "≤", "eq": "=", "neq": "≠"}
 
 
+def _fastp_eval(fp_cfg, data: dict, sid: str):
+    """The Fastp status of a sample from the thresholds; "pass" / "fail" chosen by hand (Edit mode)
+    flips it to the configured passing / failing tier."""
+    after = (data["fastp"].get(sid) or {}).get("after") or {}
+    auto = FT.evaluate(fp_cfg, after) if fp_cfg else None
+    want = (data.get("fastp_status_override") or {}).get(sid)
+    tiers = (fp_cfg or {}).get("tiers", [])
+    if want not in ("pass", "fail") or not tiers:
+        return auto
+    ok = want == "pass"
+    if auto and auto.get("pass") is ok:
+        t = next(t for t in tiers if t["key"] == auto["key"])
+    else:  # fail: the first failing tier; pass: the last (least good) passing tier
+        group = [t for t in tiers if t["pass"] is ok]
+        if not group:
+            return auto
+        t = group[-1] if ok else group[0]
+    return {"key": t["key"], "label": t["label"], "color": t["color"], "pass": t["pass"],
+            "details": (auto or {}).get("details", {}), "manual": True}
+
+
 def _checklist_failed_cells(ordered: list[dict], data: dict, fp_cfg, hs_cfg) -> dict:
     """{sample_id: {Checklist column: why}} for metrics that failed their QC rule and have a Checklist
     column (Fastp: Q30, total data; HS metrics: 1X, 20X). A Status typed by hand in the HS table wins
@@ -231,7 +253,9 @@ def _checklist_failed_cells(ordered: list[dict], data: dict, fp_cfg, hs_cfg) -> 
     for s in ordered:
         sid, cells = s["sample_id"], {}
         after = (data["fastp"].get(sid) or {}).get("after") or {}
-        res = FT.evaluate(fp_cfg, after) if fp_cfg else None
+        res = _fastp_eval(fp_cfg, data, sid) if fp_cfg else None
+        if res and res.get("manual"):
+            res = None  # a Status chosen by hand wins: no per-metric marks
         for p in (fp_cfg or {}).get("parameters", []) if res else []:
             t = tiers.get(res["details"].get(p["key"]))
             col = _FASTP_COL.get(p["key"])
@@ -301,9 +325,9 @@ def _state(run: models.Run, d: models.ConsolidatedDraft) -> dict:
             "gen_id": data["sample_info"].get(s["sample_id"], {}).get("gen_id"),
             **{part: {f: (data["fastp"].get(s["sample_id"], {}).get(part) or {}).get(f) for f in C.FASTP_PARTS}
                for part in ("before", "after")},
-            "status": FT.evaluate(fp_cfg, data["fastp"].get(s["sample_id"], {}).get("after") or {}),
+            "status": _fastp_eval(fp_cfg, data, s["sample_id"]),
             "reason": FT.explain(fp_cfg, data["fastp"].get(s["sample_id"], {}).get("after") or {},
-                                 FT.evaluate(fp_cfg, data["fastp"].get(s["sample_id"], {}).get("after") or {})),
+                                 _fastp_eval(fp_cfg, data, s["sample_id"])),
             "review": _review_text(data["fastp_review"].get(s["sample_id"])),
         } for s in ordered],
         "checklist_columns": ["S.No", "Anderson_ID", "Sample_Name", "Test", "TAT", "Gen_ID", "Gender_TRF", "Gender_IGV",
@@ -368,7 +392,7 @@ def _generate(run: models.Run, d: models.ConsolidatedDraft):
     fp_analysis = data.get("fastp_analysis") or "exome"
     fp_cfg = FT.load(fp_analysis)
     hs_cfg, vcf_cfg = QR.load("hs_metrics"), QR.load("vcf_qc")
-    fastp_status = {s["sample_id"]: FT.evaluate(fp_cfg, (data["fastp"].get(s["sample_id"]) or {}).get("after") or {})
+    fastp_status = {s["sample_id"]: _fastp_eval(fp_cfg, data, s["sample_id"])
                    for s in ordered}
     fastp_reason = {s["sample_id"]: FT.explain(fp_cfg, (data["fastp"].get(s["sample_id"]) or {}).get("after") or {},
                                                 fastp_status.get(s["sample_id"]))
@@ -1020,6 +1044,33 @@ def download_vcf(run_number: str, db: Session = Depends(get_db), user: models.Us
                     headers={"Content-Disposition": f'attachment; filename="{run.run_number}_VCF_QC.xlsx"'})
 
 
+class FastpStatusRows(BaseModel):
+    rows: List[dict]  # {sample_id, status: "pass" | "fail"; empty = back to the thresholds}
+
+
+@router.put("/stages/fastp/status")
+def save_fastp_status(run_number: str, body: FastpStatusRows, db: Session = Depends(get_db),
+                      user: models.User = Depends(primary)):
+    """A Fastp Status chosen by hand; kept apart from the values so re-uploads never reset it."""
+    run = _run(db, run_number)
+    _editable(run)
+    d = _draft(db, run)
+    data = _data(d)
+    ids = {s["sample_id"] for s in _samples(d)["samples"]}
+    for row in body.rows:
+        sid, val = row.get("sample_id"), str(row.get("status") or "").strip()
+        if sid not in ids:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, f"Unknown sample '{sid}'")
+        if val and val not in ("pass", "fail"):
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, f"Unknown status '{val}'")
+        if val:
+            data["fastp_status_override"][sid] = val
+        else:
+            data["fastp_status_override"].pop(sid, None)
+    _save(db, d, data, user)
+    return _state(run, d)
+
+
 class FastpReviewRows(BaseModel):
     rows: List[dict]  # {sample_id, review: free text; empty = pending review}
 
@@ -1223,6 +1274,7 @@ def clear_stage(run_number: str, stage: str, db: Session = Depends(get_db), user
     data[key] = {}
     if stage == "fastp":
         data["fastp_review"] = {}
+        data["fastp_status_override"] = {}
     if stage == "fastp":  # the HTML files stay; they simply go back to "waiting to be processed"
         for m in data["fastp_html"].values():
             m.update(status="uploaded", sample_id=None, message=None, values=None)
@@ -1370,7 +1422,7 @@ def _partial_workbook(run: models.Run, d: models.ConsolidatedDraft, sheets: list
     fp_analysis = data.get("fastp_analysis") or "exome"
     fp_cfg = FT.load(fp_analysis)
     hs_cfg, vcf_cfg = QR.load("hs_metrics"), QR.load("vcf_qc")
-    fastp_status = {s["sample_id"]: FT.evaluate(fp_cfg, (data["fastp"].get(s["sample_id"]) or {}).get("after") or {})
+    fastp_status = {s["sample_id"]: _fastp_eval(fp_cfg, data, s["sample_id"])
                    for s in ordered}
     fastp_reason = {s["sample_id"]: FT.explain(fp_cfg, (data["fastp"].get(s["sample_id"]) or {}).get("after") or {},
                                                 fastp_status.get(s["sample_id"]))
@@ -1447,7 +1499,7 @@ def _checklist_statuses(d: models.ConsolidatedDraft) -> dict:
             continue
         v = data["sample_info"].get(sid) or {}
         out[sid] = C.checklist_status(
-            FT.evaluate(fp_cfg, (data["fastp"].get(sid) or {}).get("after") or {}),
+            _fastp_eval(fp_cfg, data, sid),
             QR.evaluate(hs_cfg, data["hs"].get(sid)), bool(hs_cfg), bool(data["hs"].get(sid)),
             (data["hs_notes"].get(sid) or {}).get("status"), _vcf_eval(vcf_cfg, data, sid), bool(vcf_cfg),
             bool(data["vcf"].get(sid)), v.get("gender_trf"), v.get("gender_igv"))
@@ -1838,7 +1890,7 @@ def _keep_imported_statuses(data: dict, samples: list[dict], got: dict) -> list[
             continue
         info = data["sample_info"].get(sid) or {}
         computed = C.checklist_status(
-            FT.evaluate(fp_cfg, (data["fastp"].get(sid) or {}).get("after") or {}),
+            _fastp_eval(fp_cfg, data, sid),
             QR.evaluate(hs_cfg, data["hs"].get(sid)), bool(hs_cfg), bool(data["hs"].get(sid)),
             (data["hs_notes"].get(sid) or {}).get("status"), _vcf_eval(vcf_cfg, data, sid),
             bool(vcf_cfg), bool(data["vcf"].get(sid)), info.get("gender_trf"), info.get("gender_igv"))

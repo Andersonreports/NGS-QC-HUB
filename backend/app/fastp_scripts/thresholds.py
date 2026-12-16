@@ -163,6 +163,8 @@ def explain(config: dict | None, after: dict, res: dict | None) -> str:
     e.g. "Read Length 100 bp (Unusable); Q30 78 % (Unusable)". Empty when it did not fail."""
     if not config or not res or res.get("pass") is not False:
         return ""
+    if res.get("manual"):
+        return "Status set by hand"
     tiers = {t["key"]: t for t in config["tiers"]}
     parts = []
     for p in config["parameters"]:

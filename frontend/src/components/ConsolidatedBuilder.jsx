@@ -1834,7 +1834,25 @@ Save and move to the next stage anyway? You can come back to add the remaining H
     { id: "n", head: "#", side: "left", cls: () => "text-slate-400", cell: (row, i) => i + 1 },
     { id: "sample_id", head: "Sample_ID", side: "left", cls: () => "font-mono text-xs whitespace-nowrap", cell: (row) => row.sample_id },
     { id: "gen_id", head: "Gen_ID", side: "left", cls: () => "font-mono text-xs whitespace-nowrap", cell: (row) => row.gen_id },
-    { id: "status", head: "Status", side: "right", cls: () => "whitespace-nowrap", cell: (row) => <StatusChip status={row.status} config={state.fastp_thresholds?.config} /> },
+    { id: "status", head: "Status", side: "right", cls: () => "whitespace-nowrap", cell: (row) => {
+      // After clicking Edit, a status can be flipped Pass <-> Fail by hand; "Auto" goes back to the thresholds.
+      if (locked || !row.status) return <StatusChip status={row.status} config={state.fastp_thresholds?.config} />;
+      const pick = (v) => ctl.run("status", async () => setState(await api.consolidated.saveFastpStatus(runNumber, [{ sample_id: row.sample_id, status: v }])));
+      const st = row.status;
+      return (
+        <span className="inline-flex items-center gap-1.5">
+          <select value={st.manual ? (st.pass ? "pass" : "fail") : ""} aria-label={`Status of ${row.sample_id}`}
+            title={st.manual ? "Set by hand — choose Auto to use the thresholds" : "Change the status by hand"}
+            onChange={(e) => pick(e.target.value)}
+            className={`cursor-pointer rounded-full border-0 px-2.5 py-0.5 text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-brand-200 ${CHIP[st.color] || CHIP.grey}`}>
+            <option value="">{st.manual ? "Auto (thresholds)" : st.label}</option>
+            <option value="pass">Pass</option>
+            <option value="fail">Fail</option>
+          </select>
+          {st.manual && <span title="Set by hand"><Icon name="notepadPen" size={12} className="text-violet-600" /></span>}
+        </span>
+      );
+    } },
     { id: "reason", head: "Reason", side: "right",
       cls: (row) => `text-xs min-w-[14rem] max-w-[22rem] whitespace-normal ${row.reason ? "font-semibold text-red-700" : "text-slate-300"}`,
       title: (row) => row.reason || "", cell: (row) => row.reason || "—" },
@@ -2312,7 +2330,6 @@ function ChecklistStage({ state, setState, runNumber, continueRef }) {
                       ) : /^gender_/i.test(cols[i]) ? <GenderChip value={v} />
                         : /^test$/i.test(cols[i]) && v ? <TestTag short value={String(v).trim()} />
                         : v === null || v === undefined ? "" : String(v)}
-                      {/^gender_igv$/i.test(cols[i]) && <SnapshotNames snap={state.gender_snapshots?.[r.sample_id]} />}
                     </td>
                   );
                 })}
