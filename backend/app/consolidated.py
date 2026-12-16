@@ -63,13 +63,47 @@ SHEET_NAMES = ["Standard AL", "Sample-Info", "Fastp", "BAM QC - HS metrics", "VC
 
 # VCF QC: one "<Gen_ID>_variant_summary_averages.txt" per sample, lines of "Label : value".
 # (label as written in the file, key, header in the workbook, integer?)
-VCF_FIELDS = [
+VCF_CORE_FIELDS = [  # what a .txt summary / combined .tsv/.csv table must carry
     ("Avg total records per VCF", "total_records", "Total records per VCF", True),
     ("Avg ALT variants per VCF", "alt_variants", "ALT variants per VCF", True),
     ("Avg merged VCF size (MB)", "merged_vcf_mb", "Merged VCF size (MB)", False),
     ("Avg deduped BAM size (GB)", "deduped_bam_gb", "Deduped BAM size (GB)", False),
 ]
+# Extra columns of the per-run "total records summary" .xlsx (its "Total variant count" is total_records above).
+# (header as written in the xlsx, key, header in the workbook, integer?)
+VCF_XLSX_FIELDS = [
+    ("On-target", "on_target", "On-target variants", True),
+    ("Off-target", "off_target", "Off-target variants", True),
+    ("% on-target", "pct_on_target", "% on-target variants", False),
+    ("Total Reads (After fastp) (M)", "reads_m", "Total reads after fastp (M)", False),
+    ("Total Data generated After fastp (GB)", "data_gb", "Total data after fastp (GB)", False),
+    ("Mean DP on-target (X)", "mean_dp_on", "Mean DP on-target (X)", False),
+    ("Mean DP off-target (X)", "mean_dp_off", "Mean DP off-target (X)", False),
+    ("Mean DP on-target ALT variants (X)", "mean_dp_on_alt", "Mean DP on-target ALT variants (X)", False),
+    ("Mean DP off-target ALT variants (X)", "mean_dp_off_alt", "Mean DP off-target ALT variants (X)", False),
+    ("Mean target coverage (X)", "mean_cov", "Mean target coverage (X)", False),
+    ("% target bases >=10X", "pct_10x", "% target bases ≥10X", False),
+    ("% target bases >=20X", "pct_20x", "% target bases ≥20X", False),
+    ("% target bases >=30X", "pct_30x", "% target bases ≥30X", False),
+    ("% target bases >=50X", "pct_50x", "% target bases ≥50X", False),
+    ("% off-bait bases", "pct_off_bait", "% off-bait bases", False),
+]
+VCF_FIELDS = VCF_CORE_FIELDS + VCF_XLSX_FIELDS  # every value the VCF QC stage can hold
 VCF_KEYS = [f[1] for f in VCF_FIELDS]
+VCF_FILE_ONLY_KEYS = ("alt_variants", "merged_vcf_mb", "deduped_bam_gb")  # only .txt / .tsv / .csv uploads carry these
+
+
+def vcf_fields_shown(vcf: dict | None) -> list:
+    """VCF_FIELDS minus the file-only columns when data exists but none of it (e.g. only the .xlsx) has them."""
+    if not vcf or any(v.get(k) is not None for v in vcf.values() for k in VCF_FILE_ONLY_KEYS):
+        return VCF_FIELDS
+    return [f for f in VCF_FIELDS if f[1] not in VCF_FILE_ONLY_KEYS]
+
+
+def vcf_hidden_keys(vcf: dict | None) -> set:
+    """Keys of the columns vcf_fields_shown leaves out; rules on them are not applied."""
+    shown = {f[1] for f in vcf_fields_shown(vcf)}
+    return {k for k in VCF_KEYS if k not in shown}
 RE_VCF_SUFFIX = re.compile(r"(_?variant_summary_averages)?$", re.IGNORECASE)
 
 
@@ -143,7 +177,7 @@ def parse_vcf_summary(text: str) -> dict:
             found[re.sub(r"\s+", " ", label).strip().lower()] = val.strip()
     out: dict = {}
     bad = []
-    for label, key, _, is_int in VCF_FIELDS:
+    for label, key, _, is_int in VCF_CORE_FIELDS:
         raw = found.get(label.lower())
         try:
             num = float(raw)
@@ -190,7 +224,7 @@ def parse_vcf_table(text: str, delimiter: str) -> tuple[list[dict], list[str]]:
     keys = [_name_key(c) for c in rows[0]]
     sample_col = next((keys.index(k) for k in VCF_TABLE_SAMPLE if k in keys), None)
     cols, missing = {}, []
-    for field, header, _, _ in ((f[1], f[0], f[2], f[3]) for f in VCF_FIELDS):
+    for field, header, _, _ in ((f[1], f[0], f[2], f[3]) for f in VCF_CORE_FIELDS):
         hit = next(((keys.index(h), div) for h, div in VCF_TABLE_COLUMNS[field] if h in keys), None)
         if hit is None:
             missing.append(header)
@@ -227,6 +261,90 @@ def parse_vcf_table(text: str, delimiter: str) -> tuple[list[dict], list[str]]:
         out.append(entry)
     if not out:
         raise StageError("This table has no sample rows.")
+    return out, notes
+
+
+# The per-run "<Run>_total_records_summary.xlsx": one sheet, one row per sample, the sample id in the
+# first column (its header is the run name), then "Total variant count", On-target, ... (VCF_XLSX_FIELDS).
+def _xl_key(value) -> str:
+    """Like _name_key but keeps '%', so '% on-target' and 'On-target' stay different columns."""
+    return re.sub(r"[^a-z0-9%]", "", str(value).lower())
+
+
+RE_XL_NUMBER = re.compile(r"^\s*(-?\d[\d,]*\.?\d*(?:e[-+]?\d+)?|-?\.\d+)\s*[A-Za-z%]*\s*$", re.IGNORECASE)  # "91.3 M", "12.69 GB"
+VCF_XLSX_COLUMNS = {"total_records": ["totalvariantcount", "totalrecordspervcf", "avgtotalrecordspervcf", "totalrecords"]}
+for _h, _k, _label, _ in VCF_XLSX_FIELDS:
+    VCF_XLSX_COLUMNS[_k] = [_xl_key(_h), _xl_key(_label)]
+VCF_XLSX_FLOAT_DIGITS = 6
+
+
+def parse_vcf_xlsx(raw: bytes) -> tuple[list[dict], list[str]]:
+    """Parses a total-records-summary workbook (first sheet). Returns ([{sample, genid, values} | {sample, genid, error}], notes).
+    Off-target and % on-target are recomputed from Total variant count and On-target (the sheet holds them
+    as formulas that may have no stored result). Negative controls (NTC) are skipped.
+    Raises StageError when the file is unreadable or has no recognisable value column."""
+    try:
+        wb = openpyxl.load_workbook(io.BytesIO(raw), data_only=True, read_only=True)
+    except Exception:
+        raise StageError("This file could not be read as an Excel workbook.")
+    try:
+        rows = [list(r) for r in wb.worksheets[0].iter_rows(values_only=True)] if wb.worksheets else []
+    finally:
+        wb.close()
+    rows = [r for r in rows if any(c is not None and str(c).strip() for c in r)]
+    if not rows:
+        raise StageError("This workbook is empty.")
+    keys = [_xl_key(c) if c is not None else "" for c in rows[0]]
+    sample_col = next((keys.index(k) for k in ("sample", "sampleid", "samplename", "genid") if k in keys), 0)
+    cols = {}
+    for field, aliases in VCF_XLSX_COLUMNS.items():
+        hit = next((keys.index(a) for a in aliases if a in keys and keys.index(a) != sample_col), None)
+        if hit is not None:
+            cols[field] = hit
+    if not cols:
+        raise StageError("No VCF value columns found. Expected a header row with 'Total variant count', 'On-target', ... "
+                         "and the sample in the first column.")
+    is_int = {f[1]: f[3] for f in VCF_FIELDS}
+    out, notes = [], []
+    for r in rows[1:]:
+        sample = _clean(r[sample_col]) if sample_col < len(r) else None
+        if not sample:
+            continue
+        if re.search(r"(^|[_\-.\s])ntc([_\-.\s\d]|$)", sample, re.IGNORECASE):
+            notes.append(f"{sample}: negative control skipped")
+            continue
+        entry = {"sample": sample, "genid": RE_VCF_ROW_SUFFIX.sub("", sample, count=1)}
+        vals, bad = {}, []
+        for field, j in cols.items():
+            cell = r[j] if j < len(r) else None
+            if cell is None or (isinstance(cell, str) and not cell.strip()):
+                continue  # a blank cell stays blank
+            if isinstance(cell, (int, float)) and not isinstance(cell, bool):
+                num = float(cell)
+            else:
+                m = RE_XL_NUMBER.match(str(cell))
+                num = float(m.group(1).replace(",", "")) if m else None
+            if num is None or num != num or num < 0 or num == float("inf"):
+                bad.append(f"{field} ('{cell}' is not a number)")
+                continue
+            vals[field] = int(round(num)) if is_int[field] else round(num, VCF_XLSX_FLOAT_DIGITS)
+        total, on = vals.get("total_records"), vals.get("on_target")
+        if total is not None and on is not None:
+            if on > total:
+                bad.append(f"on_target ({on}) is greater than total_records ({total})")
+            else:
+                vals["off_target"] = total - on
+                vals["pct_on_target"] = round(on / total * 100, 2) if total else 0.0
+        if bad:
+            entry["error"] = "Missing or invalid: " + "; ".join(bad)
+        elif not vals:
+            notes.append(f"{sample}: no values — skipped")
+            continue
+        else:
+            entry["values"] = vals
+        out.append(entry)
+    if not out:
+        raise StageError("This workbook has no sample rows.")
     return out, notes
 
 
@@ -911,7 +1029,7 @@ def parse_consolidated_workbook(path: str, samples: list[dict]) -> tuple[dict, l
                     for key, c in cols.items():
                         v = _num(r[c]) if c < len(r) else None
                         if isinstance(v, (int, float)):
-                            vals[key] = int(round(v)) if key in ints else round(float(v), 2)
+                            vals[key] = int(round(v)) if key in ints else round(float(v), 6)
                     if vals:
                         out["vcf"][sid] = vals
 
@@ -1156,7 +1274,8 @@ def build_workbook(standard_al_path: str, ordered: list[dict], info: dict, fastp
     # ---- VCF QC (one row per sample; samples without a summary file stay blank)
     t = tpl["Fastp"]
     ws = wb.create_sheet("VCF QC")
-    head = ["S.No", "Sample_ID", "Sample_Name", "Gen_ID"] + [f[2] for f in VCF_FIELDS] + ["Status"]
+    vf = vcf_fields_shown(vcf)
+    head = ["S.No", "Sample_ID", "Sample_Name", "Gen_ID"] + [f[2] for f in vf] + (["Status"] if vcf_rules else [])
     ws.cell(1, 1, f"{plat}Run-{label} VCF QC")
     _copy_style(t.cell(1, 1), ws.cell(1, 1))
     for c, h in enumerate(head, 1):
@@ -1166,7 +1285,7 @@ def build_workbook(standard_al_path: str, ordered: list[dict], info: dict, fastp
         sid = s["sample_id"]
         v = (vcf or {}).get(sid) or {}
         qc = (vcf_qc or {}).get(sid)
-        row = [i, sid, s["sample_name"], (info.get(sid) or {}).get("gen_id")] + [v.get(k) for k in VCF_KEYS] + [qc["label"] if qc else None]
+        row = [i, sid, s["sample_name"], (info.get(sid) or {}).get("gen_id")] + [v.get(f[1]) for f in vf] + ([qc["label"] if qc else None] if vcf_rules else [])
         for c, val in enumerate(row, 1):
             _copy_style(t.cell(4, min(c, 12)), ws.cell(2 + i, c, val), plain_fill=True)
 

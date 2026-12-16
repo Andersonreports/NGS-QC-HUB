@@ -21,6 +21,7 @@ from .tenancy import current_org
 _lock = threading.Lock()
 
 STAGES = ("hs_metrics", "vcf_qc")
+OPTIONAL_STAGES = ("vcf_qc",)  # may be saved with no rules at all: the stage then has no criteria and no status
 OPS = {
     "gt": "greater than (>)", "gte": "greater than or equal (≥)", "lt": "less than (<)", "lte": "less than or equal (≤)",
     "eq": "equal to (=)", "neq": "not equal to (≠)", "between": "between (inclusive)", "outside": "outside the range",
@@ -80,6 +81,8 @@ def validate_and_build(stage: str, submitted: dict) -> tuple[dict | None, list[s
             continue
         name = f"Rule {i}"
         metric, op = r.get("metric"), r.get("op")
+        if stage in OPTIONAL_STAGES and not metric and r.get("value") in (None, "") and r.get("value2") in (None, ""):
+            continue  # an untouched blank row
         if metric not in keys:
             errors.append(f"{name}: choose a metric")
             continue
@@ -110,10 +113,11 @@ def validate_and_build(stage: str, submitted: dict) -> tuple[dict | None, list[s
         seen.add(sig)
         rules.append({"id": str(r.get("id") or f"r{i}"), "metric": metric, "op": op, "value": a, "value2": b,
                       "enabled": bool(r.get("enabled", True))})
-    if not rules:
-        errors.append("Add at least one rule")
-    elif not any(r["enabled"] for r in rules):
-        errors.append("Enable at least one rule")
+    if stage not in OPTIONAL_STAGES:
+        if not rules:
+            errors.append("Add at least one rule")
+        elif not any(r["enabled"] for r in rules):
+            errors.append("Enable at least one rule")
     return (None if errors else {"combine": combine, "rules": rules}), errors
 
 
@@ -161,7 +165,7 @@ def load(stage: str) -> dict | None:
     saved = _read().get(stage)
     if saved:
         cfg, errs = validate_and_build(stage, saved.get("config", {}))
-        if cfg and not errs:
+        if cfg and not errs and any(r["enabled"] for r in cfg["rules"]):
             return cfg
     return None
 

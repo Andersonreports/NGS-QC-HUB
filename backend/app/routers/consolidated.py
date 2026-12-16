@@ -331,10 +331,10 @@ def _state(run: models.Run, d: models.ConsolidatedDraft) -> dict:
         "gender_snapshots": data["gender_snapshots"],
         "fastp_html": _html_summary(data),
         "vcf": [{"sample_id": s["sample_id"], "gen_id": data["sample_info"].get(s["sample_id"], {}).get("gen_id"),
-                 "present": s["sample_id"] in data["vcf"], "qc": QR.evaluate(vcf_cfg, data["vcf"].get(s["sample_id"])),
+                 "present": s["sample_id"] in data["vcf"], "qc": _vcf_eval(vcf_cfg, data, s["sample_id"]),
                  **{k: (data["vcf"].get(s["sample_id"]) or {}).get(k) for k in C.VCF_KEYS}}
                 for s in ordered],
-        "vcf_columns": [{"key": f[1], "label": f[2]} for f in C.VCF_FIELDS],
+        "vcf_columns": [{"key": f[1], "label": f[2]} for f in C.vcf_fields_shown(data["vcf"])],
         "vcf_files": [{k: m.get(k) for k in ("name", "size", "genid", "status", "sample_id", "message", "samples", "values", "uploaded_at", "uploaded_by")}
                       for m in sorted(data["vcf_files"].values(), key=lambda m: m["name"].lower())],
         "fastp_thresholds": {"analysis": fp_analysis, "config": fp_cfg},
@@ -374,7 +374,7 @@ def _generate(run: models.Run, d: models.ConsolidatedDraft):
                                                 fastp_status.get(s["sample_id"]))
                    for s in ordered}
     hs_qc = {s["sample_id"]: QR.evaluate(hs_cfg, data["hs"].get(s["sample_id"])) for s in ordered}
-    vcf_qc = {s["sample_id"]: QR.evaluate(vcf_cfg, data["vcf"].get(s["sample_id"])) for s in ordered}
+    vcf_qc = {s["sample_id"]: _vcf_eval(vcf_cfg, data, s["sample_id"]) for s in ordered}
     xlsx, preview, _ = C.build_workbook(
         d.standard_al_path, ordered, data["sample_info"], data["fastp"], data["hs"], data["tat"],
         al.get("run_label"), al.get("platform"), run.run_number,
@@ -821,7 +821,7 @@ def _match_vcf_files(data: dict, samples: list[dict]):
     One file per sample — when several match, the most recently uploaded wins."""
     sids = [s["sample_id"] for s in samples]
     gens = {data["sample_info"].get(sid, {}).get("gen_id"): sid for sid in sids if data["sample_info"].get(sid, {}).get("gen_id")}
-    latest: dict[str, dict] = {}
+    per_sid: dict[str, list[dict]] = {}  # sample -> its matched files, oldest first
     for m in sorted(data["vcf_files"].values(), key=lambda m: m["uploaded_at"]):
         if m["status"] == "error":
             continue
@@ -834,17 +834,32 @@ def _match_vcf_files(data: dict, samples: list[dict]):
                      message=f"Gen_ID {m['genid']} is not in this run's Sample Info yet" if m.get("row_genid")
                      else "File name has no Gen_ID or Sample_ID of this run")
             continue
-        if sid in latest:
-            latest[sid].update(status="superseded", message=f"Replaced by {m['name']}")
-        latest[sid] = m
+        per_sid.setdefault(sid, []).append(m)
         m.update(status="processed", sample_id=sid, message=None)
         if m.get("samples") not in (None, 1):
             m["message"] = f"Averages of {m['samples']} samples, not a single sample — check the file"
-    data["vcf"] = {sid: dict(m["values"]) for sid, m in latest.items()}
+    # Files of one sample add up key by key (a .txt and the total-records .xlsx hold different values);
+    # for a value both carry, the most recently uploaded wins. A file is "Replaced" once nothing of it is left.
+    data["vcf"] = {}
+    for sid, ms in per_sid.items():
+        data["vcf"][sid] = {}
+        for i, m in enumerate(ms):
+            data["vcf"][sid].update(m["values"])
+            if i < len(ms) - 1 and set(m["values"]) <= {k for n in ms[i + 1:] for k in n["values"]}:
+                m.update(status="superseded", message=f"Replaced by {ms[-1]['name']}")
     # Hand-typed values (the table's Edit mode) win over the file's and survive re-uploads / re-matching.
     for sid, over in data.setdefault("vcf_manual", {}).items():
         if sid in sids and over:
             data["vcf"].setdefault(sid, {}).update(over)
+
+
+def _vcf_eval(cfg, data: dict, sid):
+    """The VCF QC verdict of one sample. Rules on columns that are hidden (xlsx-only data has no ALT variants /
+    VCF size / BAM size) are not applied, so they cannot mark every sample Incomplete."""
+    hidden = C.vcf_hidden_keys(data["vcf"])
+    if cfg and hidden:
+        cfg = {**cfg, "rules": [r for r in cfg["rules"] if r.get("metric") not in hidden]}
+    return QR.evaluate(cfg, data["vcf"].get(sid))
 
 
 @router.post("/stages/vcf/upload")
@@ -862,11 +877,14 @@ async def upload_vcf(run_number: str, files: List[UploadFile] = File(...), db: S
     for f in files:
         name = Path(f.filename or "summary.txt").name
         ext = Path(name).suffix.lower()
-        if ext in (".tsv", ".csv"):
-            # A combined table: every row becomes its own entry, matched like one .txt file per sample.
+        if ext in (".tsv", ".csv", ".xlsx"):
+            # A combined table / the total-records workbook: every row becomes its own entry, matched like one .txt file per sample.
             raw = await _read_upload(f)
             try:
-                rows, table_notes = C.parse_vcf_table(raw.decode("utf-8-sig", errors="replace"), "," if ext == ".csv" else "\t")
+                if ext == ".xlsx":
+                    rows, table_notes = C.parse_vcf_xlsx(raw)
+                else:
+                    rows, table_notes = C.parse_vcf_table(raw.decode("utf-8-sig", errors="replace"), "," if ext == ".csv" else "\t")
             except C.StageError as e:
                 notes.append(f"{name}: {e.message}")
                 continue
@@ -883,7 +901,7 @@ async def upload_vcf(run_number: str, files: List[UploadFile] = File(...), db: S
                 added += 1
             continue
         if ext != ".txt":
-            notes.append(f"{name}: not a .txt, .tsv or .csv file — skipped")
+            notes.append(f"{name}: not a .txt, .tsv, .csv or .xlsx file — skipped")
             continue
         raw = await _read_upload(f)
         meta = {"name": name, "sha": hashlib.sha256(raw).hexdigest(), "size": len(raw), "genid": C.vcf_genid(name),
@@ -921,7 +939,10 @@ def save_vcf(run_number: str, body: VcfRows, db: Session = Depends(get_db), user
     ids = {s["sample_id"] for s in samples}
     manual = data.setdefault("vcf_manual", {})
     _match_vcf_files(data, samples)
-    file_by_sid = {m["sample_id"]: m["values"] for m in data["vcf_files"].values() if m["status"] == "processed" and m.get("values")}
+    file_by_sid: dict[str, dict] = {}
+    for m in sorted(data["vcf_files"].values(), key=lambda m: m["uploaded_at"]):
+        if m["status"] in ("processed", "superseded") and m.get("sample_id") and m.get("values"):
+            file_by_sid.setdefault(m["sample_id"], {}).update(m["values"])
     for row in body.rows:
         sid = row.get("sample_id")
         if sid not in ids:
@@ -939,7 +960,7 @@ def save_vcf(run_number: str, body: VcfRows, db: Session = Depends(get_db), user
                     raise ValueError
             except ValueError:
                 raise HTTPException(status.HTTP_400_BAD_REQUEST, f"{sid}: '{row.get(key)}' is not a valid number for {label.replace('Avg ', '')}")
-            num = int(round(num)) if is_int else round(num, 2)
+            num = int(round(num)) if is_int else round(num, 6)
             if file_vals.get(key) == num:
                 over.pop(key, None)
             else:
@@ -989,11 +1010,11 @@ def download_vcf(run_number: str, db: Session = Depends(get_db), user: models.Us
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "No VCF summary has been matched to a sample yet")
     ordered = C.ordered_samples(al["samples"], data["sample_info"])
     vcf_cfg = QR.load("vcf_qc")
-    vcf_qc = {s["sample_id"]: QR.evaluate(vcf_cfg, data["vcf"].get(s["sample_id"])) for s in ordered}
+    vcf_qc = {s["sample_id"]: _vcf_eval(vcf_cfg, data, s["sample_id"]) for s in ordered}
     xlsx, _, _ = C.build_workbook(
         d.standard_al_path, ordered, data["sample_info"], data["fastp"], data["hs"], data["tat"],
         al.get("run_label"), al.get("platform"), run.run_number, only_sheets=["VCF QC"], vcf=data["vcf"],
-        vcf_qc=vcf_qc)
+        vcf_qc=vcf_qc, vcf_rules=bool(vcf_cfg))
     save_export(xlsx, f"{run.run_number}_VCF_QC.xlsx", run.run_number)
     return Response(xlsx, media_type=XLSX_TYPE,
                     headers={"Content-Disposition": f'attachment; filename="{run.run_number}_VCF_QC.xlsx"'})
@@ -1355,7 +1376,7 @@ def _partial_workbook(run: models.Run, d: models.ConsolidatedDraft, sheets: list
                                                 fastp_status.get(s["sample_id"]))
                    for s in ordered}
     hs_qc = {s["sample_id"]: QR.evaluate(hs_cfg, data["hs"].get(s["sample_id"])) for s in ordered}
-    vcf_qc = {s["sample_id"]: QR.evaluate(vcf_cfg, data["vcf"].get(s["sample_id"])) for s in ordered}
+    vcf_qc = {s["sample_id"]: _vcf_eval(vcf_cfg, data, s["sample_id"]) for s in ordered}
     xlsx, _, _ = C.build_workbook(
         d.standard_al_path, ordered, data["sample_info"], data["fastp"], data["hs"], data["tat"],
         al.get("run_label"), al.get("platform"), run.run_number,
@@ -1428,7 +1449,7 @@ def _checklist_statuses(d: models.ConsolidatedDraft) -> dict:
         out[sid] = C.checklist_status(
             FT.evaluate(fp_cfg, (data["fastp"].get(sid) or {}).get("after") or {}),
             QR.evaluate(hs_cfg, data["hs"].get(sid)), bool(hs_cfg), bool(data["hs"].get(sid)),
-            (data["hs_notes"].get(sid) or {}).get("status"), QR.evaluate(vcf_cfg, data["vcf"].get(sid)), bool(vcf_cfg),
+            (data["hs_notes"].get(sid) or {}).get("status"), _vcf_eval(vcf_cfg, data, sid), bool(vcf_cfg),
             bool(data["vcf"].get(sid)), v.get("gender_trf"), v.get("gender_igv"))
     return out
 
@@ -1819,7 +1840,7 @@ def _keep_imported_statuses(data: dict, samples: list[dict], got: dict) -> list[
         computed = C.checklist_status(
             FT.evaluate(fp_cfg, (data["fastp"].get(sid) or {}).get("after") or {}),
             QR.evaluate(hs_cfg, data["hs"].get(sid)), bool(hs_cfg), bool(data["hs"].get(sid)),
-            (data["hs_notes"].get(sid) or {}).get("status"), QR.evaluate(vcf_cfg, data["vcf"].get(sid)),
+            (data["hs_notes"].get(sid) or {}).get("status"), _vcf_eval(vcf_cfg, data, sid),
             bool(vcf_cfg), bool(data["vcf"].get(sid)), info.get("gender_trf"), info.get("gender_igv"))
         manual = v.strip().upper()
         if manual in ("PASS", "FAIL") and manual != computed[:4]:

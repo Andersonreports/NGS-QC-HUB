@@ -4,7 +4,7 @@ import { STAGE_BY_ID } from "../workflow";
 import { Alert, Icon, Spinner } from "./ui";
 import { ConsolidatedBuilder, StandardALPanel } from "./ConsolidatedBuilder";
 
-const STAGE_LABELS = [["sample_info", "Sample Info"], ["fastp", "Fastp"], ["checklist", "Gender Info"], ["hs_metrics", "BAM QC - HS"], ["vcf_qc", "VCF QC"], ["checklist_sheet", "Checklist"], ["review", "Review"]];
+const STAGE_LABELS = [["sample_info", "Sample Info"], ["fastp", "Fastp"], ["checklist", "Gender Info"], ["hs_metrics", "BAM QC - HS"], ["vcf_qc", "VCF QC"], ["review", "Review"]];
 
 /** One run as a full-width row: identity | seven-step progress | action. */
 function RunRow({ item, onOpen, onChanged }) {
@@ -27,7 +27,7 @@ function RunRow({ item, onOpen, onChanged }) {
         </div>
 
         {al ? (
-          <ol className="grid grid-cols-7 min-w-0">
+          <ol className="grid grid-cols-6 min-w-0">
             {STAGE_LABELS.map(([key, label], i) => {
               const status = item.stages?.[key];
               const done = status === "completed";

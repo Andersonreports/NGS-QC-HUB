@@ -211,8 +211,8 @@ const STEPS = [
   { id: "checklist", n: 5, label: "Gender Info", icon: "users" },
   { id: "hs_metrics", n: 6, label: "BAM QC - HS metrics", short: "BAM QC - HS", icon: "layers" },
   { id: "vcf_qc", n: 7, label: "VCF QC", icon: "dna", optional: true },
-  { id: "checklist_sheet", n: 8, label: "Checklist", icon: "table" },
-  { id: "review", n: 9, label: "Review & submit", short: "Review", icon: "file" },
+  // The Checklist is now built in Post-processing → Checklist (not a Build QC info step).
+  { id: "review", n: 8, label: "Review & submit", short: "Review", icon: "file" },
 ];
 const PRE_STEPS = STEPS.filter((s) => s.wf);
 const PRE_WFS = [...new Set(PRE_STEPS.map((s) => s.wf))];
@@ -261,14 +261,12 @@ function stepCount(state, id) {
 
 /** "done" (green), "partial" (amber: some samples still missing), "ready" (blue: everything it needs is
  *  in, waiting to be checked and submitted) or "todo" (grey) for one step. */
-function stepStatus(state, s, preDone, checklistChecked = false) {
+function stepStatus(state, s, preDone) {
   const submitted = !state.editable; // the consolidated Excel has been submitted (or the run moved on)
   if (s.wf) return preDone[s.wf] ? "done" : "todo";
-  // Checklist and Review & submit are finished only by submitting the consolidated Excel.
-  if (s.id === "checklist_sheet" || s.id === "review") {
+  // Review & submit is finished only by submitting the consolidated Excel.
+  if (s.id === "review") {
     if (submitted) return "done";
-    // The Checklist is done once "Save & review" was clicked on it (and nothing changed since).
-    if (s.id === "checklist_sheet" && checklistChecked && state.all_complete) return "done";
     // Ready once the pre-processing checks and every required stage are complete (VCF QC is optional).
     return state.all_complete && PRE_WFS.every((wf) => preDone[wf]) ? "ready" : "todo";
   }
@@ -290,15 +288,15 @@ const STAGE_IMG = Object.fromEntries(
 /** Stage timeline: a circle with the stage's picture per stage, a corner badge with its number (matching
  *  the stage title, e.g. "7. VCF QC") or a tick once done, and its name and sample count below.
  *  Done = green border, partial = amber ring filled to the share
- *  of samples that have data, ready (Checklist / Review: all inputs in, not yet submitted) = dashed sky
+ *  of samples that have data, ready (Review: all inputs in, not yet submitted) = dashed sky
  *  border with a "Ready" tag, not started = grey; the open stage gets only an outer blue ring. */
-function Stepper({ state, step, onStep, preDone = {}, checklistChecked = false }) {
+function Stepper({ state, step, onStep, preDone = {} }) {
   return (
     // Its own full-width row under the title, so the stages never have to squeeze.
     <nav aria-label="Stages" className="basis-full order-last overflow-x-auto pt-3 border-t border-slate-200/80">
       <ol className="flex items-start min-w-[40rem] max-w-5xl mx-auto px-1 pt-1">
         {STEPS.map((s, i) => {
-          const status = stepStatus(state, s, preDone, checklistChecked);
+          const status = stepStatus(state, s, preDone);
           const done = status === "done";
           const partial = status === "partial";
           const ready = status === "ready";
@@ -370,11 +368,6 @@ export function ConsolidatedBuilder({ runNumber, onClose, onSubmitted, fs = fals
   const [pre, setPre] = useState({});
   const [gateMsg, setGateMsg] = useState(null);
   const preDone = Object.fromEntries(PRE_WFS.map((wf) => [wf, (pre[wf] || []).some((f) => f.persisted)]));
-  // "Save & review" on the Checklist marks it checked (in this browser), for the data as it was then:
-  // the stored value is the run's updated_at, so any later change puts the Checklist back to Ready.
-  const checkedKey = `checklist-checked:${runNumber}`;
-  const [checkedAt, setCheckedAt] = useState(() => localStorage.getItem(checkedKey));
-  const checklistChecked = !!state && checkedAt != null && checkedAt === String(state.updated_at);
   // What "Upload consolidated xlsx" just read into the stages (left by ImportConsolidatedForm), shown once.
   const importKey = `import-result:${runNumber}`;
   const [imported, setImported] = useState(() => {
@@ -426,11 +419,6 @@ export function ConsolidatedBuilder({ runNumber, onClose, onSubmitted, fs = fals
     setWorking(true);
     try {
       const ok = (await continueRef.current?.()) !== false;
-      if (ok && step === "checklist_sheet" && state.all_complete) {
-        const v = String(state.updated_at);
-        localStorage.setItem(checkedKey, v);
-        setCheckedAt(v);
-      }
       if (ok) goTo(STEPS[idx + 1].id);
       else window.scrollTo({ top: 0, behavior: "smooth" });
     } finally {
@@ -449,7 +437,7 @@ export function ConsolidatedBuilder({ runNumber, onClose, onSubmitted, fs = fals
           {state && <p className={`text-xs truncate text-slate-500`}>{state.standard_al.filename} · {state.standard_al.sample_count} samples</p>}
         </div>
         {state && !state.editable && <LockedChip />}
-        {state && <Stepper state={state} step={step} onStep={goTo} preDone={preDone} checklistChecked={checklistChecked} />}
+        {state && <Stepper state={state} step={step} onStep={goTo} preDone={preDone} />}
         {fsToolbar && <div className="shrink-0">{fsToolbar}</div>}
       </header>
 
@@ -475,7 +463,6 @@ export function ConsolidatedBuilder({ runNumber, onClose, onSubmitted, fs = fals
                 {step === "checklist" && <ChecklistStage {...stageProps} />}
                 {step === "hs_metrics" && <HsStage {...stageProps} />}
                 {step === "vcf_qc" && <VcfQcStage {...stageProps} />}
-                {step === "checklist_sheet" && <ChecklistSheetStage state={state} setState={setState} runNumber={runNumber} continueRef={continueRef} />}
                 {step === "review" && <ReviewStage state={state} setState={setState} runNumber={runNumber} onSubmitted={onSubmitted} />}
               </div>
             </div>
@@ -2886,7 +2873,8 @@ function VcfQcStage({ state, setState, runNumber, continueRef }) {
   const vCols = [
     { id: "sample", head: "Sample_ID", sort: true, cls: () => "font-mono text-xs whitespace-nowrap", cell: (r) => r.sample_id },
     { id: "gen", head: "Gen_ID", sort: true, cls: () => "font-mono text-xs whitespace-nowrap", cell: (r) => r.gen_id || "—" },
-    { id: "status", head: "Status", sort: qcr.configured, cls: () => "whitespace-nowrap", cell: (r) => <QcChip qc={r.qc} rules={qcr.rules} configured={qcr.configured} /> },
+    // No Status column until criteria exist (they are optional here).
+    ...(qcr.configured ? [{ id: "status", head: "Status", sort: true, cls: () => "whitespace-nowrap", cell: (r) => <QcChip qc={r.qc} rules={qcr.rules} configured /> }] : []),
     ...(state.vcf_columns || []).map((c) => ({
       id: c.key, head: c.label, sort: true, right: true, rules: rulesOf(c.key),
       cls: (r, bad) => `text-right tabular-nums ${bad[c.key] === "fail" ? "bg-rose-50 font-semibold text-rose-700" : bad[c.key] ? QC_HL_MISSING : ""}`,
@@ -2956,7 +2944,7 @@ function VcfQcStage({ state, setState, runNumber, continueRef }) {
           {/* The file rules are in the ⓘ (hover or focus) and in the upload box; "optional" is in the stepper. */}
           <h3 className="flex items-center gap-2 text-lg font-bold text-slate-900 leading-tight">7. VCF QC
             <span tabIndex={0} role="img" aria-label="File details"
-              title={"Upload one <Gen_ID>_variant_summary_averages.txt per sample, or one combined .tsv / .csv.\nEach .txt file is matched to its sample by the Gen_ID in its file name.\nA combined .tsv / .csv needs one row per sample with the columns: sample, total_records, alt_variants, vcf_bytes, bam_bytes.\nSamples without data stay blank."}
+              title={"Upload one <Gen_ID>_variant_summary_averages.txt per sample, one combined .tsv / .csv, or the run's total-records summary .xlsx (one row per sample, matched by Gen_ID; adds on/off-target, depth and coverage columns).\nEach .txt file is matched to its sample by the Gen_ID in its file name.\nA combined .tsv / .csv needs one row per sample with the columns: sample, total_records, alt_variants, vcf_bytes, bam_bytes.\nSamples without data stay blank."}
               className="grid h-4 w-4 cursor-help place-items-center rounded-full border border-slate-300 text-[0.65rem] font-bold text-slate-400 hover:border-brand-400 hover:text-brand-700 focus:outline-none focus:ring-2 focus:ring-brand-200">i</span>
           </h3>
         </div>
@@ -3007,15 +2995,14 @@ function VcfQcStage({ state, setState, runNumber, continueRef }) {
         </div>
       </div>
       {qcr.dialog}
-      {!qcr.configured && qcr.bar}
       {error && <Alert kind="error" onDismiss={() => setError(null)}>{error}</Alert>}
       {notes.length > 0 && (
         <Alert kind="info" onDismiss={() => setNotes([])}><ul className="space-y-0.5 max-h-28 overflow-auto">{notes.map((n, i) => <li key={i}>{n}</li>)}</ul></Alert>
       )}
       {files.length === 0 ? (!locked && (
         <div className="max-w-xl mx-auto w-full">
-          <DropZone compact multiple accept=".txt,.tsv,.csv" busy={busy === "upload"} title="Upload VCF summary files"
-            hint="One <Gen_ID>_variant_summary_averages.txt per sample, or a combined .tsv / .csv table. Earlier files are kept." onFiles={upload} />
+          <DropZone compact multiple accept=".txt,.tsv,.csv,.xlsx" busy={busy === "upload"} title="Upload VCF summary files"
+            hint="One <Gen_ID>_variant_summary_averages.txt per sample, a combined .tsv / .csv table, or the run's total-records summary .xlsx. Earlier files are kept." onFiles={upload} />
         </div>
       )) : (
         // After the first upload the files fold into one line; it opens by itself while a file needs attention.
@@ -3031,7 +3018,7 @@ function VcfQcStage({ state, setState, runNumber, continueRef }) {
             <span className="flex items-center gap-2" onClick={(e) => e.stopPropagation()}>
               {!locked && (
                 <>
-                  <input ref={vcfInput} type="file" multiple accept=".txt,.tsv,.csv" className="hidden"
+                  <input ref={vcfInput} type="file" multiple accept=".txt,.tsv,.csv,.xlsx" className="hidden"
                     onChange={(e) => { const f = [...(e.target.files || [])]; e.target.value = ""; if (f.length) upload(f); }} />
                   <button type="button" className="btn-ghost !px-2.5 !py-1 !text-xs" disabled={busy === "upload"} onClick={() => vcfInput.current?.click()}>
                     {busy === "upload" ? <Spinner /> : <Icon name="upload" size={13} />} Add files
@@ -3049,8 +3036,8 @@ function VcfQcStage({ state, setState, runNumber, continueRef }) {
             <div className="space-y-3 border-t border-slate-200 p-3">
               {!locked && (
                 <div className="max-w-xl mx-auto w-full">
-                  <DropZone compact multiple accept=".txt,.tsv,.csv" busy={busy === "upload"} title="Add more VCF summary files"
-                    hint="One <Gen_ID>_variant_summary_averages.txt per sample, or a combined .tsv / .csv table. Earlier files are kept." onFiles={upload} />
+                  <DropZone compact multiple accept=".txt,.tsv,.csv,.xlsx" busy={busy === "upload"} title="Add more VCF summary files"
+                    hint="One <Gen_ID>_variant_summary_averages.txt per sample, a combined .tsv / .csv table, or the run's total-records summary .xlsx. Earlier files are kept." onFiles={upload} />
                 </div>
               )}
               <div className="border border-slate-200 rounded-lg overflow-auto max-h-56">
