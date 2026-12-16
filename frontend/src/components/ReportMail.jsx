@@ -28,6 +28,7 @@ function ReportMailModal({ runNumber, onClose }) {
   const [error, setError] = useState(null);
   const [result, setResult] = useState(null);
   const [sending, setSending] = useState(false);
+  const [confirmCancel, setConfirmCancel] = useState(false);
   const lock = useRef(false); // synchronous guard — state updates are too slow to stop a double click
 
   useEffect(() => {
@@ -36,14 +37,22 @@ function ReportMailModal({ runNumber, onClose }) {
     return () => { alive = false; };
   }, [runNumber]);
 
-  useEffect(() => {
-    const onKey = (e) => e.key === "Escape" && !lock.current && onClose();
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
-
   const mail = data?.mail;
   const sent = mail?.state === "sent";
+
+  // Cancel / X / Esc: if the mail hasn't gone out, ask before dismissing so it isn't lost silently.
+  const requestClose = useCallback(() => {
+    if (lock.current) return;
+    if (!data || sent) return onClose();
+    if (confirmCancel) return onClose();
+    setConfirmCancel(true);
+  }, [data, sent, confirmCancel, onClose]);
+
+  useEffect(() => {
+    const onKey = (e) => e.key === "Escape" && requestClose();
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [requestClose]);
   const busyElsewhere = mail?.state === "sending" && !sending;
 
   async function send() {
@@ -73,7 +82,7 @@ function ReportMailModal({ runNumber, onClose }) {
             <h2 className="text-sm font-black tracking-tight">Review report email</h2>
             <p className="text-[0.8594rem] text-brand-100/80 truncate">Run {runNumber} · nothing is sent until you click Send Mail</p>
           </div>
-          <button type="button" onClick={onClose} disabled={sending} aria-label="Close" className="ml-auto w-8 h-8 rounded-lg hover:bg-white/15 flex items-center justify-center disabled:opacity-40">
+          <button type="button" onClick={requestClose} disabled={sending} aria-label="Close" className="ml-auto w-8 h-8 rounded-lg hover:bg-white/15 flex items-center justify-center disabled:opacity-40">
             <Icon name="x" size={16} />
           </button>
         </div>
@@ -106,6 +115,15 @@ function ReportMailModal({ runNumber, onClose }) {
               {busyElsewhere && <Alert kind="info">This report is currently being sent by another session.</Alert>}
               {mail?.state === "failed" && !result && <Alert kind="error">The last attempt failed: {mail.error}. You can try again.</Alert>}
               {result && <Alert kind={result.kind} onDismiss={() => setResult(null)}>{result.text}</Alert>}
+              {confirmCancel && !sent && !sending && (
+                <Alert kind="info">
+                  <span className="font-semibold">Close without sending?</span> The report email has not been sent. You can reopen it any time from the <span className="font-semibold">Report email</span> button on this run.
+                  <span className="mt-2 flex gap-2">
+                    <button type="button" onClick={onClose} className="px-3 py-1.5 rounded-lg text-xs font-bold text-white bg-slate-700 hover:bg-slate-800">Yes, close</button>
+                    <button type="button" onClick={() => setConfirmCancel(false)} className="px-3 py-1.5 rounded-lg text-xs font-bold text-slate-700 bg-white ring-1 ring-slate-300 hover:bg-slate-50">Keep reviewing</button>
+                  </span>
+                </Alert>
+              )}
             </div>
 
             <div className="flex flex-wrap items-center gap-3 px-5 py-3.5">
@@ -118,7 +136,7 @@ function ReportMailModal({ runNumber, onClose }) {
                 {sending ? <Spinner /> : <Icon name={sent ? "check" : "mail"} size={16} />}
                 {sending ? "Sending…" : sent ? "Mail sent" : mail?.state === "failed" ? "Retry Send Mail" : "Send Mail"}
               </button>
-              <button type="button" onClick={onClose} disabled={sending} className="px-4 py-2.5 rounded-xl text-sm font-bold text-slate-600 hover:bg-slate-100 transition disabled:opacity-40">
+              <button type="button" onClick={sent ? onClose : requestClose} disabled={sending} className="px-4 py-2.5 rounded-xl text-sm font-bold text-slate-600 hover:bg-slate-100 transition disabled:opacity-40">
                 {sent ? "Close" : "Cancel"}
               </button>
             </div>

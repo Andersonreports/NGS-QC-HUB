@@ -1,4 +1,5 @@
 import { useContext, useEffect, useState } from "react";
+import { createPortal } from "react-dom";
 import { useFileDrop } from "../dropFiles";
 import { BuildNavContext } from "../buildNav";
 import { api } from "../api";
@@ -17,7 +18,7 @@ import AutoPdfPanel from "./AutoPdfPanel";
  * `compact` is for the run page's own top action bar, where a full-size preview
  * already sits right below — so the form skips repeating the file and trims down
  * to just what's needed to act. */
-export default function RunActionForm({ run, user, onDone, inlinePreview = false, compact = false, initialMode, initialFile, onOpenFile }) {
+function RunActionFormInner({ run, user, onDone, inlinePreview = false, compact = false, initialMode, initialFile, onOpenFile }) {
   const stage = STAGE_BY_ID[run.current_stage];
 
   if (run.status === "completed") {
@@ -26,11 +27,6 @@ export default function RunActionForm({ run, user, onDone, inlinePreview = false
         <Alert kind="success">
           This run is fully approved. The final status has been delivered to the Primary Team.
         </Alert>
-        {(user.role === "primary_head" || user.role === "bioinfo_head") && (
-          <button type="button" className="btn-ghost py-1.5 px-3 text-sm" onClick={() => openReportMail(run.run_number)}>
-            <Icon name="mail" size={14} /> Report email
-          </button>
-        )}
       </div>
     );
   }
@@ -46,8 +42,6 @@ export default function RunActionForm({ run, user, onDone, inlinePreview = false
   if (!isAwaiting(run, user.role)) {
     const ownerLabel =
       stageRoles(run.current_stage).map((r) => ROLES[r]?.label).filter(Boolean).join(" or ") || "another team";
-    // Heads can (re)open the report email while their Excel approval stands, e.g. after closing the pop-up.
-    const canMail = (user.role === "primary_head" || user.role === "bioinfo_head") && run.documents?.excel?.state === "approved";
     return (
       <div className="space-y-2">
         <Alert kind="info">
@@ -55,11 +49,6 @@ export default function RunActionForm({ run, user, onDone, inlinePreview = false
           <span className="font-semibold">{ownerLabel}</span>.
           You'll be notified when it reaches your team.
         </Alert>
-        {canMail && (
-          <button type="button" className="btn-ghost py-1.5 px-3 text-sm" onClick={() => openReportMail(run.run_number)}>
-            <Icon name="mail" size={14} /> Report email
-          </button>
-        )}
       </div>
     );
   }
@@ -446,6 +435,40 @@ export function FilePicker({ id, slot, file, onPick, optional = false, invalid =
   );
 }
 
+/** "Are you sure?" step shown before an approval is recorded. Cancel leaves the run untouched. */
+function ApproveConfirm({ docName, runNumber, busy, note, onConfirm, onCancel }) {
+  useEffect(() => {
+    const onKey = (e) => e.key === "Escape" && !busy && onCancel();
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [busy, onCancel]);
+  // Portaled to <body>: an ancestor with a transform/filter would otherwise make "fixed" relative to it (dialog drifting low).
+  return createPortal(
+    <div className="fixed inset-0 z-[110] grid place-items-center bg-slate-900/55 backdrop-blur-sm p-4" role="dialog" aria-modal="true" aria-label={`Confirm ${docName} approval`}>
+      <div className="w-full max-w-md rounded-2xl bg-white shadow-2xl overflow-hidden">
+        <div className="px-6 pt-6 pb-4 flex items-start gap-3">
+          <span className="w-10 h-10 shrink-0 rounded-xl bg-emerald-50 text-emerald-600 ring-1 ring-emerald-200 grid place-items-center"><Icon name="check" size={18} strokeWidth={2.6} /></span>
+          <div className="min-w-0">
+            <h2 className="text-base font-black tracking-tight text-slate-900">Approve {docName}?</h2>
+            <p className="mt-1 text-sm text-slate-600">
+              You're about to approve the {docName} for run <b>{runNumber}</b>. The run will move to the next stage{docName === "Excel" ? " and the report email will open for review" : ""}.
+            </p>
+            {note?.trim() && <p className="mt-2 text-xs text-slate-500 break-words">Note: “{note.trim()}”</p>}
+          </div>
+        </div>
+        <div className="flex justify-end gap-2 px-6 py-4 bg-slate-50 border-t border-slate-100">
+          <button type="button" className="btn-ghost py-2 px-4 text-sm" onClick={onCancel} disabled={busy}>Cancel</button>
+          <button type="button" className="btn-success py-2 px-5 text-sm" onClick={onConfirm} disabled={busy} autoFocus>
+            {busy ? <Spinner /> : <Icon name="check" size={15} strokeWidth={2.6} />}
+            Yes, approve
+          </button>
+        </div>
+      </div>
+    </div>,
+    document.body
+  );
+}
+
 export function ReviewForm({ run, stage, user, onDone, hideFiles = false, inlinePreview = false, compact = false, onOpenFile }) {
   const [note, setNote] = useState("");
   // Compact bar: the note box only shows once you ask for it (send back, or add a note).
@@ -453,6 +476,7 @@ export function ReviewForm({ run, stage, user, onDone, hideFiles = false, inline
   const [busy, setBusy] = useState(null);
   const [error, setError] = useState(null);
   const [preview, setPreview] = useState(null);
+  const [confirming, setConfirming] = useState(false);
   // The Primary Team Lead flags Excel errors directly in the grid, so a note is
   // optional when they send the Excel back. Every other case (Bioinfo Head, or any
   // head on the PDF) must explain the send-back — mirrors the backend rule.
@@ -476,6 +500,18 @@ export function ReviewForm({ run, stage, user, onDone, hideFiles = false, inline
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [inlinePreview, latestWithFiles?.id]);
+
+  const confirmDocName = stage.id === "pdf_head_review" ? "PDF" : "Excel";
+  const confirmDialog = confirming && (
+    <ApproveConfirm
+      docName={confirmDocName}
+      runNumber={run.run_number}
+      busy={busy === "approved"}
+      note={note}
+      onCancel={() => setConfirming(false)}
+      onConfirm={async () => { await act("approved"); setConfirming(false); }}
+    />
+  );
 
   async function act(action) {
     if (action === "rejected" && noteRequired && !note.trim()) {
@@ -507,6 +543,7 @@ export function ReviewForm({ run, stage, user, onDone, hideFiles = false, inline
     const rejecting = noteMode === "reject";
     return (
       <div className="space-y-3">
+        {confirmDialog}
         {error && <Alert kind="error">{error}</Alert>}
         <div className="flex flex-wrap items-center gap-2.5">
           {file && <ReviewFileChip file={file} docName={docName} onOpen={onOpenFile} />}
@@ -527,7 +564,7 @@ export function ReviewForm({ run, stage, user, onDone, hideFiles = false, inline
                   <Icon name="x" size={14} strokeWidth={2.4} />
                   Request changes
                 </button>
-                <button className="btn-success py-2 px-5 text-sm shrink-0 shadow-sm" onClick={() => act("approved")} disabled={busy !== null}>
+                <button className="btn-success py-2 px-5 text-sm shrink-0 shadow-sm" onClick={() => setConfirming(true)} disabled={busy !== null}>
                   {busy === "approved" ? <Spinner /> : <Icon name="check" size={15} strokeWidth={2.6} />}
                   Approve {docName}
                 </button>
@@ -576,6 +613,7 @@ export function ReviewForm({ run, stage, user, onDone, hideFiles = false, inline
 
   return (
     <div className="space-y-4">
+      {confirmDialog}
       {error && <Alert kind="error">{error}</Alert>}
 
       {latestWithFiles && !hideFiles && (
@@ -624,7 +662,7 @@ export function ReviewForm({ run, stage, user, onDone, hideFiles = false, inline
       </div>
 
       <div className="flex flex-wrap gap-2.5">
-        <button className="btn-success" onClick={() => act("approved")} disabled={busy !== null}>
+        <button className="btn-success" onClick={() => setConfirming(true)} disabled={busy !== null}>
           {busy === "approved" ? <Spinner /> : <Icon name="check" size={15} strokeWidth={2.4} />}
           Approve
         </button>
@@ -772,6 +810,24 @@ function ReviewFileChip({ file, docName, onOpen }) {
       {onOpen && (
         <button type="button" onClick={onOpen} className="shrink-0 inline-flex items-center gap-1.5 rounded-xl bg-brand-50 text-brand-700 hover:bg-brand-100 px-3 py-1.5 text-sm font-semibold transition">
           <Icon name="search" size={14} /> Open {docName}
+        </button>
+      )}
+    </div>
+  );
+}
+
+/** Heads can (re)open the report email whenever the Excel approval stands (or the run is complete),
+ *  e.g. after Cancel, at any later stage — not only when the run is waiting on someone else. */
+export default function RunActionForm(props) {
+  const { run, user } = props;
+  const isHead = user.role === "primary_head" || user.role === "bioinfo_head";
+  const canMail = isHead && (run.status === "completed" || run.documents?.excel?.state === "approved");
+  return (
+    <div className="space-y-2">
+      <RunActionFormInner {...props} />
+      {canMail && (
+        <button type="button" className="btn-ghost py-1.5 px-3 text-sm" onClick={() => openReportMail(run.run_number)}>
+          <Icon name="mail" size={14} /> Report email
         </button>
       )}
     </div>

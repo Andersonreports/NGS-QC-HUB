@@ -21,6 +21,7 @@ import ValidationPanel from "./ValidationPanel";
 import RevertDialog from "./RevertDialog";
 
 import { Alert, Icon, Spinner, formatDateTime } from "./ui";
+import { openReportMail } from "./ReportMail";
 
 // Light surface for the bars that would otherwise sit directly on the background photo.
 const BAR = "rounded-2xl bg-white/90 ring-1 ring-white/70 shadow-sm";
@@ -173,6 +174,8 @@ export default function RunHistory({ runNumber, user, onBack, onChanged, onSilen
   // The server decides which approvals still stand and may be reverted (either head, either document).
   const revertable = ["excel", "pdf"].filter((k) => run.documents?.[k]?.can_revert);
   const canRevert = revertable.length > 0;
+  // Heads can (re)open the report email once the Excel is approved (e.g. after pressing Cancel).
+  const canMail = (role === "primary_head" || role === "bioinfo_head") && (run.status === "completed" || run.documents?.excel?.state === "approved");
   const stages = visibleStages(role);
   const entriesByStage = {};
   (run.history || []).forEach((h) => {
@@ -290,7 +293,7 @@ export default function RunHistory({ runNumber, user, onBack, onChanged, onSilen
           sideView={sideView}
         />
         <div className="ml-auto flex items-center gap-2">
-          {(canRevert || role === "bioinfo_head") && (
+          {(canRevert || canMail || role === "bioinfo_head") && (
             <div className="relative">
               <button
                 onClick={() => setMoreOpen((o) => !o)}
@@ -304,6 +307,18 @@ export default function RunHistory({ runNumber, user, onBack, onChanged, onSilen
               </button>
               {moreOpen && (
                 <div className="absolute right-0 top-full mt-1.5 z-30 w-60 rounded-xl border border-slate-200 bg-white shadow-xl p-1.5 fade-up">
+                  {canMail && (
+                    <button
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => { setMoreOpen(false); openReportMail(run.run_number); }}
+                      className="w-full text-left rounded-lg px-3 py-2 hover:bg-slate-50"
+                    >
+                      <span className="flex items-center gap-2 text-sm font-semibold text-slate-800">
+                        <Icon name="mail" size={14} /> Report email
+                      </span>
+                      <span className="block text-xs text-slate-500 pl-[1.4rem]">Review and send the run completion report.</span>
+                    </button>
+                  )}
                   {revertable.map((k) => (
                     <button
                       key={k}
