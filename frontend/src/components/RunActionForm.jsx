@@ -83,7 +83,62 @@ const PDF_MODES = [
 
 /** Step 8-9 for the Primary Team: one choice, then one form. */
 function PdfStep({ run, stage, onDone }) {
+  const hasPrevious = (run.history || []).some(
+    (h) => h.stage_id === "pdf_uploaded" && (h.attachments || []).some((a) => /\.pdf$/i.test(a.filename)),
+  );
+  const [choice, setChoice] = useState(hasPrevious ? null : "new"); // null = still deciding
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(null);
   const [mode, setMode] = useState("generate");
+
+  const [note, setNote] = useState("");
+  const previousName = [...(run.history || [])].reverse()
+    .filter((h) => h.stage_id === "pdf_uploaded")
+    .flatMap((h) => [...(h.attachments || [])].reverse())
+    .find((a) => /\.pdf$/i.test(a.filename))?.filename;
+
+  async function reuse() {
+    setBusy(true);
+    setError(null);
+    try {
+      onDone(await api.autoPdfReuse(run.run_number, note));
+    } catch (e) {
+      setError(e.message);
+      setBusy(false);
+    }
+  }
+
+  if (choice === null || choice === "previous") {
+    const confirming = choice === "previous";
+    return (
+      <div className="space-y-3">
+        <p className="text-sm text-slate-600">
+          This run already has a PDF from an earlier round. Use it again, or work on a new one?
+        </p>
+        <div className="grid grid-cols-2 gap-2">
+          {[["previous", "Use the previous PDF", "Send the existing PDF for approval as it is"],
+            ["new", "Work on a new PDF", "Generate or upload a fresh one"]].map(([id, title, hint]) => (
+            <button key={id} type="button" disabled={busy} onClick={() => setChoice(id)}
+              className={`rounded-xl border-2 px-3 py-2 text-left disabled:opacity-50 ${choice === id ? "border-brand-600 bg-brand-50" : "border-slate-200 bg-white hover:border-brand-300"}`}>
+              <span className="block text-sm font-semibold text-slate-700">{title}</span>
+              <span className="block text-xs text-slate-500">{hint}</span>
+            </button>
+          ))}
+        </div>
+        {confirming && (
+          <div className="space-y-2">
+            {previousName && <p className="text-xs text-slate-600">PDF: <span className="font-mono">{previousName}</span></p>}
+            <input className="field py-1.5 text-sm" placeholder="Note for the reviewer (optional)"
+                   value={note} onChange={(e) => setNote(e.target.value)} />
+            <button type="button" className="btn-primary px-5" disabled={busy} onClick={reuse}>
+              {busy ? <Spinner /> : <Icon name="upload" size={15} />} {busy ? "Submitting…" : "Submit for approval"}
+            </button>
+          </div>
+        )}
+        {error && <Alert kind="error">{error}</Alert>}
+      </div>
+    );
+  }
   return (
     <div className="space-y-3">
       <div role="radiogroup" aria-label="How to provide the Consolidated PDF" className="grid grid-cols-2 gap-2">

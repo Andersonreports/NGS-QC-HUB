@@ -271,6 +271,8 @@ export const api = {
   },
   autoPdfSubmit: (runNumber, seed, note, folders) =>
     request(`/api/runs/${encodeURIComponent(runNumber)}/auto-pdf/submit`, { method: "POST", json: { seed, note, ...folders } }),
+  autoPdfReuse: (runNumber, note) =>
+    request(`/api/runs/${encodeURIComponent(runNumber)}/auto-pdf/reuse`, { method: "POST", json: { note } }),
   // Wet Lab's non-blocking review of the document awaiting head approval. Records a
   // note in the run history without advancing the run.
   reviewRun: (runNumber, { note } = {}) => {

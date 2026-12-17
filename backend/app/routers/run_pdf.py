@@ -96,6 +96,33 @@ def preview(run_number: str, seed: int, before: Optional[str] = None, after: Opt
                     headers={"Content-Disposition": f'inline; filename="{run_pdf.file_name(plan)}"'})
 
 
+class ReuseBody(BaseModel):
+    note: Optional[str] = None
+
+
+@router.post("/{run_number}/auto-pdf/reuse")
+async def reuse_previous(run_number: str, body: ReuseBody, db: Session = Depends(get_db),
+                         user: models.User = Depends(get_current_user)):
+    """Re-submits the PDF already on this run (e.g. after the Excel approval was reverted and
+    re-approved) for head approval, without building a new one."""
+    from pathlib import Path
+    run = _guard(db, run_number, user)
+    atts = sorted(
+        (a for h in run.history if h.stage_id == STAGE and h.action == "completed" for a in h.attachments
+         if a.filename.lower().endswith(".pdf") and Path(a.stored_path).exists()),
+        key=lambda a: a.created_at,
+    )
+    if not atts:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "There is no earlier PDF on this run to reuse")
+    prev = atts[-1]
+    data = Path(prev.stored_path).read_bytes()
+    note = (body.note or "").strip() or None
+    note = f"Earlier PDF reused. {note}" if note else "Earlier PDF reused."
+    upload = StarletteUpload(file=io.BytesIO(data), filename=prev.filename,
+                             headers=Headers({"content-type": "application/pdf"}))
+    return await complete_current_stage(db, run, user, note, None, [upload])
+
+
 class SubmitBody(BaseModel):
     seed: int
     note: Optional[str] = None
