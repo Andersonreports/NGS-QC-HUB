@@ -63,7 +63,7 @@ export default function RunHistory({ runNumber, user, onBack, onChanged, onSilen
   // "preview" | "files" | "status". On large screens the preview is always visible, so
   // "preview" there just means the side panel is showing its default (files).
   const [view, setView] = useState("preview");
-  const [sideOpen, setSideOpen] = useState(true);
+  const [sideOpen, setSideOpen] = useState(false);
   // "sample" | "excel" | "pdf"; null = pick for the stage (the PDF while it's up for approval).
   const [mainMode, setMainMode] = useState(null);
   const [moreOpen, setMoreOpen] = useState(false);
@@ -219,9 +219,9 @@ export default function RunHistory({ runNumber, user, onBack, onChanged, onSilen
         stageId: pdfFile.entry.stage_id,
       }
     : null;
-  const autoMode = run.current_stage === "pdf_head_review" && pdfSource ? "pdf" : "sample";
-  const wanted = mainMode ?? autoMode;
   const canBuild = role === "primary_head" || role === "bioinfo_head";
+  const autoMode = run.current_stage === "pdf_head_review" && pdfSource ? "pdf" : canBuild ? "build" : "sample";
+  const wanted = mainMode ?? autoMode;
   const modeNow = wanted === "pdf" && !pdfSource ? "sample" : wanted === "build" && !canBuild ? "sample" : wanted;
   // The builder's requests go out as Primary Team while it is open here (see setBuildScope in api.js).
   setBuildScope(modeNow === "build" ? "primary_team" : null);
@@ -314,10 +314,10 @@ export default function RunHistory({ runNumber, user, onBack, onChanged, onSilen
           active={activeSec}
           items={[
             role !== "wetlab" && currentIdx >= STAGE_INDEX.excel_head_review && { id: "validation", label: "Validation", icon: "circleCheck" },
-            actionable && { id: "action", label: ACTION_LABEL[run.current_stage] || "Your step", icon: "upload", accent: true },
             { id: "samples", label: "Preview", icon: "grid" },
             { id: "files", label: "Files", icon: "file", badge: allFiles.length, onPick: () => { setSideOpen(true); setView("files"); } },
             { id: "status", label: "Status", icon: "clock", target: "files", onPick: () => { setSideOpen(true); setView("status"); } },
+            actionable && { id: "action", label: ACTION_LABEL[run.current_stage] || "Your step", icon: "upload", accent: true },
           ].filter(Boolean)}
           sideView={sideView}
         />
@@ -411,31 +411,6 @@ export default function RunHistory({ runNumber, user, onBack, onChanged, onSilen
         </div>
       )}
 
-      {/* The action itself — Approve/Reject or Upload — sits at the very top, above the
-          preview. It's the one thing that matters most when it's your turn. */}
-      {actionable && (
-        <section data-sec="action" style={SEC_MARGIN} className="card p-3.5 border-l-4 border-l-accent-600 shrink-0">
-          {!STAGE_BY_ID[run.current_stage]?.review && (
-            <header className="mb-3">
-              <h2 className="text-base font-bold">
-                {STAGE_BY_ID[run.current_stage]?.heading || STAGE_BY_ID[run.current_stage]?.title}
-              </h2>
-            </header>
-          )}
-          <RunActionForm
-            run={run}
-            user={user}
-            compact
-            onOpenFile={openReviewFile}
-            onDone={(updated) => {
-              const msg = doneMessage(run, updated);
-              setRun(updated);
-              onChanged?.(msg);
-            }}
-          />
-        </section>
-      )}
-
       {/* Tabs for screens below lg: one panel at a time */}
       <div className="lg:hidden shrink-0">
         <SegTabs
@@ -516,6 +491,30 @@ export default function RunHistory({ runNumber, user, onBack, onChanged, onSilen
           </aside>
         ) : null}
       </div>
+
+      {/* The action itself — Approve/Reject or Upload — sits below the preview. It's the one thing that matters most when it's your turn. */}
+      {actionable && (
+        <section data-sec="action" style={SEC_MARGIN} className="card p-3.5 border-l-4 border-l-accent-600 shrink-0">
+          {!STAGE_BY_ID[run.current_stage]?.review && (
+            <header className="mb-3">
+              <h2 className="text-base font-bold">
+                {STAGE_BY_ID[run.current_stage]?.heading || STAGE_BY_ID[run.current_stage]?.title}
+              </h2>
+            </header>
+          )}
+          <RunActionForm
+            run={run}
+            user={user}
+            compact
+            onOpenFile={openReviewFile}
+            onDone={(updated) => {
+              const msg = doneMessage(run, updated);
+              setRun(updated);
+              onChanged?.(msg);
+            }}
+          />
+        </section>
+      )}
     </div>
   );
 }

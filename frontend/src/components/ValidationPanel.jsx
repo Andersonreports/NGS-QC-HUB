@@ -87,14 +87,14 @@ export default function ValidationPanel({ runNumber, version }) {
     : { cls: "border-rose-200 bg-rose-50/40", emoji: "🔎", text: `${needLook.length} of ${live.length} checks need a look`, sub: "Click a check to see which samples and why." };
 
   return (
-    <section className={`rounded-2xl border ${head.cls} shrink-0 p-3 sm:p-4`}>
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 mb-3">
-        <span className="text-lg leading-none" aria-hidden="true">{head.emoji}</span>
-        <h2 className="text-sm font-bold text-slate-800">Validation: {head.text}</h2>
-        <span className="text-xs text-slate-500">{head.sub}</span>
+    <section className={`rounded-2xl border ${head.cls} shrink-0 px-3 py-2`}>
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 mb-2">
+        <span className="text-sm leading-none" aria-hidden="true">{head.emoji}</span>
+        <h2 className="text-[13px] font-bold text-slate-800">Validation: {head.text}</h2>
+        <span className="text-[11px] text-slate-500">{head.sub}</span>
       </div>
 
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-2.5">
+      <div className="flex flex-wrap gap-1.5">
         {data.stages.map((s) => {
           const tone = TONE[s.status] || TONE.pending;
           const active = s.id === openId;
@@ -105,17 +105,17 @@ export default function ValidationPanel({ runNumber, version }) {
               disabled={!clickable}
               onClick={() => setPicked(active ? null : s.id)}
               aria-expanded={clickable ? active : undefined}
-              className={`text-left rounded-xl border px-3 py-2.5 transition ${tone.card} ${
+              className={`text-left rounded-lg border px-2.5 py-1.5 transition ${tone.card} ${
                 active ? `ring-2 ${tone.ring} shadow-sm` : clickable ? "hover:shadow-sm hover:-translate-y-px" : "cursor-default"
               }`}
             >
-              <span className="flex items-center gap-2">
-                <Icon name={tone.icon} size={16} className={`${tone.iconCls} shrink-0`} />
-                <span className="text-sm font-semibold text-slate-800 truncate">{s.title}</span>
-                {clickable && <Icon name="chevronDown" size={14} className={`ml-auto text-slate-400 shrink-0 transition-transform ${active ? "rotate-180" : ""}`} />}
+              <span className="flex items-center gap-1.5">
+                <Icon name={tone.icon} size={14} className={`${tone.iconCls} shrink-0`} />
+                <span className="text-xs font-semibold text-slate-800 whitespace-nowrap">{s.title}</span>
+                <span className="text-[11px] text-slate-500 whitespace-nowrap">· {cardLine(s)}</span>
+                {clickable && <Icon name="chevronDown" size={14} className={`text-slate-400 shrink-0 transition-transform ${active ? "rotate-180" : ""}`} />}
               </span>
-              <span className="block text-xs text-slate-600 mt-1 pl-6">{cardLine(s)}</span>
-            </button>
+                          </button>
           );
         })}
       </div>
