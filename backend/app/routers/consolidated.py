@@ -225,9 +225,14 @@ _HS_COL = {"PCT_TARGET_BASES_1X": "1X", "PCT_TARGET_BASES_20X": "20X"}
 _OP_SIGN = {"gt": ">", "gte": "≥", "lt": "<", "lte": "≤", "eq": "=", "neq": "≠"}
 
 
+from ..sheet_ingest import is_ntc  # noqa: E402
+
+
 def _fastp_eval(fp_cfg, data: dict, sid: str):
     """The Fastp status of a sample from the thresholds; "pass" / "fail" chosen by hand (Edit mode)
     flips it to the configured passing / failing tier."""
+    if is_ntc(sid):  # negative control: no status
+        return None
     after = (data["fastp"].get(sid) or {}).get("after") or {}
     auto = FT.evaluate(fp_cfg, after) if fp_cfg else None
     want = (data.get("fastp_status_override") or {}).get(sid)
@@ -914,11 +919,15 @@ def _vcf_cfg(data: dict):
 
 
 def _hs_eval(cfg, data: dict, sid):
+    if is_ntc(sid):  # negative control: no status
+        return None
     return QR.evaluate(cfg, data["hs"].get(sid), (data["hs_status_override"] or {}).get(sid))
 
 
 def _vcf_eval(cfg, data: dict, sid):
     """The VCF QC verdict of one sample: below the column mean in any metric = Fail, unless set by hand."""
+    if is_ntc(sid):
+        return None
     return QR.evaluate(cfg, data["vcf"].get(sid), (data["vcf_status_override"] or {}).get(sid))
 
 

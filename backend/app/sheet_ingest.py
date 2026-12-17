@@ -126,6 +126,8 @@ def ingest_consolidated_excel(
             for j in range(len(columns))
         }
         qc_pass, resequencing, manual = old_qc.get(i, (QC_PASS_DEFAULT, RESEQUENCING_DEFAULT, 0))
+        if is_ntc(*[v for c, v in cells.items() if _name_key(c) in ("sampleid", "andersonid")]):
+            qc_pass = ""
         db.add(models.SheetRow(
             sheet_id=sheet.id, row_index=i, cells_json=json.dumps(cells),
             qc_pass=qc_pass, resequencing=resequencing, qc_manual=manual,
@@ -135,6 +137,14 @@ def ingest_consolidated_excel(
     sync_run_qc(db, run, sheet)
 
     return sheet
+
+
+_NTC_RE = re.compile(r"(^|[_\-.\s])ntc([_\-.\s\d]|$)", re.IGNORECASE)
+
+
+def is_ntc(*ids) -> bool:
+    """Negative control (e.g. EXOME-NTC): gets no Pass/Fail."""
+    return any(i and _NTC_RE.search(str(i)) for i in ids)
 
 
 def _qc_key(v) -> str:
@@ -151,9 +161,13 @@ def apply_failed_qc(db: Session, sheet: models.Sheet, failed: dict) -> bool:
     bad = {_qc_key(k) for k in failed}
     changed = False
     for row in db.query(models.SheetRow).filter(models.SheetRow.sheet_id == sheet.id).all():
+        cells = json.loads(row.cells_json)
+        if is_ntc(*[cells.get(c) for c in cols]):
+            if row.qc_pass != "":
+                row.qc_pass, changed = "", True
+            continue
         if row.qc_manual:
             continue
-        cells = json.loads(row.cells_json)
         ids = [_qc_key(cells.get(c)) for c in cols if cells.get(c)]
         if ids:
             want = "Fail" if any(i in bad for i in ids) else "Pass"

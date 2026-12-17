@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import ReSeqTag from "./ReSeqTag"
 import { createPortal } from "react-dom";
 import { api, downloadSampleReport, keepExport } from "../api";
 import ExportDialog from "./ExportDialog";
@@ -190,7 +191,7 @@ function CellValue({ col, val }) {
     case "description":
       return <span className="font-mono text-xs text-slate-600">{val}</span>;
     case "genid":
-      return <span className="font-mono text-xs text-slate-500">{val}</span>;
+      return <span className="font-mono text-xs text-slate-500">{val}<ReSeqTag gen={val} /></span>;
     case "test":
       return <TestTag value={val} short />;
     case "client":

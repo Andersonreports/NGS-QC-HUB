@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import ReSeqTag from "./ReSeqTag"
 import { createPortal } from "react-dom";
 import { api, downloadSampleList, downloadSampleReport } from "../api";
 import PeriodFilter, { periodLabel } from "./PeriodFilter";
@@ -309,7 +310,7 @@ export default function SampleListDialog({ category, period, title, tone, onClos
                       <td className="px-3 py-2.5 font-mono text-xs font-semibold text-slate-800 whitespace-nowrap">{s.sample_id || "-"}</td>
                       <td className="px-3 py-2.5 text-slate-700">{s.sample_name || "-"}</td>
                       <td className="px-3 py-2.5 text-slate-600 whitespace-nowrap">{s.description || "-"}</td>
-                      <td className="px-3 py-2.5 font-mono text-xs text-slate-600 whitespace-nowrap">{s.gen_id || "-"}</td>
+                      <td className="px-3 py-2.5 font-mono text-xs text-slate-600 whitespace-nowrap">{s.gen_id || "-"}<ReSeqTag gen={s.gen_id} /></td>
                       <td className="px-3 py-2.5 text-slate-700 whitespace-nowrap">{s.test || "-"}</td>
                       <td className="px-3 py-2.5 text-slate-600 whitespace-nowrap tabular-nums">{formatDate(s.date) || "-"}</td>
                       <td className="px-3 py-2.5 font-mono text-xs text-slate-600 whitespace-nowrap">{s.run}</td>

@@ -46,6 +46,8 @@ MODULES = [
     ("overrepresented sequences", "Overrepresented Sequences"),
     ("adapter content", "Adapter Content"),
 ]
+from .sheet_ingest import is_ntc as _is_ntc  # noqa: E402
+
 STATUS_RGB = {"PASS": (92, 184, 92), "WARN": (253, 227, 145), "FAIL": (217, 83, 79)}
 YELLOW = (255, 255, 0)
 HEADER_GREEN = (146, 208, 80)
@@ -546,7 +548,7 @@ def _fastp_pages(pdf, plan: Plan):
                      b.get("reads"), b.get("size"), b.get("q30"), b.get("total"),
                      a.get("reads"), a.get("size"), a.get("q30"), a.get("total")])
         try:
-            res = FT.evaluate(cfg, a) if cfg and a else None
+            res = FT.evaluate(cfg, a) if cfg and a and not _is_ntc(s["sample_id"], s.get("gen_id")) else None
         except Exception:
             res = None
         if res and res.get("pass") is False:

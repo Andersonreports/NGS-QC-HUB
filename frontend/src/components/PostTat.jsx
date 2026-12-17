@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import ReSeqTag from "./ReSeqTag"
 import { createPortal } from "react-dom";
 import { api, downloadTatCustom } from "../api";
 import ExportDialog from "./ExportDialog";
@@ -322,7 +323,7 @@ function TatRun({ runNumber, onBack }) {
                           <td className="px-2.5 py-1.5 whitespace-nowrap text-slate-500">{shownRunNo}</td>
                           <td className="px-2.5 py-1.5 whitespace-nowrap">{r.sample_name}</td>
                           <td className="px-2.5 py-1.5 whitespace-nowrap font-mono">{r.anderson_id}</td>
-                          <td className="px-2.5 py-1.5 whitespace-nowrap">{r.gen_id}</td>
+                          <td className="px-2.5 py-1.5 whitespace-nowrap">{r.gen_id}<ReSeqTag gen={r.gen_id} /></td>
                           <td className="px-2.5 py-1.5 whitespace-nowrap max-w-[16rem] truncate" title={r.test || ""}>{r.test}</td>
                           <td className="px-2.5 py-1.5 whitespace-nowrap max-w-[18rem] truncate" title={r.client || ""}>{r.client}</td>
                           <td className="p-0" title={r.received_file ? `Helper file: ${r.received_file}` : "No RAW DATA RECEIVED date in the helper file; type one (DD-MM-YYYY)"}>

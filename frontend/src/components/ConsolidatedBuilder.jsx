@@ -1,4 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import ReSeqTag from "./ReSeqTag"
 import { createPortal } from "react-dom";
 import { api, downloadChecklistSubset, downloadFastpHtmlExcel, downloadGeneratedConsolidated, downloadStageExcel, downloadStandardAl, downloadVcfExcel } from "../api";
 import { Alert, ClientChip, SampleTypeChips, sampleTypeCell, GenderChip, Icon, Spinner, formatDateTime } from "./ui";
@@ -1111,18 +1112,20 @@ function SampleInfoStage({ state, setState, runNumber, continueRef }) {
   const genOf = (s) => val(s.sample_id, "gen_id");
   const genTally = tally(genOf), andTally = tally((s) => s.anderson_id);
   // A sample-type ending (…_6940AF for an AF sample; also CVS / POC / PB) is part of the lab's
-  // naming, not a different format, so it is left out of the comparison.
-  const shapeOf = (v) => txt(v).toLowerCase().replace(/[-_ ]?(af|cvs|poc|pb)$/, "").replace(/\d+/g, "#");
+  // naming, not a different format, so it is left out of the comparison. So is a re-sequence "A" (…_7044_A).
+  const shapeOf = (v) => txt(v).toLowerCase().replace(/(?:[-_ ]a|(?<=\d)a)+$/, "").replace(/[-_ ]?(af|cvs|poc|pb)$/, "").replace(/\d+/g, "#");
   const shapes = tally((s) => shapeOf(genOf(s)));
   const filledGen = state.samples.filter((s) => txt(genOf(s))).length;
   const [usual, usualN] = [...shapes.entries()].sort((a, b) => b[1] - a[1])[0] || [];
   const usualShape = usualN >= 3 && usualN * 2 > filledGen ? usual : null;
   const example = usualShape && txt(genOf(state.samples.find((s) => shapeOf(genOf(s)) === usualShape)));
+  // A negative control (EXOME-NTC / GEN_NTC_006) has its own Gen ID format: never flagged for it.
+  const isNtc = (...ids) => ids.some((x) => /(^|[_\-.\s])ntc([_\-.\s\d]|$)/i.test(String(x ?? "")));
   const idWarn = (s) => {
     const g = txt(genOf(s)), a = txt(s.anderson_id), out = { gen: [], and: [] };
     if (g && genTally.get(g.toLowerCase()) > 1) out.gen.push(`${genTally.get(g.toLowerCase())} samples have this Gen ID`);
     if (g && /\s/.test(g)) out.gen.push("Gen ID contains a space");
-    else if (g && usualShape && shapeOf(g) !== usualShape) out.gen.push(`Gen ID doesn't look like the others (e.g. ${example})`);
+    else if (g && usualShape && !isNtc(g, s.sample_id, s.anderson_id) && shapeOf(g) !== usualShape) out.gen.push(`Gen ID doesn't look like the others (e.g. ${example})`);
     if (a && andTally.get(a.toLowerCase()) > 1) out.and.push(`${andTally.get(a.toLowerCase())} samples have this Anderson ID`);
     return out;
   };
@@ -1142,7 +1145,7 @@ function SampleInfoStage({ state, setState, runNumber, continueRef }) {
   // order) and stay put while the rest scroll sideways. Pasting from Excel still follows `fields`.
   const columns = [
     { id: "n", head: "#", cls: () => "text-slate-400 tabular-nums", cell: (s, i) => i + 1 },
-    { id: "sample_id", head: "Sample_ID", cls: () => "font-mono text-xs whitespace-nowrap", cell: (s) => s.sample_id },
+    { id: "sample_id", head: "Sample_ID", cls: () => "font-mono text-xs whitespace-nowrap", cell: (s) => <>{s.sample_id}<ReSeqTag gen={val(s.sample_id, "gen_id")} /></> },
     { id: "sample_name", head: "Sample name", cls: (s) => `text-xs min-w-[14rem] ${sampleTypeCell(s.sample_name, s.anderson_id)}`,
       cell: (s) => <>{s.sample_name}<SampleTypeChips name={s.sample_name} id={s.anderson_id} className="ml-1.5" /></> },
     { id: "anderson_id", head: "Anderson ID", cls: () => "font-mono text-xs whitespace-nowrap",
@@ -2068,7 +2071,7 @@ Save and move to the next stage anyway? You can come back to add the remaining H
   const fpCols = [
     { id: "n", head: "#", side: "left", cls: () => "text-slate-400", cell: (row, i) => i + 1 },
     { id: "sample_id", head: "Sample_ID", side: "left", cls: () => "font-mono text-xs whitespace-nowrap", cell: (row) => row.sample_id },
-    { id: "gen_id", head: "Gen_ID", side: "left", cls: () => "font-mono text-xs whitespace-nowrap", cell: (row) => row.gen_id },
+    { id: "gen_id", head: "Gen_ID", side: "left", cls: () => "font-mono text-xs whitespace-nowrap", cell: (row) => <>{row.gen_id}<ReSeqTag gen={row.gen_id} /></> },
     { id: "status", head: "Status", side: "right", cls: () => "whitespace-nowrap", cell: (row) => {
       // After clicking Edit, a status can be flipped Pass <-> Fail by hand; "Auto" goes back to the thresholds.
       if (locked || !row.status) return <StatusChip status={row.status} config={state.fastp_thresholds?.config} />;
@@ -2493,7 +2496,7 @@ function ChecklistStage({ state, setState, runNumber, continueRef }) {
                 <li key={r.sample_id} className="flex flex-wrap items-start gap-x-4 gap-y-1 py-1.5">
                   <div className="min-w-[14rem] flex-1">
                     <div className="font-medium text-slate-800">{r.values[colAt("Sample_Name")] || r.sample_id}</div>
-                    <div className="font-mono text-xs text-slate-500">{[r.sample_id, r.values[colAt("Anderson_ID")], r.values[colAt("Gen_ID")]].filter(Boolean).join(" · ")}</div>
+                    <div className="font-mono text-xs text-slate-500">{[r.sample_id, r.values[colAt("Anderson_ID")], r.values[colAt("Gen_ID")]].filter(Boolean).join(" · ")}<ReSeqTag gen={r.values[colAt("Gen_ID")]} /></div>
                   </div>
                   <div className="flex items-center gap-1.5 text-xs text-slate-600">
                     TRF <GenderChip value={r.values[colAt("Gender_TRF")]} /> vs IGV <GenderChip value={r.values[colAt("Gender_IGV")]} />
@@ -2563,6 +2566,7 @@ function ChecklistStage({ state, setState, runNumber, continueRef }) {
                           <option value="Female">Female</option>
                         </select>
                       ) : /^gender_/i.test(cols[i]) ? <GenderChip value={v} />
+                        : /^gen_id$/i.test(cols[i]) ? <>{v ?? ""}<ReSeqTag gen={v} /></>
                         : /^test$/i.test(cols[i]) && v ? <TestTag short value={String(v).trim()} />
                         : v === null || v === undefined ? "" : String(v)}
                     </td>
@@ -2806,7 +2810,7 @@ function HsManual({ state, qcr, busy, onSave, onClose, embedded, readOnly, canPi
         <Icon name="grid" size={11} className="opacity-40 group-hover/sid:opacity-100" />
       </button>
     ) }) },
-    { id: "gen", head: "Gen ID", sort: true, cell: (h) => ({ cls: "px-2 py-1 font-mono text-slate-500 whitespace-nowrap", body: genIds[h.sample_id] || "—" }) },
+    { id: "gen", head: "Gen ID", sort: true, cell: (h) => ({ cls: "px-2 py-1 font-mono text-slate-500 whitespace-nowrap", body: <>{genIds[h.sample_id] || "—"}<ReSeqTag gen={genIds[h.sample_id]} /></> }) },
     { id: "status", head: "Status", sort: !!qcr?.configured, cell: (h) => noteCell(h, "status") },
     ...cols.map((l) => ({ id: l, head: l, sort: true, rules: rulesOf(l), mean: meanOf(l), cell: (h) => metricCell(h, l) })),
     { id: "review", head: "Review", cell: reviewCell },
@@ -3132,7 +3136,7 @@ function VcfQcStage({ state, setState, runNumber, continueRef }) {
   const rulesOf = (k) => (qcr.ruleBased ? (qcr.rules?.config?.rules || []).filter((r) => r.enabled && r.metric === k) : []);
   const vCols = [
     { id: "sample", head: "Sample_ID", sort: true, cls: () => "font-mono text-xs whitespace-nowrap", cell: (r) => r.sample_id },
-    { id: "gen", head: "Gen_ID", sort: true, cls: () => "font-mono text-xs whitespace-nowrap", cell: (r) => r.gen_id || "—" },
+    { id: "gen", head: "Gen_ID", sort: true, cls: () => "font-mono text-xs whitespace-nowrap", cell: (r) => <>{r.gen_id || "—"}<ReSeqTag gen={r.gen_id} /></> },
     // No Status column until there is data to take the means of.
     ...(qcr.configured ? [{ id: "status", head: "Status", sort: true, cls: () => "whitespace-nowrap",
       cell: (r) => <QcChip qc={r.qc} rules={qcr.rules} sid={r.sample_id} onPick={editing && !locked ? qcr.pick : null} /> }] : []),
@@ -3904,7 +3908,7 @@ function FailedSamples({ rows, head, statusCol, runNumber, manual }) {
               {rows.map((row, i) => (
                 <tr key={i} className="hover:bg-rose-50/40 align-top">
                   {[C.sno, C.id, C.name, C.gen, C.test].map((c, j) => (
-                    <td key={j} className={`px-3 py-1.5 whitespace-nowrap ${j === 1 ? "font-mono" : ""} text-slate-700`}>{c >= 0 ? v0(row[c]) : ""}</td>
+                    <td key={j} className={`px-3 py-1.5 whitespace-nowrap ${j === 1 ? "font-mono" : ""} text-slate-700`}>{c >= 0 ? v0(row[c]) : ""}{c === C.gen && c >= 0 && <ReSeqTag gen={row[c]} />}</td>
                   ))}
                   <td className="px-3 py-1.5"><ChecklistStatus value={row[statusCol]} manual={manual(row)} /></td>
                 </tr>

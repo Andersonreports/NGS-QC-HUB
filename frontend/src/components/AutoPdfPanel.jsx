@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import ReSeqTag from "./ReSeqTag"
 import { api } from "../api";
 import { Alert, Icon, Spinner } from "./ui";
 
@@ -199,7 +200,7 @@ export default function AutoPdfPanel({ run, onDone }) {
           {showLeftOut && info.left_out.length > 0 && (
             <ul className="rounded-xl border border-amber-200 bg-amber-50/60 px-3 py-2 space-y-0.5 text-xs text-amber-900 fade-up">
               {info.left_out.map((s) => (
-                <li key={s.sample_id}><span className="font-mono font-semibold">{s.sample_id}</span> · {s.gen_id || "—"} · {s.reason}</li>
+                <li key={s.sample_id}><span className="font-mono font-semibold">{s.sample_id}</span> · {s.gen_id || "—"}<ReSeqTag gen={s.gen_id} /> · {s.reason}</li>
               ))}
             </ul>
           )}

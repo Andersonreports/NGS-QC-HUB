@@ -880,37 +880,22 @@ _STATUS_STYLE = {  # Excel's standard Good / Bad cell colours
 
 def checklist_status(fastp_res, hs_res, hs_rules: bool, has_hs: bool, hs_manual, vcf_res, vcf_rules: bool,
                      has_vcf: bool, trf, igv) -> str:
-    """Checklist sheet Status: PASS only when Fastp, Gender, HS metrics and VCF QC all passed, else
-    "FAIL – <stages>". Missing data counts as a failure; missing VCF data always does (with or without
-    VCF rules). A Pass/Fail typed by hand in the HS metrics table wins over its rule; HS values and VCF
-    values are judged only when they have rules (or a hand-typed status)."""
+    """Checklist sheet Status: "FAIL – <stages>" only when a value is actually out of rule / mismatched.
+    Missing or incomplete values are NOT a failure (the sample goes for approval as PASS). A Pass/Fail
+    typed by hand in the HS metrics table wins over its rule."""
     failed = []
-    if fastp_res is None:
-        failed.append("Fastp (missing)")
-    elif fastp_res.get("pass") is None:
-        failed.append("Fastp (undefined)")
-    elif fastp_res["pass"] is False:
+    if fastp_res is not None and fastp_res.get("pass") is False:
         failed.append("Fastp")
-    g = gender_status(trf, igv)
-    if g == "Mismatch":
+    if gender_status(trf, igv) == "Mismatch":
         failed.append("Gender")
-    elif g == "Pending":
-        failed.append("Gender (missing)")
     manual = str(hs_manual or "").strip().lower()
     if "fail" in manual:
         failed.append("HS metrics")
     elif "pass" in manual:
         pass
-    elif hs_rules:
-        if not has_hs or (hs_res and hs_res["key"] == "incomplete"):
-            failed.append("HS metrics (missing)")
-        elif hs_res and hs_res["key"] == "fail":
-            failed.append("HS metrics")
-    # VCF QC: no VCF data is always a failure, on every server, whether or not VCF rules are set up
-    # (rules are stored per server). The values themselves are judged only when rules exist.
-    if not has_vcf or (vcf_res and vcf_res["key"] == "incomplete"):
-        failed.append("VCF QC (missing)")
-    elif vcf_rules and vcf_res and vcf_res["key"] == "fail":
+    elif hs_rules and hs_res and hs_res["key"] == "fail":
+        failed.append("HS metrics")
+    if vcf_rules and vcf_res and vcf_res["key"] == "fail":
         failed.append("VCF QC")
     return "FAIL – " + ", ".join(failed) if failed else "PASS"
 
@@ -1317,6 +1302,8 @@ def build_workbook(standard_al_path: str, ordered: list[dict], info: dict, fastp
                 bool((vcf or {}).get(sid)), v.get("gender_trf"), v.get("gender_igv"))
         if (status_override or {}).get(s["sample_id"]) in ("PASS", "FAIL"):  # chosen by hand in the Checklist
             row[15] = status_override[s["sample_id"]]
+        if re.search(r"(^|[_\-.\s])ntc([_\-.\s\d]|$)", str(s["sample_id"]), re.IGNORECASE):
+            row[15] = ""  # negative control: no Pass/Fail
         row = row[:13] + [row[15], row[13], row[14], row[16]]
         for c, val in enumerate(row, 1):
             cell = ws.cell(r_i, c, val)

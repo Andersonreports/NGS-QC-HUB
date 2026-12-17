@@ -183,7 +183,9 @@ def build_report(run, draft, approver: dict | None = None) -> dict:
                        ("vcf", {}), ("fastp_review", {})):
         data.setdefault(k, default)
     al = C.active_samples(al, data)  # samples removed from the run (failed MD5sum) are left out
-    ordered = C.ordered_samples(al["samples"], data["sample_info"])
+    from .sheet_ingest import is_ntc
+    ordered = [s for s in C.ordered_samples(al["samples"], data["sample_info"])
+               if not is_ntc(s["sample_id"], (data["sample_info"].get(s["sample_id"]) or {}).get("gen_id"))]  # NTC: never pass/fail
     sections = [b(run, al, data, ordered) for b in SECTION_BUILDERS]
     attention = [s["title"] for s in sections if s["fail"]]
     return {
