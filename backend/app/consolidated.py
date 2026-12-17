@@ -136,12 +136,12 @@ def gen_number(gen_id: str):
 
 
 def total_gb(reads: str, size: str) -> str:
-    """The Fastp sheet's 'Total data generated' formula, exactly:
-    ROUND(VALUE(SUBSTITUTE(SUBSTITUTE(reads," M",""),".","")) * VALUE(SUBSTITUTE(size,"bp","")) / 10^9, 2) & " GB"
+    """Total data generated = reads (millions) x read size (bp) / 1000, exact decimal maths, rounded
+    half-up to 2 decimals. Call it with the SAME part's reads and size (before/before, after/after).
     """
-    r = int(reads.replace(" M", "").replace(".", ""))
-    s = int(size.replace("bp", ""))
-    d = (Decimal(r * s) / Decimal(10 ** 9)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    r = Decimal(reads.replace("M", "").replace(",", "").strip())  # reads in millions, any number of decimals
+    s = Decimal(size.lower().replace("bp", "").strip())
+    d = (r * s / Decimal(1000)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
     return f"{d.normalize():f} GB"
 
 
@@ -924,8 +924,7 @@ def checklist_rows(ordered: list[dict], info: dict, fastp: dict, hs: dict, tat: 
         v, fp, m = info.get(sid, {}), fastp.get(sid) or {}, hs.get(sid) or {}
         b, a = fp.get("before") or {}, fp.get("after") or {}
         before = total_gb(b["reads"], b["size"]) if b.get("reads") and b.get("size") else None
-        # Reproduces the reference workbook: After data = AFTER reads x BEFORE read size.
-        after = total_gb(a["reads"], b["size"]) if a.get("reads") and b.get("size") else None
+        after = total_gb(a["reads"], a["size"]) if a.get("reads") and a.get("size") else None
         rows.append([
             i, s["anderson_id"], s["sample_name"], v.get("test"), tat.get(sid) or None, v.get("gen_id"),
             v.get("gender_trf"), v.get("gender_igv"), before, after, a.get("q30"),
@@ -1205,13 +1204,13 @@ def build_workbook(standard_al_path: str, ordered: list[dict], info: dict, fastp
         fp = fastp.get(sid) or {}
         b, a = fp.get("before") or {}, fp.get("after") or {}
         has_b = bool(b.get("reads") and b.get("size"))
-        has_a = bool(a.get("reads") and b.get("size"))
+        has_a = bool(a.get("reads") and a.get("size"))
         row = [i, s["sample_id"], s["sample_name"], (info.get(sid) or {}).get("gen_id"),
                b.get("reads"), b.get("size"), b.get("q30"),
                f'=ROUND(VALUE(SUBSTITUTE(SUBSTITUTE(E{r}, " M", ""), ".", "")) * VALUE(SUBSTITUTE(F{r}, "bp", "")) / 10^9,2) & " GB"' if has_b else None,
                a.get("reads"), a.get("size"), a.get("q30"),
-               # Same as the reference workbook: multiplies by F (BEFORE read size), not J.
-               f'=ROUND(VALUE(SUBSTITUTE(SUBSTITUTE(I{r}, " M", ""), ".", "")) * VALUE(SUBSTITUTE(F{r}, "bp", "")) / 10^9,2) & " GB"' if has_a else None,
+               # AFTER total = AFTER reads (I) x AFTER size (J).
+               f'=ROUND(VALUE(SUBSTITUTE(SUBSTITUTE(I{r}, " M", ""), ".", "")) * VALUE(SUBSTITUTE(J{r}, "bp", "")) / 10^9,2) & " GB"' if has_a else None,
                ((fastp_status or {}).get(sid) or {}).get("label"),
                (fastp_reason or {}).get(sid),
                (fastp_review or {}).get(sid)]
@@ -1221,7 +1220,7 @@ def build_workbook(standard_al_path: str, ordered: list[dict], info: dict, fastp
         if has_b:
             formula_values[("Fastp", f"H{r}")] = total_gb(b["reads"], b["size"])
         if has_a:
-            formula_values[("Fastp", f"L{r}")] = total_gb(a["reads"], b["size"])
+            formula_values[("Fastp", f"L{r}")] = total_gb(a["reads"], a["size"])
 
     # ---- HS-Metrices (metrics down, one column per sample)
     t = tpl["HS-Metrices"]
@@ -1262,8 +1261,8 @@ def build_workbook(standard_al_path: str, ordered: list[dict], info: dict, fastp
                 ws.cell(r, c, m.get(name))
         f = fastp.get(sid) or {}
         fa, fb = f.get("after") or {}, f.get("before") or {}
-        if fa.get("reads") and fb.get("size"):
-            ws.cell(55, c, total_gb(fa["reads"], fb["size"]))
+        if fa.get("reads") and fa.get("size"):
+            ws.cell(55, c, total_gb(fa["reads"], fa["size"]))
         # Status (from manual notes or QC rules) and Review
         notes = (hs_notes or {}).get(sid, {})
         qc = (hs_qc or {}).get(sid)

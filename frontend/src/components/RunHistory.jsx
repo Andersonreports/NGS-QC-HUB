@@ -1,6 +1,6 @@
-import { useContext, useEffect, useRef, useState } from "react";
-import { BuildNavContext } from "../buildNav";
-import { api } from "../api";
+import { useEffect, useRef, useState } from "react";
+import { api, setBuildScope } from "../api";
+import { ConsolidatedBuilder } from "./ConsolidatedBuilder";
 import {
   ROLES,
   STAGES,
@@ -34,6 +34,28 @@ const BAR = "rounded-2xl bg-white/90 ring-1 ring-white/70 shadow-sm";
  *   smaller screens: one full-width panel at a time, switched with the Preview / Files /
  *                    Status tabs, and the page scrolls normally.
  */
+/** Wraps the inline Build QC builder: scrolls inside the preview area and adds an in-page Full screen toggle. */
+function InlineBuild({ children }) {
+  const [isFs, setIsFs] = useState(false);
+  useEffect(() => {
+    if (!isFs) return;
+    const onKey = (e) => e.key === "Escape" && setIsFs(false);
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [isFs]);
+  const btn = (
+    <button type="button" className="btn-ghost py-1.5 px-3 text-xs" onClick={() => setIsFs((v) => !v)} title={isFs ? "Exit full screen (Esc)" : "Full screen"}>
+      <Icon name="expand" size={14} /> {isFs ? "Exit full screen" : "Full screen"}
+    </button>
+  );
+  // Full screen stays inside the page: the builder just expands over the app instead of using browser fullscreen.
+  return (
+    <div className={isFs ? "fixed inset-0 z-[60] bg-white overflow-auto" : "h-full overflow-auto"}>
+      {children(isFs, btn)}
+    </div>
+  );
+}
+
 export default function RunHistory({ runNumber, user, onBack, onChanged, onSilentChange, refreshKey }) {
   const [run, setRun] = useState(null);
   const [error, setError] = useState(null);
@@ -46,7 +68,6 @@ export default function RunHistory({ runNumber, user, onBack, onChanged, onSilen
   const [mainMode, setMainMode] = useState(null);
   const [moreOpen, setMoreOpen] = useState(false);
   const role = user?.role;
-  const goBuild = useContext(BuildNavContext);
 
   useEffect(() => {
     let alive = true;
@@ -144,6 +165,7 @@ export default function RunHistory({ runNumber, user, onBack, onChanged, onSilen
 
   // Which document's approval the revert dialog is open for (null = closed).
   const [revertDoc, setRevertDoc] = useState(null);
+  useEffect(() => () => setBuildScope(null), []);
 
   if (error) {
     return (
@@ -199,7 +221,10 @@ export default function RunHistory({ runNumber, user, onBack, onChanged, onSilen
     : null;
   const autoMode = run.current_stage === "pdf_head_review" && pdfSource ? "pdf" : "sample";
   const wanted = mainMode ?? autoMode;
-  const modeNow = wanted === "pdf" && !pdfSource ? "sample" : wanted;
+  const canBuild = role === "primary_head" || role === "bioinfo_head";
+  const modeNow = wanted === "pdf" && !pdfSource ? "sample" : wanted === "build" && !canBuild ? "sample" : wanted;
+  // The builder's requests go out as Primary Team while it is open here (see setBuildScope in api.js).
+  setBuildScope(modeNow === "build" ? "primary_team" : null);
   // "Open PDF / Excel" in the approval bar: show the file under review and bring it into view.
   const openReviewFile = () => {
     setMainMode(run.current_stage === "pdf_head_review" && pdfSource ? "pdf" : "sample");
@@ -254,11 +279,15 @@ export default function RunHistory({ runNumber, user, onBack, onChanged, onSilen
           {text}
         </button>
       ))}
-      {(role === "primary_head" || role === "bioinfo_head") && (
+      {canBuild && (
         <button
-          onClick={() => goBuild(run.run_number)}
-          title="Open Build QC info for this run"
-          className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-sm font-bold transition-colors text-slate-500 hover:text-slate-800 hover:bg-white/60"
+          role="tab"
+          aria-selected={modeNow === "build"}
+          onClick={() => setMainMode("build")}
+          title="Build QC info for this run"
+          className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-sm font-bold transition-colors ${
+            modeNow === "build" ? "bg-white text-brand-800 shadow ring-1 ring-slate-200" : "text-slate-500 hover:text-slate-800 hover:bg-white/60"
+          }`}
         >
           <Icon name="layers" size={15} />
           Build QC
@@ -431,7 +460,19 @@ export default function RunHistory({ runNumber, user, onBack, onChanged, onSilen
           </div>
           <div className="h-[calc(100dvh-13rem)] min-h-[26rem] lg:h-[calc(100dvh-var(--header-h,7.5rem)-10rem)] lg:min-h-[32rem]">
             <div className="h-full min-h-0">
-              {modeNow === "excel" ? (
+              {modeNow === "build" ? (
+                <InlineBuild>{(fs, fsToolbar) => (
+                  <ConsolidatedBuilder
+                    key={run.run_number}
+                    runNumber={run.run_number}
+                    hideBack
+                    fs={fs}
+                    fsToolbar={fsToolbar}
+                    onClose={() => setMainMode("sample")}
+                    onSubmitted={(updated) => { setMainMode("sample"); if (updated) setRun(updated); onChanged?.("Consolidated Excel submitted for review."); }}
+                  />
+                )}</InlineBuild>
+              ) : modeNow === "excel" ? (
                 <ExcelPreview files={allFiles} runNumber={run.run_number} />
               ) : modeNow === "pdf" ? (
                 <FilePreview key={pdfSource.attachmentId} source={pdfSource} role={user.role} onClear={null} />

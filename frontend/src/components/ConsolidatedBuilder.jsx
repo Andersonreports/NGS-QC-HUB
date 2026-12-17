@@ -357,7 +357,7 @@ function Stepper({ state, step, onStep, preDone = {} }) {
   );
 }
 
-export function ConsolidatedBuilder({ runNumber, onClose, onSubmitted, fs = false, fsToolbar = null }) {
+export function ConsolidatedBuilder({ runNumber, onClose, onSubmitted, fs = false, fsToolbar = null, hideBack = false }) {
   const [state, setState] = useState(null);
   const [step, setStep] = useState("sample_info");
   const [loadError, setLoadError] = useState(null);
@@ -431,7 +431,7 @@ export function ConsolidatedBuilder({ runNumber, onClose, onSubmitted, fs = fals
   return (
     <div data-fs={fs ? "" : undefined} className={fs ? "h-full flex flex-col pb-[4.5rem]" : "card overflow-hidden"}>
       <header className={`flex flex-wrap items-center gap-x-4 gap-y-3 px-4 sm:px-8 py-4 ${fs ? "shrink-0 bg-white border-b border-slate-200" : "border-b border-slate-200 bg-slate-50/70"}`}>
-        <button className="btn-ghost py-1.5 px-3 text-xs" onClick={onClose}>← All runs</button>
+        {!hideBack && <button className="btn-ghost py-1.5 px-3 text-xs" onClick={onClose}>← All runs</button>}
         <div className="flex-1 min-w-0">
           <h2 className={`text-lg font-bold text-slate-900`}>Build consolidated Excel <span className={`font-mono text-brand-700`}>· {runNumber}</span></h2>
           {state && <p className={`text-xs truncate text-slate-500`}>{state.standard_al.filename} · {state.standard_al.sample_count} samples</p>}
