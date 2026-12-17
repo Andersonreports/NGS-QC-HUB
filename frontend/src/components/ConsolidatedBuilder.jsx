@@ -1261,12 +1261,14 @@ function SampleInfoStage({ state, setState, runNumber, continueRef }) {
 
 /* ------------------------------------------------------------- Stage 2 */
 
-// Same formula as the Fastp sheet: ROUND(reads x size / 1e9, 2) — shown for review only.
+// Total data = reads (millions) x size (bp) / 1000, rounded half-up to 2 decimals (same as the backend).
+// Always pass the SAME part's reads and size (before/before, after/after).
 function totalGb(reads, size) {
   try {
-    const r = BigInt(String(reads).replace(" M", "").replace(".", ""));
-    const s = BigInt(String(size).replace("bp", ""));
-    const cents = (r * s * 100n + 500_000_000n) / 1_000_000_000n; // half-up
+    const [ri, rf = ""] = String(reads).replace("M", "").replace(/,/g, "").trim().split(".");
+    const r = BigInt((ri || "0") + rf); // reads x 10^len(rf)
+    const s = BigInt(String(size).toLowerCase().replace("bp", "").trim());
+    const cents = (r * s * 100n + 500n * 10n ** BigInt(rf.length)) / (1000n * 10n ** BigInt(rf.length)); // half-up
     return `${Number(cents) / 100} GB`;
   } catch {
     return "";
@@ -2012,7 +2014,7 @@ function FastpStage({ state, setState, runNumber, continueRef }) {
   // "(95.86%)" -> 95.86, "12.02 GB" -> 12.02 (Total is worked out like the table shows it).
   const numOf = (r, key) => {
     const [p, f] = key.split(".");
-    const raw = f === "total" ? totalGb(val(r, p, "reads"), val(r, "before", "size")) : val(r, p, f);
+    const raw = f === "total" ? totalGb(val(r, p, "reads"), val(r, p, "size")) : val(r, p, f);
     const n = parseFloat(String(raw ?? "").replace(/[^\d.]/g, ""));
     return Number.isNaN(n) ? null : n;
   };
@@ -2272,7 +2274,7 @@ Save and move to the next stage anyway? You can come back to add the remaining H
                 {view.map((row, i) => {
                   if (!matchFilters(row)) return null;
                   const bTotal = totalGb(val(row, "before", "reads"), val(row, "before", "size"));
-                  const aTotal = totalGb(val(row, "after", "reads"), val(row, "before", "size"));
+                  const aTotal = totalGb(val(row, "after", "reads"), val(row, "after", "size"));
                   const st = row.status;
                   const culprit = (f) => !!st && st.key !== "laboratory" && st.details?.[AFTER_PARAM[f]] === st.key;
                   const hlKey = HL_INPUT[st?.color] ? st.color : "grey";
