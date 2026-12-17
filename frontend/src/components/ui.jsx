@@ -124,9 +124,10 @@ export function Alert({ kind = "info", children, onDismiss }) {
     warn: "bg-accent-50 text-accent-900 border-accent-200",
   }[kind];
   return (
-    <div role={kind === "error" ? "alert" : undefined} className={`flex items-start gap-2.5 border rounded-lg px-3.5 py-3 text-sm ${styles}`}>
+    <div role={kind === "error" ? "alert" : undefined} className={`flex items-start gap-2.5 border rounded-lg px-3.5 py-3 text-sm min-w-0 ${styles}`}>
       <Icon name={kind === "success" ? "check" : kind === "error" ? "alertTriangle" : "info"} size={16} className={`mt-0.5 shrink-0 ${kind === "error" ? "text-rose-600" : ""}`} />
-      <div className="flex-1">{children}</div>
+      {/* min-w-0 + overflow-wrap:anywhere so long unbroken text (file paths, URLs) wraps inside the box */}
+      <div className="flex-1 min-w-0 [overflow-wrap:anywhere]">{children}</div>
       {onDismiss && (
         <button onClick={onDismiss} className="opacity-60 hover:opacity-100">
           <Icon name="x" size={15} />
