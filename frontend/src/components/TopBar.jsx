@@ -333,7 +333,7 @@ function Dock({ isAdmin, roles, actingRole, onActingRole, tabs, activeTab, onTab
               {roles.map((rid) => {
                 const sel = rid === actingRole;
                 return (
-                  <li key={rid} role="option" aria-selected={sel} onClick={() => { onActingRole(rid); setRoleOpen(false); }}
+                  <li key={rid} role="option" aria-selected={sel} onMouseDown={(e) => e.preventDefault()} onClick={() => { onActingRole(rid); setRoleOpen(false); }}
                     className={`flex items-center gap-2.5 px-2 py-2 rounded-xl cursor-pointer text-sm font-semibold transition-colors ${sel ? `${PILL} text-white` : "text-slate-300/80 hover:bg-white/10 hover:text-white"}`}>
                     <RoleBadge rid={rid} size="w-7 h-7 text-[0.62rem]" />
                     <span className="flex-1 truncate">{ROLES[rid].label}</span>
