@@ -1460,6 +1460,62 @@ def preview(run_number: str, db: Session = Depends(get_db), user: models.User = 
     return pv
 
 
+def _workbook_summary(run: models.Run, d: models.ConsolidatedDraft) -> dict:
+    """The generated (unedited) stage-wise summary of the workbook as it would be generated now."""
+    import os
+    import tempfile
+    from .. import qc_summary
+    xlsx, _ = _generate(run, d)
+    fd, path = tempfile.mkstemp(suffix=".xlsx")
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(xlsx)
+        return qc_summary.build(path)
+    finally:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+
+
+@router.get("/summary")
+def qc_summary_of_workbook(run_number: str, db: Session = Depends(get_db), user: models.User = Depends(readers)):
+    """Stage-wise QC summary (Fastp / HS metrics / Gender pass-fail with reasons, overall QC) of the workbook
+    as it would be generated now — the Summary tab of Review & submit — with any wording edited by hand."""
+    from .. import qc_summary
+    run = _run(db, run_number)
+    d = _draft(db, run)
+    return qc_summary.apply_edits(_workbook_summary(run, d), _data(d).get("summary_edits"))
+
+
+class SummaryEditBody(BaseModel):
+    texts: Dict[str, str]  # {stage id or "overall": sentence}; empty or equal to the generated one = back to generated
+
+
+@router.put("/summary")
+def edit_qc_summary(run_number: str, body: SummaryEditBody, db: Session = Depends(get_db), user: models.User = Depends(readers)):
+    """Saves the summary wording edited by hand. Only the text changes — no QC value, status or stage is touched,
+    so it is allowed also after the Excel was submitted. The PDF and the report mail use the edited wording."""
+    from .. import qc_summary
+    run = _run(db, run_number)
+    d = _draft(db, run)
+    auto = _workbook_summary(run, d)
+    current = {st["id"]: st["sentence"] for st in auto["stages"]} | {"overall": auto["overall"]["sentence"]}
+    data = _data(d)
+    edits = dict(data.get("summary_edits") or {})
+    for key, text in body.texts.items():
+        if key not in current:
+            continue
+        text = " ".join(text.split())[:1500]
+        if not text or text == current[key]:
+            edits.pop(key, None)
+        else:
+            edits[key] = {"text": text, "base": current[key]}
+    data["summary_edits"] = edits
+    _save(db, d, data, user)
+    return qc_summary.apply_edits(auto, edits)
+
+
 @router.get("/download")
 def download(run_number: str, db: Session = Depends(get_db), user: models.User = Depends(readers)):
     run = _run(db, run_number)

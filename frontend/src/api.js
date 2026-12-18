@@ -371,6 +371,8 @@ export const api = {
     reopen(run, stage) { return request(`${this.base(run)}/stages/${stage}/reopen`, { method: "POST" }); },
     clear(run, stage) { return request(`${this.base(run)}/stages/${stage}/data`, { method: "DELETE" }); },
     preview(run) { return request(`${this.base(run)}/preview`); },
+    summary(run) { return request(`${this.base(run)}/summary`); },
+    saveSummary(run, texts) { return request(`${this.base(run)}/summary`, { method: "PUT", json: { texts } }); },
     reopenRun(run) { return request(`${this.base(run)}/reopen`, { method: "POST" }); },
     removeSamples(run, sampleIds, reason) {
       return request(`${this.base(run)}/samples/remove`, { method: "POST", json: { sample_ids: sampleIds, reason } });

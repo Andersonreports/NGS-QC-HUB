@@ -4058,6 +4058,138 @@ export function ChecklistOnly({ runNumber, onDirty, actionsSlot }) {
 
 /* ------------------------------------------------------------- Review / submit */
 
+/** Copies text to the clipboard. navigator.clipboard exists only on https / localhost, and the app is served over
+ *  plain http on the LAN, so fall back to a hidden textarea + execCommand. */
+async function copyText(text) {
+  try {
+    if (navigator.clipboard && window.isSecureContext) { await navigator.clipboard.writeText(text); return true; }
+  } catch { /* fall through */ }
+  const ta = document.createElement("textarea");
+  ta.value = text; ta.setAttribute("readonly", ""); ta.style.cssText = "position:fixed;top:0;left:0;opacity:0";
+  document.body.appendChild(ta); ta.select();
+  let ok = false;
+  try { ok = document.execCommand("copy"); } catch { ok = false; }
+  document.body.removeChild(ta);
+  return ok;
+}
+
+/** Review & submit → Summary tab: the run's stage-wise QC summary as sentences (editable, copyable), then the
+ *  failed samples with their reasons. Edited wording is saved per run and used by the PDF and the report mail. */
+function QcSummaryView({ runNumber, version }) {
+  const [data, setData] = useState(null);
+  const [err, setErr] = useState(null);
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState({});
+  const [saving, setSaving] = useState(false);
+  const [copied, setCopied] = useState(null);
+  useEffect(() => {
+    let live = true;
+    setData(null); setErr(null); setEditing(false);
+    api.consolidated.summary(runNumber).then((d) => live && setData(d), (e) => live && setErr(e.message));
+    return () => { live = false; };
+  }, [runNumber, version]);
+  if (err) return <Alert kind="error">{err}</Alert>;
+  if (!data) return <div className="py-6"><Spinner /></div>;
+  const { stages, overall } = data;
+  // One editable line per stage, then the overall line; `auto` is the generated wording an edit can be reset to.
+  const lines = [...stages.map((st) => ({ id: st.id, text: st.sentence, auto: st.auto_sentence || st.sentence, edited: !!st.edited, st })),
+    { id: "overall", text: overall.sentence, auto: overall.auto_sentence || overall.sentence, edited: !!overall.edited }];
+  const verdict = { PASS: ["Pass", "border-emerald-200 bg-emerald-50"], FAIL: ["Fail", "border-rose-200 bg-rose-50"] }[overall.verdict]
+    || ["Incomplete", "border-amber-200 bg-amber-50"];
+  const dot = (st) => !st.applicable ? "bg-slate-300" : st.failed ? "bg-rose-500" : st.pending ? "bg-amber-500" : "bg-emerald-500";
+  const withDetail = stages.filter((st) => st.failures.length || st.incomplete.length);
+
+  async function copy() {
+    const text = ["QC Summary", ...lines.slice(0, -1).map((l) => `- ${l.text}`), "", lines[lines.length - 1].text].join("\n");
+    setCopied((await copyText(text)) ? "ok" : "fail");
+    setTimeout(() => setCopied(null), 2200);
+  }
+  function startEdit() { setDraft(Object.fromEntries(lines.map((l) => [l.id, l.text]))); setEditing(true); }
+  async function save() {
+    setSaving(true); setErr(null);
+    try { setData(await api.consolidated.saveSummary(runNumber, draft)); setEditing(false); }
+    catch (e) { setErr(e.message); }
+    finally { setSaving(false); }
+  }
+  const area = (l) => (
+    <div className="flex-1">
+      <textarea value={draft[l.id] ?? ""} onChange={(e) => setDraft({ ...draft, [l.id]: e.target.value })}
+        rows={Math.max(2, Math.ceil((draft[l.id] || "").length / 110))}
+        className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm text-slate-800 focus:border-brand-500 focus:outline-none" />
+      {draft[l.id] !== l.auto && (
+        <button type="button" className="text-xs font-semibold text-brand-700 hover:underline" onClick={() => setDraft({ ...draft, [l.id]: l.auto })}>
+          Reset to generated text
+        </button>
+      )}
+    </div>
+  );
+  return (
+    <div className="space-y-3 max-h-[60vh] overflow-auto pr-1">
+      <div className="rounded-xl border border-slate-200 bg-slate-50 p-4">
+        <div className="flex items-center gap-2 mb-2">
+          <div className="text-xs font-bold uppercase tracking-wide text-slate-500">Run QC summary</div>
+          <div className="ml-auto flex items-center gap-2">
+            {copied === "ok" && <span className="text-xs font-semibold text-emerald-700">Copied</span>}
+            {copied === "fail" && <span className="text-xs font-semibold text-rose-700">Could not copy — select the text and press Ctrl+C</span>}
+            {!editing && <button className="btn-ghost" onClick={copy}><Icon name="clipboard" size={14} /> Copy</button>}
+            {!editing && <button className="btn-ghost" onClick={startEdit}><Icon name="notepadPen" size={14} /> Edit</button>}
+            {editing && <button className="btn-ghost" onClick={() => setEditing(false)} disabled={saving}>Cancel</button>}
+            {editing && <button className="btn-primary" onClick={save} disabled={saving}>{saving ? <Spinner /> : null} Save</button>}
+          </div>
+        </div>
+        {editing ? (
+          <div className="space-y-2.5">
+            {lines.map((l) => (
+              <div key={l.id} className="flex gap-2.5">
+                <span className="w-24 shrink-0 pt-2 text-xs font-semibold text-slate-500">{l.st ? l.st.heading : "Overall QC"}</span>
+                {area(l)}
+              </div>
+            ))}
+            <p className="text-xs text-slate-500">Only the wording changes — no QC value or status. It is used in the consolidated PDF and the report mail. If the QC result changes later, the generated text comes back.</p>
+          </div>
+        ) : (
+          <>
+            <ul className="space-y-2 text-sm text-slate-800 select-text">
+              {lines.slice(0, -1).map((l) => (
+                <li key={l.id} className="flex gap-2.5"><span className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${dot(l.st)}`} />
+                  <span>{l.text}{l.edited && <span className="ml-1.5 rounded bg-slate-200 px-1.5 py-0.5 text-[10px] font-semibold text-slate-600">edited</span>}</span></li>
+              ))}
+            </ul>
+            <div className={`mt-3 rounded-lg border px-3 py-2 text-sm font-semibold select-text ${verdict[1]}`}>
+              {lines[lines.length - 1].text}
+              {lines[lines.length - 1].edited && <span className="ml-1.5 rounded bg-white/70 px-1.5 py-0.5 text-[10px] font-semibold text-slate-600">edited</span>}
+            </div>
+          </>
+        )}
+      </div>
+      {withDetail.length > 0 && (
+        <details className="rounded-xl border border-slate-200 bg-white">
+          <summary className="cursor-pointer px-4 py-2 text-sm font-semibold text-slate-700">Failed samples and reasons</summary>
+          <div className="px-4 pb-3 space-y-3">
+            {withDetail.map((st) => (
+              <div key={st.id}>
+                <h4 className="text-xs font-bold uppercase tracking-wide text-slate-500 mb-1">{st.heading}</h4>
+                <table className="w-full text-xs">
+                  <tbody>
+                    {[...st.failures.map((f) => ({ ...f, k: "fail" })), ...st.incomplete.map((f) => ({ ...f, k: "pending" }))].map((f, i) => (
+                      <tr key={i} className="border-b border-slate-100 last:border-0 align-top">
+                        <td className="py-1.5 pr-3 font-semibold w-64 max-w-[16rem] overflow-hidden text-ellipsis whitespace-nowrap">{f.sample}</td>
+                        <td className={`py-1.5 ${f.k === "fail" ? "text-rose-700" : "text-amber-700"}`}>
+                          {String(f.reason).split("; ").map((r, j) => <div key={j}>{r}</div>)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ))}
+          </div>
+        </details>
+      )}
+    </div>
+  );
+}
+
 function ReviewStage({ state, setState, runNumber, onSubmitted }) {
   const [editing, setEditing] = useState(false);
   const [editAll, setEditAll] = useState(false);
@@ -4101,10 +4233,10 @@ function ReviewStage({ state, setState, runNumber, onSubmitted }) {
     name: "Gender", isGender: true,
     rows: [gCols, ...(state.checklist || []).map((r) => gIdx.map((i) => (i >= 0 ? r.values[i] : "")))],
   };
-  // Same order as the builder steps: Sample Info, Fastp, Gender Info, BAM QC - HS, VCF QC, Checklist.
+  // Same order as the builder steps: Sample Info, Fastp, Gender Info, BAM QC - HS, VCF QC (the Checklist is not shown here; Summary replaces it).
   const byName = (n) => preview?.sheets.find((x) => x.name === n);
   const sheets = preview
-    ? [byName("Standard AL"), byName("Sample-Info"), byName("Fastp"), genderSheet, byName("BAM QC - HS metrics"), byName("VCF QC"), byName("Checklist")].filter(Boolean)
+    ? [{ name: "Summary", isSummary: true }, byName("Standard AL"), byName("Sample-Info"), byName("Fastp"), genderSheet, byName("BAM QC - HS metrics"), byName("VCF QC")].filter(Boolean)
     : [];
   const cur = sheets[sheet] || sheets[0];
 
@@ -4187,7 +4319,9 @@ Submit anyway?`)) return;
                   </button>
                 ))}
               </div>
-              {cur.name === "Checklist" ? (
+              {cur.isSummary ? (
+                <QcSummaryView runNumber={runNumber} version={state.updated_at} />
+              ) : cur.name === "Checklist" ? (
                 <ChecklistSheetView sheet={cur} state={state} setState={setState} runNumber={runNumber} editing={editing} onDone={() => setEditing(false)} />
               ) : (
               <div className="border border-slate-200 rounded-lg overflow-auto max-h-[52vh]">
@@ -4203,7 +4337,7 @@ Submit anyway?`)) return;
                   </table>
                 </div>
               )}
-              <p className="text-xs text-slate-500">Preview of the generated workbook — the same file that is downloaded and submitted.</p>
+              {!cur.isSummary && <p className="text-xs text-slate-500">Preview of the generated workbook — the same file that is downloaded and submitted.</p>}
             </div>
           )}
         </>
