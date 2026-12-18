@@ -3,7 +3,6 @@ import { tidyRun } from "../text";
 import { api } from "../api";
 import { useFileDrop } from "../dropFiles";
 import { Alert, Icon, Spinner, formatBytes } from "./ui";
-import { StandardALPanel } from "./ConsolidatedBuilder";
 
 function StepHeading({ n, title, hint }) {
   return (
@@ -26,7 +25,6 @@ export default function TransferForm({ onCreated }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
   const [created, setCreated] = useState(null);
-  const [alRun, setAlRun] = useState("");
   const fileRef = useRef(null);
   const { over, dropProps, rejected } = useFileDrop({ accept: ".xlsx,.xlsm", onFiles: (f) => setAlFile(f[0] || null) });
 
@@ -54,8 +52,7 @@ export default function TransferForm({ onCreated }) {
           alSent = true;
         } catch (err) {
           setError(
-            `${tidyRun(`Run ${run.run_number}`)} was marked as Transferred, but the RAW Excel could not be sent: ${err.message} ` +
-              `You can send it again from "Already transferred?" below.`
+            `${tidyRun(`Run ${run.run_number}`)} was marked as Transferred, but the RAW Excel could not be sent: ${err.message}`
           );
         }
       }
@@ -185,21 +182,6 @@ export default function TransferForm({ onCreated }) {
           )}
         </div>
       </form>
-
-      <details className="mt-5 border-t border-slate-200 pt-3 group">
-        <summary className="list-none [&::-webkit-details-marker]:hidden inline-flex items-center gap-1.5 text-sm font-semibold text-brand-700 hover:text-brand-900 cursor-pointer select-none">
-          <Icon name="upload" size={14} />
-          Replace RAW Excel for an existing run
-          <Icon name="chevronDown" size={14} className="transition-transform group-open:rotate-180" />
-        </summary>
-        <div className="mt-3 space-y-3">
-          <div>
-            <label className="label" htmlFor="al-run">Run number</label>
-            <input id="al-run" className="field font-mono" placeholder="e.g. RUN-045" value={alRun} onChange={(e) => setAlRun(e.target.value)} autoComplete="off" />
-          </div>
-          {alRun.trim() && <StandardALPanel key={alRun.trim()} runNumber={alRun.trim()} role="wetlab" />}
-        </div>
-      </details>
     </section>
   );
 }
