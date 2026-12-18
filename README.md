@@ -270,3 +270,27 @@ VSW_NGS_LICENSE_KEY=...   VSW_NGS_SHEET_ID=...
 ```
 
 Its data (uploaded CSVs per organization) lives in `backend/vswarehouse/data`.
+
+## Sign-in from the Onco Tracker (`/sso`)
+
+People log in once, in the Onco Tracker; opening "Germline QC Hub" there redirects to `/sso?t=<token>` here. The Hub checks the token and starts a normal session (account `sso.<tracker id>` is created on first entry; its name and role are refreshed from the tracker on every entry).
+
+The Hub has **no sign-in page**: `/` and any expired or missing session go to `/tracker-login`, which redirects to `TRACKER_URL/germline-qc/` (the tracker asks for its login if needed and hands back through `/sso`); Sign out goes to the tracker's home. Set `TRACKER_URL=<tracker address>` in this app's `backend/.env`.
+
+Set the **same** secret in both apps' `backend/.env`: `QC_HUB_SSO_SECRET=<long random string>` (the tracker also needs `QC_HUB_URL=<this app's address>`).
+
+The tracker card decides which lab's site a person enters (the token carries `org`: `ngs` = Anderson, `cmc` = Ranipet). A role only opens its own lab; Admin opens both.
+
+| Tracker role | Lab | Hub role |
+|---|---|---|
+| Admin | both | Bioinfo Head |
+| Anderson + Bioinfo · Team Lead | Anderson | Primary Team Head |
+| Anderson + Bioinfo · Primary Team | Anderson | Primary Team |
+| Germline QC Hub · Wet Lab Team | Anderson | Wet Lab |
+| CMC · Team Lead | Ranipet | Primary Team Head |
+| CMC · Primary Team | Ranipet | Primary Team |
+| CMC QC Hub · Wet Lab Team | Ranipet | Wet Lab |
+
+The token's `dest` is `hub` or `vsw` (VSWarehouse Monitor, admin / Primary Team / Primary Team Head / Bioinfo Head only).
+
+Any other tracker role (including Team Member) is refused with a 403. Tokens last 60 seconds and work once. Code: `backend/app/routers/sso.py`, tests: `backend/tests/test_sso.py`.

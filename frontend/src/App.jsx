@@ -65,6 +65,10 @@ const VSW_TAB = "vswarehouse";
 function isVswPath(pathname = window.location.pathname) {
   return pathname.split("/").filter(Boolean)[1]?.toLowerCase() === VSW_TAB;
 }
+// No sign-in here: the tracker is the one login, and it hands the person back to this lab.
+function trackerLoginUrl() {
+  return `/tracker-login?org=${currentOrgId() || "ngs"}&dest=${isVswPath() ? "vsw" : "hub"}`;
+}
 function pathForTab(id) {
   return `/${currentOrgId()}${id === VSW_TAB ? `/${VSW_TAB}` : ""}`;
 }
@@ -229,7 +233,7 @@ export default function App() {
   function logout() {
     clearSession();
     clearPortalSessions();
-    window.location.replace("/");
+    window.location.replace("/tracker-home");
     seenNotifications.current = null;
     setActingRoleState(DEFAULT_ACTING_ROLE);
     setUser(null);
@@ -270,10 +274,10 @@ export default function App() {
     );
   }
 
-  // Sign-in happens only on the landing page ("/"). Without a session for this site (or a
+  // There is no sign-in here: the tracker is the one login. Without a session for this site (or a
   // role that may not open VSWarehouse), send the visitor back there.
   if (!user || (isVswPath() && !VSW_ROLES.includes(user.real_role || user.role))) {
-    window.location.replace("/");
+    window.location.replace(trackerLoginUrl());
     return null;
   }
 
@@ -284,7 +288,7 @@ export default function App() {
   // VSWarehouse is its own site: no Germline header, tabs or notifications around it.
   // (It still needs the sign-in above, since access is checked by the same login.)
   if (tab === VSW_TAB) {
-    return <VSWarehouse onBack={() => window.location.assign("/")} />;
+    return <VSWarehouse onBack={() => window.location.assign(`/${currentOrgId() || "ngs"}`)} />;
   }
 
   const isAdmin = isAdminUser(user);

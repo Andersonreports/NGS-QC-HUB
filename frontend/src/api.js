@@ -194,10 +194,6 @@ function autoPdfQuery(params) {
 }
 
 export const api = {
-  login: (username, password, site) =>
-    request("/api/auth/login", { method: "POST", json: { username, password, ...(site ? { site } : {}) }, auth: false }),
-  portalLogin: (username, password) =>
-    request("/api/auth/portal-login", { method: "POST", json: { username, password }, auth: false }),
   me: () => request("/api/auth/me"),
   changePassword: (old_password, new_password) =>
     request("/api/auth/password", { method: "PATCH", json: { old_password, new_password } }),

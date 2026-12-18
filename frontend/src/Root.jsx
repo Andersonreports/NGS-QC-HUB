@@ -1,6 +1,5 @@
 import { useEffect } from "react";
 import App from "./App.jsx";
-import Landing from "./components/Landing";
 import Backdrop3D from "./components/Backdrop3D";
 import { ORGS, currentOrgId } from "./orgs";
 
@@ -20,5 +19,7 @@ export default function Root() {
 
   if (external) return null;
   if (org) return (<><Backdrop3D /><App /></>);
-  return <Landing />;
+  // "/" is not a page any more: there is no Hub sign-in, the tracker is the one login.
+  window.location.replace("/tracker-login");
+  return null;
 }
