@@ -2,7 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useLayoutEffect, use
 import ReSeqTag from "./ReSeqTag"
 import { createPortal } from "react-dom";
 import { api, downloadChecklistSubset, downloadFastpHtmlExcel, downloadGeneratedConsolidated, downloadStageExcel, downloadStandardAl, downloadVcfExcel } from "../api";
-import { Alert, ClientChip, SampleTypeChips, sampleTypeCell, GenderChip, Icon, Spinner, formatDateTime } from "./ui";
+import { Alert, ClientChip, SampleTypeChips, sampleTypes, sampleTypeCell, GenderChip, Icon, Spinner, formatDateTime } from "./ui";
 import { TestTag } from "./SamplePreview";
 import { BuildNavContext } from "../buildNav";
 import { useFileDrop } from "../dropFiles";
@@ -4190,6 +4190,36 @@ function QcSummaryView({ runNumber, version }) {
   );
 }
 
+/** Review preview of the Sample-Info sheet: adds a Sample_Type column (AF / CVS / POC, otherwise PB) right after
+ *  Sample_Name, worked out from the sample name and Anderson ID (Description) the same way the sample-name chips are.
+ *  Display only — the generated / downloaded workbook is unchanged. */
+function withSampleType(sheet) {
+  if (!sheet || sheet.name !== "Sample-Info") return sheet;
+  const hdr = (sheet.rows[0] || []).map((h) => String(h ?? "").trim().toLowerCase().replace(/[^a-z]/g, ""));
+  const nameC = hdr.indexOf("samplename");
+  if (nameC < 0) return sheet;
+  const descC = hdr.indexOf("description");
+  const idC = hdr.indexOf("sampleid");
+  const at = nameC + 1;
+  const rows = sheet.rows.map((row, r) => {
+    let v = "";
+    if (r === 0) v = "Sample_Type";
+    else if (/^\d+$/.test(String(row[0] ?? "").trim()) && !/ntc/i.test(`${row[idC] ?? ""} ${row[nameC] ?? ""}`)) {
+      const t = sampleTypes(row[nameC], descC >= 0 ? row[descC] : "");
+      v = t.length ? t.join("/") : "PB";
+    }
+    return [...row.slice(0, at), v, ...row.slice(at)];
+  });
+  return { ...sheet, rows, typeCol: at };
+}
+
+/** A Sample_Type cell: AF / CVS / POC chips, or a plain PB chip. */
+function SampleTypeBadge({ value }) {
+  return value === "PB"
+    ? <span className="inline-block align-middle rounded-full border px-1.5 py-px text-[0.7812rem] font-bold bg-sky-50 text-sky-700 border-sky-200">PB</span>
+    : <SampleTypeChips name={value} />;
+}
+
 function ReviewStage({ state, setState, runNumber, onSubmitted }) {
   const [editing, setEditing] = useState(false);
   const [editAll, setEditAll] = useState(false);
@@ -4199,7 +4229,7 @@ function ReviewStage({ state, setState, runNumber, onSubmitted }) {
     sample_info: useRef(null), fastp: useRef(null), checklist: useRef(null), hs_metrics: useRef(null),
   };
   const [preview, setPreview] = useState(null);
-  const [sheet, setSheet] = useState(0);
+  const [sheet, setSheet] = useState(null); // null = the Summary tab, the last one
   const [busy, setBusy] = useState(null);
   const [error, setError] = useState(null);
   async function saveAll() {
@@ -4236,9 +4266,10 @@ function ReviewStage({ state, setState, runNumber, onSubmitted }) {
   // Same order as the builder steps: Sample Info, Fastp, Gender Info, BAM QC - HS, VCF QC (the Checklist is not shown here; Summary replaces it).
   const byName = (n) => preview?.sheets.find((x) => x.name === n);
   const sheets = preview
-    ? [{ name: "Summary", isSummary: true }, byName("Standard AL"), byName("Sample-Info"), byName("Fastp"), genderSheet, byName("BAM QC - HS metrics"), byName("VCF QC")].filter(Boolean)
+    ? [byName("Standard AL"), withSampleType(byName("Sample-Info")), byName("Fastp"), genderSheet, byName("BAM QC - HS metrics"), byName("VCF QC"), { name: "Summary", isSummary: true }].filter(Boolean)
     : [];
-  const cur = sheets[sheet] || sheets[0];
+  const si = sheet ?? Math.max(sheets.length - 1, 0);  // Summary (last) opens first
+  const cur = sheets[si] || sheets[0];
 
   async function download() {
     setBusy("download"); setError(null);
@@ -4314,7 +4345,7 @@ Submit anyway?`)) return;
               <div className="flex gap-1 overflow-x-auto">
                 {sheets.map((s, i) => (
                   <button key={s.name} onClick={() => { setSheet(i); if (s.name !== "Checklist") setEditing(false); }}
-                    className={`px-3 py-1.5 rounded-lg text-sm font-semibold whitespace-nowrap ${i === sheet ? "bg-brand-600 text-white" : "bg-slate-100 text-slate-700 hover:bg-slate-200"}`}>
+                    className={`px-3 py-1.5 rounded-lg text-sm font-semibold whitespace-nowrap ${i === si ? "bg-brand-600 text-white" : "bg-slate-100 text-slate-700 hover:bg-slate-200"}`}>
                     {s.name}
                   </button>
                 ))}
@@ -4327,10 +4358,10 @@ Submit anyway?`)) return;
               <div className="border border-slate-200 rounded-lg overflow-auto max-h-[52vh]">
                   <table className="text-xs">
                     <tbody>
-                      {(sheets[sheet] || sheets[0]).rows.map((row, r) => (
-                        <tr key={r} className={r < (sheets[sheet]?.isGender ? 1 : sheets[sheet]?.name === "VCF QC" ? 2 : 4) ? "bg-slate-50 font-semibold" : ""}>
+                      {(sheets[si] || sheets[0]).rows.map((row, r) => (
+                        <tr key={r} className={r < (sheets[si]?.isGender ? 1 : sheets[si]?.name === "VCF QC" ? 2 : 4) ? "bg-slate-50 font-semibold" : ""}>
                           <td className="px-2 py-1 text-slate-400 border-r sticky left-0 bg-white">{r + 1}</td>
-                          {row.map((v, c) => <td key={c} className="px-2 py-1 whitespace-nowrap border-b border-slate-100 max-w-[18rem] overflow-hidden text-ellipsis">{isGenderCell((sheets[sheet] || sheets[0]).rows, r, c) ? <GenderChip value={v} /> : (v ?? "")}</td>)}
+                          {row.map((v, c) => <td key={c} className="px-2 py-1 whitespace-nowrap border-b border-slate-100 max-w-[18rem] overflow-hidden text-ellipsis">{isGenderCell((sheets[si] || sheets[0]).rows, r, c) ? <GenderChip value={v} /> : sheets[si]?.typeCol === c && r > 0 && v ? <SampleTypeBadge value={v} /> : (v ?? "")}</td>)}
                         </tr>
                       ))}
                     </tbody>
